@@ -79,7 +79,7 @@ typedef void (APIENTRY *PFNDeleteBuffers)(GLsizei, const GLuint *);
 #define V3_TIMER_CSIZE 5
 #define V3_TIMER_WALK 6
 #define V3_TIMER_WATER 7          // moving water ripples: a redraw about 30 times a second while water is on screen
-enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL };
+enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL, V3_PNGALL };
 
 /* placed objects of the MKW world (Banc\World_Game03 + World_Game03-Free), read once per dump and kept: */
 typedef struct { char nm[96]; float T[3], R[3], S[3]; unsigned char gridify, resident, sphere, prefab, isl; } V3Act;   // sphere: the PrimitiveType - 0 none / other (Cone, Camera...), 1 Sphere, 2 Cylinder(HighRes), 3 Cube; prefab: from a course placed whole (Rainbow Road)
@@ -89,7 +89,7 @@ typedef struct { wchar_t path[2400], file[96]; float T[3], ry; } V3Pref;   // a 
 typedef struct { char nm[96]; int count; float rad; signed char model; int ci; char ent[64]; char why[72]; } V3Name;   // (ci: this load's model)
 typedef struct {
     HWND csl, cslbl; float collWant;    // the collectibles' size slider (1-100 x, log scale) and the size it's moving to
-    HWND wnd, gl, info, lod, cut, cutlbl, reset, topb, pngb, exportb, matlbl, list, all, none, help, animCb, play, frame, animFileCb, attachCb, clothCb;
+    HWND wnd, gl, info, lod, cut, cutlbl, reset, topb, pngb, pngAllb, exportb, matlbl, list, all, none, help, animCb, play, frame, animFileCb, attachCb, clothCb;
     HANDLE exportThread; volatile long exporting;
     HFONT font; int dpi;
     HDC dc; HGLRC rc;
@@ -143,7 +143,7 @@ typedef struct {
     float bmin[3], bmax[3], radius;
     size_t tris, verts;
     // camera
-    float yaw, pitch, dist, panx, pany;
+    float yaw, pitch, dist, panx, pany, zoomHint;   /* zoomHint: how far the surface the wheel last zoomed to is (0: none) - the near plane and pan speed */
     // walk the world (first person, Minecraft-style flying): position in the part's units, look angles, mouse captured
     HWND walkCb, collCb; int wColl, wFly, wOnGround; float wVy;
     int wStartPending, wTicksDone, wLiftKeep;   /* walk start: waiting for the ticks' rebuild; started at a save point */
@@ -191,6 +191,7 @@ typedef struct {
     char islName[33][48]; int nislName; float islPos[33][4];   // (+ the entrance x, y, z and the island's drawn origin height)   // the islands drawn under their entrances: "Island: <name>" (V3Act.isl = index + 1)   // actors inside the islands (drawn at the entrance)
     struct V3CPt { float T[3], R[3], S[3]; int list, placed, noPos; char stk[40]; char ms[56]; char island[48], inm[64], an[96]; } *cpt; int ncpt;
     char clist[8][40], clfile[8][120], clact[8][4][96]; int nclist, clnact[8], clall[8], cltot[8]; unsigned char *actColl;
+    int tileOn, noSwap; double tileF[6];   /* PNG (all): a part of the frustum (l r b t near far) for one tile; no SwapBuffers */
     struct V3CInst { size_t v0, v1; float A[3], h; int cpt, mat; } *cinst; signed char matList[VOX_MAXMAT];   /* matList: the collectible list an entry is one of (-1 none) */ int ncinst, cHot, glowAll; HWND stkWnd; unsigned char *stkPx; int stkW, stkH; char stkName[48]; size_t cv0; float *corig, collScale;   // the collectibles drawn (V3AddCollectibles)
     struct V3Stk { uint32_t id; char nm[40]; } *stk; int nstk, stkTried; Msbt missMsg; int missMsgTried; char missMsgFrom[200];      // the game's collectible lists drawn this load (V3AddCollectibles)   // the game's actor settings / model info archives (V3ActorModelFile)
     char *pieceTxt[VOX_MAXMAT];                              // terrain: per entry, the ground-piece part names drawn as it (\n-separated)
@@ -3290,6 +3291,7 @@ static void V3FreeGLMesh(V3 *v) {
    square fills the height of the view in the top-left corner (fitted at the lowest ground level), the same
    view for every ground layer so they can be compared. Anything else: the whole thing centred. */
 static void V3TopView(V3 *v) {
+    v->zoomHint = 0;
     RECT rc; GetClientRect(v->gl, &rc);
     float a = rc.bottom > 1 ? (float)rc.right / rc.bottom : 1.5f, k = 0.45f;   // k: the projection's tan(half height)
     float bmin[3], bmax[3]; memcpy(bmin, v->bmin, sizeof bmin); memcpy(bmax, v->bmax, sizeof bmax);
@@ -3323,8 +3325,17 @@ static void V3TopView(V3 *v) {
         v->dist = d + bmax[1];                        // fitted at the top of the object (nearest the camera)
     }
 }
+// the orbit view's near / far planes. The camera's distance can go through zero and below (user .253: zoom on into the
+// ground, through the model and out the other side) - so by its size, with a floor tied to the model's size
+static float V3OrbitNear(const V3 *v) {
+    float n = fabsf(v->dist) * 0.02f, mn = v->radius * 0.00005f; if (mn < 0.05f) mn = 0.05f;
+    if (v->zoomHint > 0 && v->zoomHint * 0.3f < n) n = v->zoomHint * 0.3f;   // (zoomed close to ground away from the view's centre: not cut by the near plane)
+    return n > mn ? n : mn;
+}
+static float V3OrbitFar(const V3 *v) { return fabsf(v->dist) + v->radius * 4 + 10; }
+static float V3OrbitSize(const V3 *v) { float a = fabsf(v->dist), fl = v->radius * 0.002f; if (v->zoomHint > 0 && v->zoomHint < a) a = v->zoomHint; if (fl < 0.01f) fl = 0.01f; return a > fl ? a : fl; }   // (zoom steps, pan, dot sizes)
 static void V3ResetView(V3 *v) {
-    v->yaw = 35.f; v->pitch = 30.f; v->panx = v->pany = 0;
+    v->yaw = 35.f; v->pitch = 30.f; v->panx = v->pany = 0; v->zoomHint = 0;
     v->dist = v->radius * 2.4f; if (v->dist < 1) v->dist = 100;
     // terrain maps: aim at the middle of the map's (or area's) square and fit it - the box round everything drawn
     // also holds the big invisible areas and far objects, whose middle is off to one side
@@ -4654,10 +4665,11 @@ static void V3Render(V3 *v) {
         if (!v->haveMesh) { glDisable(GL_STENCIL_TEST); V3WalkDrawSnaps(v); }
     } else if (v->haveMesh) {
         glDisable(GL_FOG);
-        float nearp = v->dist * 0.02f, farp = v->dist + v->radius * 4 + 10;
-        if (nearp < 0.05f) nearp = 0.05f;
+        float nearp = V3OrbitNear(v), farp = V3OrbitFar(v);
         float fy = nearp * 0.45f, fx = fy * w / h;          // ~48 degree vertical field of view
-        glMatrixMode(GL_PROJECTION); glLoadIdentity(); glFrustum(-fx, fx, -fy, fy, nearp, farp);
+        glMatrixMode(GL_PROJECTION); glLoadIdentity();
+        if (v->tileOn) glOrtho(v->tileF[0], v->tileF[1], v->tileF[2], v->tileF[3], v->tileF[4], v->tileF[5]);   // (PNG (all): one tile, flat - .252: by perspective, zooming in shrank the model)
+        else glFrustum(-fx, fx, -fy, fy, nearp, farp);
         glMatrixMode(GL_MODELVIEW); glLoadIdentity();
         GLfloat lp[4] = { 0.35f, 0.7f, 0.6f, 0 }, amb[4] = { 0.38f, 0.38f, 0.40f, 1 }, dif[4] = { 0.75f, 0.75f, 0.72f, 1 };
         glLightfv(GL_LIGHT0, GL_POSITION, lp);                 // fixed to the camera
@@ -4855,7 +4867,7 @@ static void V3Render(V3 *v) {
                 int i0 = pass ? v->nprb - v->nprbFine : 0, i1 = pass ? v->nprb : v->nprb - v->nprbFine;
                 if (i1 <= i0) continue;
                 // the dots grow as you zoom in: about 6 m (whole-world probes) / 2 m (finer grids) across at the view's centre
-                float px = (pass ? 2.0f : 6.0f) * gr.bottom / (0.9f * (v->dist > 1 ? v->dist : 1));
+                float px = (pass ? 2.0f : 6.0f) * gr.bottom / (0.9f * (V3OrbitSize(v) > 1 ? V3OrbitSize(v) : 1));
                 float mn = pass ? 3.0f : 4.0f; if (px < mn) px = mn; if (px > 48) px = 48;
                 glPointSize(px);
                 glBegin(GL_POINTS);
@@ -4867,7 +4879,7 @@ static void V3Render(V3 *v) {
             }
             if (v->prbHot >= 0 && v->prbHot < v->nprb) {             // the hovered dot: bigger, with a white then dark ring
                 const float *q = v->prb + (size_t)v->prbHot * V3_PRB_STRIDE; unsigned char c[4]; V3ProbeColour(v, q, c);
-                float base = (v->prbHot >= v->nprb - v->nprbFine ? 2.0f : 6.0f) * gr.bottom / (0.9f * (v->dist > 1 ? v->dist : 1)); if (base < 4) base = 4; if (base > 48) base = 48;
+                float base = (v->prbHot >= v->nprb - v->nprbFine ? 2.0f : 6.0f) * gr.bottom / (0.9f * (V3OrbitSize(v) > 1 ? V3OrbitSize(v) : 1)); if (base < 4) base = 4; if (base > 48) base = 48;
                 glDisable(GL_DEPTH_TEST);
                 float P[3] = { q[0] - v->drawCentre[0], q[1] - v->drawCentre[1], q[2] - v->drawCentre[2] };
                 glPointSize(base + 10); glColor3ub(20, 20, 20); glBegin(GL_POINTS); glVertex3fv(P); glEnd();
@@ -4880,7 +4892,7 @@ static void V3Render(V3 *v) {
         if (v->nsnd && v->sndSel > 0 && V3IsTerrainGrid(v)) {   // sound probes: one dot per record at its lowest height
             glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_BLEND);
             RECT gr; GetClientRect(v->gl, &gr);
-            float px = 2.5f * gr.bottom / (0.9f * (v->dist > 1 ? v->dist : 1)); if (px < 3) px = 3; if (px > 40) px = 40;
+            float px = 2.5f * gr.bottom / (0.9f * (V3OrbitSize(v) > 1 ? V3OrbitSize(v) : 1)); if (px < 3) px = 3; if (px > 40) px = 40;
             glPointSize(px); glBegin(GL_POINTS);
             for (int i = 0; i < v->nsnd; i++) {
                 const float *q = v->snd + (size_t)i * V3_SND_STRIDE; float x = (q[2 + v->sndSel] - v->sndLo) / (v->sndHi - v->sndLo); if (!(x > 0)) x = 0; if (x > 1) x = 1;
@@ -4921,7 +4933,7 @@ static void V3Render(V3 *v) {
             glEnable(GL_DEPTH_TEST); glLineWidth(1.0f);
         }
     }
-    SwapBuffers(v->dc);
+    if (!v->noSwap) SwapBuffers(v->dc);
 }
 
 
@@ -5411,6 +5423,88 @@ static void V3SavePng(V3 *v) {
     }
     free(flip);
 }
+/* Export PNG (all): the whole model seen from the angle you're looking at it (only the angle - not where the camera is or
+   how far you've zoomed: .252 kept the camera, and zoomed in, perspective made the model small), drawn flat (orthographic),
+   cropped to what's actually drawn, filling a large image (8192 pixels on its long side). Drawn in window-sized tiles off
+   screen (not swapped) and joined. Hidden entries and the top cut are left out as in the view. */
+static void V3SavePngAll(V3 *v) {
+    if (!v->rc || !v->haveMesh) return;
+    if (v->walk) { MessageBoxW(v->wnd, L"PNG (all) works in the normal 3D view - untick Walk the world first.", L"PNG (all)", MB_ICONINFORMATION); return; }
+    RECT rc; GetClientRect(v->gl, &rc); int w = rc.right, h = rc.bottom;
+    if (w < 16 || h < 16) return;
+    float bmin[3], bmax[3]; memcpy(bmin, v->bmin, sizeof bmin); memcpy(bmax, v->bmax, sizeof bmax);
+    if (v->cutPos < 1000) bmax[1] = bmin[1] + (bmax[1] - bmin[1]) * v->cutPos / 1000.0f;
+    double cp = cos(v->pitch * 3.14159265358979 / 180), sp = sin(v->pitch * 3.14159265358979 / 180);
+    double cy = cos(v->yaw * 3.14159265358979 / 180), sy = sin(v->yaw * 3.14159265358979 / 180);
+    double l = 1e30, r = -1e30, b = 1e30, t = -1e30, zmin = 1e30, zmax = -1e30, dist = v->dist;
+    for (int k = 0; k < 8; k++) {                       // the box's corners as the view turns them (yaw, then pitch; plus the pan)
+        double x = k & 1 ? bmax[0] : bmin[0], y = k & 2 ? bmax[1] : bmin[1], z = k & 4 ? bmax[2] : bmin[2];
+        double x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+        double ex = x1 + v->panx, ey = y2 + v->pany, ez = z2 - dist;
+        if (ex < l) l = ex; if (ex > r) r = ex; if (ey < b) b = ey; if (ey > t) t = ey; if (ez < zmin) zmin = ez; if (ez > zmax) zmax = ez;
+    }
+    double zm = (zmax - zmin) * 0.01 + 1, nearp = -zmax - zm, farp = -zmin + zm;
+    if (!(r > l) || !(t > b)) return;
+    float oldPan[2] = { v->panx, v->pany };
+    {   // a first, window-sized pass of the whole box: where something is actually drawn (the depth isn't the far end) - the crop
+        float *dep = (float *)malloc((size_t)w * h * sizeof(float));
+        if (dep) {
+            v->tileOn = 1; v->noSwap = 1;
+            v->tileF[0] = l; v->tileF[1] = r; v->tileF[2] = b; v->tileF[3] = t; v->tileF[4] = nearp; v->tileF[5] = farp;
+            V3Render(v); wglMakeCurrent(v->dc, v->rc); glFinish();
+            glReadBuffer(GL_BACK); glPixelStorei(GL_PACK_ALIGNMENT, 1); glReadPixels(0, 0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, dep);
+            int x0 = w, x1 = -1, y0 = h, y1 = -1;
+            for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++) if (dep[(size_t)yy * w + xx] < 0.99999f) {
+                if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy;
+            }
+            if (x1 >= x0 && y1 >= y0) {
+                double nl = l + (r - l) * (x0 - 1) / w, nr = l + (r - l) * (x1 + 2) / w, nb = b + (t - b) * (y0 - 1) / h, nt = b + (t - b) * (y1 + 2) / h;
+                l = nl > l ? nl : l; r = nr < r ? nr : r; b = nb > b ? nb : b; t = nt < t ? nt : t;
+            }
+            v->tileOn = 0; v->noSwap = 0; free(dep);
+        }
+    }
+    double mw = (r - l) * 0.01, mh = (t - b) * 0.01; l -= mw; r += mw; b -= mh; t += mh;
+    int W, H; const int LONG = 8192;
+    if (r - l >= t - b) { W = LONG; H = (int)(LONG * (t - b) / (r - l) + 0.5); } else { H = LONG; W = (int)(LONG * (r - l) / (t - b) + 0.5); }
+    if (W < 16) W = 16; if (H < 16) H = 16;
+    unsigned char *big = (unsigned char *)malloc((size_t)W * H * 4), *tile = (unsigned char *)malloc((size_t)w * h * 4);
+    if (!big || !tile) { free(big); free(tile); MessageBoxW(v->wnd, L"Not enough memory for the large image.", L"PNG (all)", MB_ICONWARNING); V3Render(v); return; }
+    HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    v->tileOn = 1; v->noSwap = 1;
+    for (int ty = 0; ty * h < H; ty++) for (int tx = 0; tx * w < W; tx++) {
+        v->tileF[0] = l + (r - l) * (double)(tx * w) / W; v->tileF[1] = l + (r - l) * (double)((tx + 1) * w) / W;
+        v->tileF[3] = t - (t - b) * (double)(ty * h) / H; v->tileF[2] = t - (t - b) * (double)((ty + 1) * h) / H;   // (rows from the top)
+        v->tileF[4] = nearp; v->tileF[5] = farp;
+        V3Render(v); wglMakeCurrent(v->dc, v->rc);
+        glFinish(); glReadBuffer(GL_BACK); glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tile);
+        for (int yy = 0; yy < h; yy++) {                // (GL rows are bottom-up)
+            int oy = ty * h + yy; if (oy >= H) break;
+            int cw = W - tx * w < w ? W - tx * w : w;
+            memcpy(big + ((size_t)oy * W + (size_t)tx * w) * 4, tile + (size_t)(h - 1 - yy) * w * 4, (size_t)cw * 4);
+        }
+    }
+    v->tileOn = 0; v->noSwap = 0; v->panx = oldPan[0]; v->pany = oldPan[1];
+    V3Render(v);
+    free(tile);
+    for (size_t i = 0; i < (size_t)W * H; i++) big[i * 4 + 3] = 255;
+    SetCursor(oc);
+    wchar_t path[2048]; const wchar_t *tt = wcsstr(v->title, L" - "); swprintf(path, 2048, L"%ls_all", tt ? tt + 3 : L"view");
+    for (wchar_t *q = path; *q; q++) if (wcschr(L"\\/:*?\"<>| ", *q)) *q = L'_';
+    { size_t ln = wcslen(path); if (ln > 120) memmove(path, path + ln - 120, 121 * sizeof(wchar_t)); }
+    OPENFILENAMEW of; ZeroMemory(&of, sizeof of);
+    of.lStructSize = sizeof of; of.hwndOwner = v->wnd; of.lpstrFilter = L"PNG image (*.png)\0*.png\0"; of.lpstrFile = path; of.nMaxFile = 2048;
+    of.lpstrDefExt = L"png"; of.lpstrTitle = L"PNG (all): the whole model, large"; of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameW(&of)) {
+        oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
+        int ok = UiWritePngFile(path, big, W, H);
+        SetCursor(oc);
+        if (ok) { swprintf(v->status, 256, L"Saved the whole model (%d \x00D7 %d) as %ls", W, H, wcsrchr(path, L'\\') ? wcsrchr(path, L'\\') + 1 : path); V3UpdateInfo(v); }
+        else MessageBoxW(v->wnd, L"Saving the PNG failed.", L"PNG (all)", MB_ICONWARNING);
+    }
+    free(big);
+}
 static void V3StartExport(V3 *v) {
     if (!v->partOk || v->exporting) return;
     if (v->thread) { MessageBoxW(v->wnd, L"Wait for the surface to finish building first.", L"Export", MB_ICONINFORMATION); return; }
@@ -5484,7 +5578,7 @@ static float V3GridH(const VoxPart *p, float x, float z, int *in) {
 static int V3PickGround(V3 *v, int mx, int my, float out[3]) {
     RECT rc; GetClientRect(v->gl, &rc);
     int w = rc.right > 0 ? rc.right : 1, h = rc.bottom > 0 ? rc.bottom : 1;
-    float nearp = v->dist * 0.02f; if (nearp < 0.05f) nearp = 0.05f;
+    float nearp = V3OrbitNear(v);
     float fy = nearp * 0.45f, fx = fy * w / h;
     // ray in eye space (camera at 0, looking down -z), then undo the view: translate (pan, -dist), rotate pitch about x, yaw about y
     float d[3] = { (2.0f * (mx + 0.5f) / w - 1) * fx, (1 - 2.0f * (my + 0.5f) / h) * fy, -nearp };
@@ -5500,7 +5594,7 @@ static int V3PickGround(V3 *v, int mx, int my, float out[3]) {
     }
     float L = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); for (int i = 0; i < 3; i++) d[i] /= L;
     const VoxPart *p = &v->part;
-    float st = (p->tv[3] - p->tv[0]) * 0.5f, tMax = v->dist + v->radius * 4;
+    float st = (p->tv[3] - p->tv[0]) * 0.5f, tMax = fabsf(v->dist) + v->radius * 4;
     float prevT = 0; int was = -1;
     for (float t = 0; t < tMax; t += st) {
         float P[3] = { o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t };
@@ -5523,7 +5617,7 @@ static int V3PickGround(V3 *v, int mx, int my, float out[3]) {
 static int V3Project(V3 *v, const float P[3], float *sx, float *sy) {
     RECT rc; GetClientRect(v->gl, &rc);
     int w = rc.right > 0 ? rc.right : 1, h = rc.bottom > 0 ? rc.bottom : 1;
-    float nearp = v->dist * 0.02f; if (nearp < 0.05f) nearp = 0.05f;
+    float nearp = V3OrbitNear(v);
     float fy = nearp * 0.45f, fx = fy * w / h;
     float q[3] = { P[0] - v->drawCentre[0], P[1] - v->drawCentre[1], P[2] - v->drawCentre[2] };
     float cy = cosf(v->yaw * 3.14159265f / 180), sy_ = sinf(v->yaw * 3.14159265f / 180);
@@ -5659,6 +5753,48 @@ static void V3SoundTip(V3 *v, int idx, int mx, int my) {
     if (n > 0 && (size_t)n < L - 20) { n += swprintf(t + n, L - n, L"\r\nenclosed"); for (int k = 0; k < 12 && (size_t)n < L - 6; k++) n += swprintf(t + n, L - n, L" %.0f", q[23 + k]); }
     V3TipShow(v, 1, mx, my);
 }
+// the wheel's zoom (user .254): towards (or away from) what's under the cursor, each notch 15% of the way to it - so it
+// slows as you near the ground you're pointing at, wherever that is - never less than a small step, so it goes on into the
+// ground, through and out the other side. Nothing under the cursor: along the cursor's line, 1% of the whole range (20 x
+// the model's size each side). The camera moves in the view's own space: pan x / y and the distance.
+static void V3WheelZoom(V3 *v, float k, int mx, int my) {
+    RECT rc; GetClientRect(v->gl, &rc); int w = rc.right > 0 ? rc.right : 1, h = rc.bottom > 0 ? rc.bottom : 1;
+    float nearp = V3OrbitNear(v), fy = nearp * 0.45f, fx = fy * w / h;
+    float dir[3] = { (2.0f * (mx + 0.5f) / w - 1) * fx, (1 - 2.0f * (my + 0.5f) / h) * fy, -nearp };
+    float e[3]; int hit = 0;
+    if (v->part.gridW > 1 && v->part.terrWorld[2] > 0) {           // terrain: the ground under the cursor
+        float P[3];
+        if (V3PickGround(v, mx, my, P)) {
+            float q[3] = { P[0] - v->drawCentre[0], P[1] - v->drawCentre[1], P[2] - v->drawCentre[2] };
+            float cy = cosf(v->yaw * 3.14159265f / 180), sy = sinf(v->yaw * 3.14159265f / 180), cp = cosf(v->pitch * 3.14159265f / 180), sp = sinf(v->pitch * 3.14159265f / 180);
+            float x1 = q[0] * cy + q[2] * sy, z1 = -q[0] * sy + q[2] * cy, y2 = q[1] * cp - z1 * sp, z2 = q[1] * sp + z1 * cp;
+            e[0] = x1 + v->panx; e[1] = y2 + v->pany; e[2] = z2 - v->dist; hit = e[2] < 0;
+        }
+    } else if (v->rc && v->haveMesh) {                               // anything else: the depth buffer
+        wglMakeCurrent(v->dc, v->rc); float d = 1; glReadPixels(mx, h - 1 - my, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &d);
+        if (d < 1.0f && d > 0) {
+            float farp = V3OrbitFar(v), zn = 2 * d - 1, ze = -(2 * farp * nearp) / ((farp + nearp) - zn * (farp - nearp));
+            e[0] = dir[0] * -ze / nearp; e[1] = dir[1] * -ze / nearp; e[2] = ze; hit = 1;
+        }
+    }
+    float range = v->radius * 40, minStep = v->radius * 0.0005f; if (minStep < 0.002f) minStep = 0.002f;
+    float dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]); for (int i = 0; i < 3; i++) dir[i] /= dl;
+    int n = (int)(fabsf(k) + 0.5f); float one = k > 0 ? 1.f : -1.f; if (!n) { n = 1; one = k; }
+    for (int s = 0; s < n; s++) {
+        float m[3];
+        if (hit) {
+            float D = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]), st = D * 0.15f; if (st < minStep) st = minStep;
+            for (int i = 0; i < 3; i++) m[i] = (D > 0 ? e[i] / D : dir[i]) * st * one;
+            if (D <= 0) for (int i = 0; i < 3; i++) m[i] = dir[i] * st * one;
+        } else for (int i = 0; i < 3; i++) m[i] = dir[i] * range * 0.01f * one;
+        v->panx -= m[0]; v->pany -= m[1]; v->dist += m[2];            // (the camera moves by m: the world by -m)
+        for (int i = 0; i < 3; i++) e[i] -= m[i];
+    }
+    if (v->dist > v->radius * 20) v->dist = v->radius * 20;
+    if (v->dist < -v->radius * 20) v->dist = -v->radius * 20;
+    v->zoomHint = 0;
+    if (hit && e[2] < 0) v->zoomHint = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);   // (still in front: how far it is now)
+}
 // the cursor's place: terrain views - the ground under it, in the game's world coordinates (metres, 0 = the middle of
 // the map) and its 125 m square (the .dlpg file names' X / Z); anything else - the surface under it (from the depth buffer)
 static void V3UpdateCoord(V3 *v, int mx, int my, int inside) {
@@ -5674,8 +5810,8 @@ static void V3UpdateCoord(V3 *v, int mx, int my, int inside) {
             RECT rc; GetClientRect(v->gl, &rc); int w = rc.right > 0 ? rc.right : 1, h = rc.bottom > 0 ? rc.bottom : 1;
             wglMakeCurrent(v->dc, v->rc); float d = 1; glReadPixels(mx, h - 1 - my, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &d);
             if (d < 1.0f && d > 0) {
-                float nearp = v->dist * 0.02f; if (nearp < 0.05f) nearp = 0.05f;
-                float farp = v->dist + v->radius * 4 + 10, fy = nearp * 0.45f, fx = fy * w / h;
+                float nearp = V3OrbitNear(v);
+                float farp = V3OrbitFar(v), fy = nearp * 0.45f, fx = fy * w / h;
                 float zn = 2 * d - 1, ze = -(2 * farp * nearp) / ((farp + nearp) - zn * (farp - nearp));
                 float q[3] = { (2.0f * (mx + 0.5f) / w - 1) * fx * -ze / nearp, (1 - 2.0f * (my + 0.5f) / h) * fy * -ze / nearp, ze };
                 q[0] -= v->panx; q[1] -= v->pany; q[2] += v->dist;
@@ -5690,7 +5826,7 @@ static void V3UpdateCoord(V3 *v, int mx, int my, int inside) {
     }
     if (inside && v->nprb && v->prbSel > 0 && v->partOk && V3IsTerrainGrid(v)) {   // the light probe dot under the cursor: its actual numbers (a tip by the cursor)
         RECT gr; GetClientRect(v->gl, &gr);
-        float dot = 6.0f * gr.bottom / (0.9f * (v->dist > 1 ? v->dist : 1)); if (dot > 48) dot = 48;
+        float dot = 6.0f * gr.bottom / (0.9f * (V3OrbitSize(v) > 1 ? V3OrbitSize(v) : 1)); if (dot > 48) dot = 48;
         int best = -1; float bd = fmaxf(10.0f * v->dpi / 96, dot / 2 + 4); bd *= bd;   // the nearest dot on screen, within 10 pixels (or the dot's size)
         for (int i = 0; i < v->nprb; i++) {
             const float *q = v->prb + (size_t)i * V3_PRB_STRIDE; float sx, sy;
@@ -5702,7 +5838,7 @@ static void V3UpdateCoord(V3 *v, int mx, int my, int inside) {
     } else V3ProbeTip(v, -1, 0, 0);
     if (inside && v->nsnd && v->sndSel > 0 && v->partOk && V3IsTerrainGrid(v) && v->prbHot < 0) {
         RECT gr; GetClientRect(v->gl, &gr);
-        float dot = 2.5f * gr.bottom / (0.9f * (v->dist > 1 ? v->dist : 1)); if (dot > 40) dot = 40;
+        float dot = 2.5f * gr.bottom / (0.9f * (V3OrbitSize(v) > 1 ? V3OrbitSize(v) : 1)); if (dot > 40) dot = 40;
         int best = -1; float bd = fmaxf(10.0f * v->dpi / 96, dot / 2 + 4); bd *= bd;
         for (int i = 0; i < v->nsnd; i++) {
             const float *q = v->snd + (size_t)i * V3_SND_STRIDE; float P[3] = { q[0], q[1] + 0.5f, q[2] }, sx, sy;
@@ -6120,7 +6256,7 @@ static LRESULT CALLBACK V3GLProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (v->pitch > 89) v->pitch = 89; if (v->pitch < -89) v->pitch = -89;
             } else {
                 RECT rc; GetClientRect(hwnd, &rc);
-                float per = v->dist * 0.9f / (rc.bottom > 1 ? rc.bottom : 1);
+                float per = V3OrbitSize(v) * 0.9f / (rc.bottom > 1 ? rc.bottom : 1);
                 v->panx += dx * per; v->pany -= dy * per;
             }
             InvalidateRect(hwnd, NULL, FALSE);
@@ -6143,10 +6279,10 @@ static LRESULT CALLBACK V3GLProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             V3WalkInfo(v); return 0;
         }
         if (v) {
-            int d = (short)HIWORD(wp);
-            v->dist *= powf(0.88f, d / 120.f);
-            if (v->dist < v->radius * 0.05f) v->dist = v->radius * 0.05f;
+            POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) }; ScreenToClient(v->gl, &pt);
+            V3WheelZoom(v, (short)HIWORD(wp) / 120.f, pt.x, pt.y);
             if (v->dist > v->radius * 20) v->dist = v->radius * 20;
+            if (v->dist < -v->radius * 20) v->dist = -v->radius * 20;
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
@@ -6731,7 +6867,9 @@ static void V3Layout(V3 *v) {
         MoveWindow(v->saveb, x2 + 2 * (bw3 + gap), y, m + pw - (x2 + 2 * (bw3 + gap)), rh + V3S(v, 2), TRUE); }
     y += rh + V3S(v, 2) + gap;
     MoveWindow(v->exportb, m, y, pw, rh + V3S(v, 2), TRUE); y += rh + V3S(v, 2) + gap;
-    MoveWindow(v->pngb, m, y, pw, rh + V3S(v, 2), TRUE); y += rh + V3S(v, 2) + gap * 2;
+    {   int hw = (pw - gap) / 2;                         // PNG (view) | PNG (all)
+        MoveWindow(v->pngb, m, y, hw, rh + V3S(v, 2), TRUE); MoveWindow(v->pngAllb, m + hw + gap, y, pw - hw - gap, rh + V3S(v, 2), TRUE); }
+    y += rh + V3S(v, 2) + gap * 2;
     MoveWindow(v->matlbl, m, y + V3S(v, 3), pw, rh - V3S(v, 3), TRUE); y += rh;
     {   int sb2 = V3S(v, 150);                          // sort order + find box
         MoveWindow(v->sortCb, m, y, sb2, V3S(v, 200), TRUE); MoveWindow(v->findEd, m + sb2 + gap, y, pw - sb2 - gap, rh, TRUE); y += rh + gap; }
@@ -6875,7 +7013,7 @@ static void V3RestorePass(V3 *v) {
             if (strlen(v->part.matName[k]) == L && !strncmp(v->part.matName[k], nm, L) && v->hidden[k] != hid) { v->hidden[k] = (unsigned char)hid; hc = 1; }
     }
     float c[5];
-    { const char *q = strstr(t, "\ncam "); if (q && sscanf(q + 5, "%f %f %f %f %f", &c[0], &c[1], &c[2], &c[3], &c[4]) == 5) { v->yaw = c[0]; v->pitch = c[1]; v->dist = c[2]; v->panx = c[3]; v->pany = c[4]; } }
+    { const char *q = strstr(t, "\ncam "); if (q && sscanf(q + 5, "%f %f %f %f %f", &c[0], &c[1], &c[2], &c[3], &c[4]) == 5) { v->yaw = c[0]; v->pitch = c[1]; v->dist = c[2]; v->zoomHint = 0; v->panx = c[3]; v->pany = c[4]; } }
     if (hc) { V3FillList(v); V3RequestBuild(v); }
     InvalidateRect(v->gl, NULL, FALSE);
     if (!changed && !hc) { free(v->restoreTxt); v->restoreTxt = NULL; }
@@ -6903,7 +7041,7 @@ static int V3AskSaveOnClose(V3 *v) {
 static void V3Layout(V3 *v);
 static void V3LoadUI(V3 *v, int on) {
     v->loadUI = on;
-    HWND b[] = { v->ctlBtn, v->reset, v->topb, v->saveb, v->exportb, v->pngb, v->all, v->none, v->walkCb, v->lmCb, v->propCb };
+    HWND b[] = { v->ctlBtn, v->reset, v->topb, v->saveb, v->exportb, v->pngb, v->pngAllb, v->all, v->none, v->walkCb, v->lmCb, v->propCb };
     for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) if (b[i]) EnableWindow(b[i], !on);
     if (on) {
         if (v->lod) ShowWindow(v->lod, SW_HIDE);
@@ -7077,7 +7215,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         v->topb = V3Ctl(v, L"BUTTON", L"Top", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_TOPVIEW);
         v->saveb = V3Ctl(v, L"BUTTON", L"Save", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_SAVEVIEW);
         v->exportb = V3Ctl(v, L"BUTTON", L"Export 3D file (GLB, OBJ, PLY or STL)...", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_EXPORT);
-        v->pngb = V3Ctl(v, L"BUTTON", L"Export PNG (the view as shown)...", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_PNG);
+        v->pngb = V3Ctl(v, L"BUTTON", L"PNG (view)", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_PNG);
+        v->pngAllb = V3Ctl(v, L"BUTTON", L"PNG (all)", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_PNGALL);
         v->matlbl = V3Ctl(v, L"STATIC", L"Materials (untick to hide):", SS_LEFT, 0, V3_MATLBL);
         v->sortCb = V3Ctl(v, L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP, 0, V3_SORT);
         {   static const wchar_t *so[] = { L"Biggest first", L"Name A\x2013Z", L"Number", L"By model (body, head, ties)", L"Shown first" };
@@ -7430,6 +7569,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             V3UpdateInfo(v); SetFocus(v->gl); break;
         case V3_TOPVIEW: if (v->haveMesh) { V3TopView(v); InvalidateRect(v->gl, NULL, FALSE); } SetFocus(v->gl); break;
         case V3_PNG: V3SavePng(v); break;
+        case V3_PNGALL: V3SavePngAll(v); break;
         case V3_WALK:
             if (SendMessageW(v->walkCb, BM_GETCHECK, 0, 0) == BST_CHECKED) V3WalkStart(v); else V3WalkStop(v);
             break;

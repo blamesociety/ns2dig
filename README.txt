@@ -456,7 +456,11 @@ VOXEL TERRAIN
   Click any file in a terrain part folder (or the folder itself) and click "3D view" above the
   viewer, or right-click the part folder in the tree > "Open 3D view of this terrain part".
   A new window builds a smooth 3D surface of the part:
-    drag = rotate, right-drag = move, mouse wheel = zoom, double-click or R = reset the view.
+    drag = rotate, right-drag = move, mouse wheel = zoom, double-click or R = reset the view. Zooming has no stop at
+    the model: keep going and the camera moves into the ground, through the model and out the other side The wheel zooms
+    towards what's under the cursor, each notch 15% of the way to it, so it slows as you near the spot you're
+    pointing at, wherever it is (never less than a small step, so it carries on through). Over empty space, each notch
+    is 1% of the whole range (20 x the model's size on either side).
     Untick materials in the list to hide them (e.g. hide grass and soil to see what's underneath).
     "Cut off the top" slices the part at a height so you can look inside.
     "Low resolution" is ticked when a view opens so it loads quickly; untick it for full detail.
@@ -720,7 +724,11 @@ VOXEL TERRAIN
     Save while walking makes a save point: where you are, which way you look, collisions / flying, the sliders
     (including Water ripple size and speed) and every tick. Ticking Walk the world again starts there. Without a save point, walking starts with the Area group
     off and only the P-switch, ? panel and special coin markers shown.
-  "Export PNG" saves the 3D view exactly as shown, at the window's size (the name includes the ground layer).
+  "PNG (view)" saves the 3D view exactly as shown, at the window's size (the name includes the ground layer).
+  "PNG (all)" saves the whole model from the angle you're looking at it, filling a large image (8192 pixels on its
+  long side). Only the angle counts - not where the camera is or how far you've zoomed - and it's drawn flat (no
+  perspective, so far parts aren't smaller), cropped to what's drawn. Hidden entries and the top cut are left out,
+  as in the view. Not while walking.
     (Build .106 kept a "tex_cache" folder next to ns2dig.exe; it isn't used any more and can be deleted.)
   "Export 3D file" saves the part (at the current resolution, without hidden materials):
     Mario Kart World terrain: everything ticked goes in - ground, water and lava, cliffs and ice, courses and
