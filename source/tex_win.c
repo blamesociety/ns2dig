@@ -250,7 +250,7 @@ static void TvShowInfo(TV *v) {
     const char *cn[6] = { "0", "1", "R", "G", "B", "A" };
     wchar_t nm[200]; MultiByteToWideChar(CP_UTF8, 0, x->name, -1, nm, 200);
     swprintf(t, 700, L"%ls   %d \x00D7 %d   %hs%ls   mips %d%ls   channels %hs%hs%hs%hs   zoom %.0f%%%ls",
-             nm, x->w, x->h, f.name, (x->fmt & 0xFF) == 6 ? L" (sRGB)" : L"", x->mips,
+             nm, x->w, x->h, f.name, (x->fmt & 0xFF) == 6 ? L" (sRGB)" : f.kind == 6 ? L" (HDR: brightened to show)" : L"", x->mips,
              x->layers > 1 ? L"   (first layer shown)" : L"",
              cn[x->chan[0] % 6], cn[x->chan[1] % 6], cn[x->chan[2] % 6], cn[x->chan[3] % 6], v->zoom * 100,
              v->err[0] ? L"   - " : L"");

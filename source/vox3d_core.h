@@ -48,8 +48,9 @@ typedef struct {
     int sections;                // tri mesh: geometry sections
     int isModel, nbones, nmodels, nmaterials; char modelName[128];   // BFRES model
     float *tuv;                  // model: texture coordinates (2 per vertex), or NULL
-    char texAlb[256][128], texOpc[256][128], texEmm[256][128];   // (texEmm: the emission (_e0), for state panels)   // model: per part, the albedo and opacity textures' names
+    char texAlb[256][128], texOpc[256][128], texEmm[256][128]; unsigned char texClamp[256];   // (the albedo's sampler: 1 = clamped, not repeated - the figures' eyes)   // (texEmm: the emission (_e0), for state panels)   // model: per part, the albedo and opacity textures' names
     char texMix[256][128];                    // model: an "EmmMix" texture (eye shine), drawn added on top
+    unsigned char fitMark[256];              // model (DKB): parts marked for voxel-material fitting (material_id byte 4 = 8)
     unsigned char startHidden[VOX_MAXMAT];          // model: parts the game hides until needed (their bone is hidden)
     short partBone[256];                     // model: the bone a part hangs on (visibility animations), -1 none
     // model skinning (single-model files): every vertex is stored in the bind pose and follows up to 8 bones
@@ -61,6 +62,11 @@ typedef struct {
     uint16_t *lbone; uint16_t lbCur[2];      // per line end: the bone it follows when animated (0xFFFF none); lbCur = for new lines
     // key shapes (morph targets, e.g. DK's face): per part, the offset of each vertex from the base shape
     struct VoxKey { int part; char name[32]; size_t v0; uint32_t nv; float *d; } *keys; int nkeys;
+    // MKW drivers' face rig (the model's Vp_Motion_... user data): extra face bones under one skeleton bone (Head),
+    // each vertex of the face / eyelash / eyebrow meshes follows up to 4 of them (_c4 = which, _c5 = how much). The game
+    // poses them from a table texture (Tex\CmnTex_Motion_Driver_<X>_FullyConnected_Mot: a row per face pose).
+    int vpN, vpAttach; char (*vpName)[32]; short *vpPar; float (*vpRest)[9];   // rest: scale 3, rotation 3 (radians), position 3
+    unsigned char *vpI; float *vpW; size_t vpNv;                                   // 4 per vertex, for vertices 0..vpNv-1
     char shapeType[128];
     float terrWorld[4];          // terrain world/area: world min x, min z (.tscb units), world_scale, world size
     int terrGeneric;             // terrain: not Mario Kart World's scene (Game03_Proc): plain material names / colours, its own textures
@@ -72,6 +78,10 @@ typedef struct {
     uint32_t waterKindN[256];    // terrain: water cells per kind byte (the .water.extm's byte 7) in the tiles loaded
     int gridW;                   // tri mesh that is a square height grid (gridW x gridW points, rows of x): drawn smooth, vertices shared
     float *wdep; size_t wdep0, nwdep; // terrain: the water's depth (water height - ground height) at its vertices wdep0 .. wdep0+nwdep-1
+    int tShared;                 // tri mesh whose vertices are shared between triangles, with smooth normals (tn) and an entry per
+    unsigned char *entRgb;       // per entry: R,G,B,have (DKB layer maps: the game's own average colour of a voxel material)
+    struct { void *ptr[7]; size_t cap[7]; } lg;   // VoxLayerGrow's room per array (kept with the pointer it was for)
+    uint16_t *tvm;               //   vertex (tvm) - DKB layer maps (surface-nets meshes of several voxel fields, placed in the world)
     char err[300];
 } VoxPart;
 
@@ -90,11 +100,12 @@ typedef struct {
 } VoxMesh;
 
 static void VoxFreePart(VoxPart *p) {
-    free(p->tv); free(p->ti); free(p->tmat); free(p->tn); free(p->tuv); free(p->wdep);
+    free(p->tv); free(p->ti); free(p->tmat); free(p->tn); free(p->tuv); free(p->wdep); memset(&p->lg, 0, sizeof p->lg);
     free(p->skName); free(p->skParent); free(p->skBind); free(p->skEuler); free(p->skBindW); free(p->vBone); free(p->vW);
-    free(p->lv); free(p->lmat); free(p->lbone); free(p->gcol); free(p->ttex);
+    free(p->lv); free(p->lmat); free(p->lbone); free(p->gcol); free(p->ttex); free(p->tvm); free(p->entRgb);
     for (int k = 0; k < p->nkeys; k++) free(p->keys[k].d);
     free(p->keys);
+    free(p->vpName); free(p->vpPar); free(p->vpRest); free(p->vpI); free(p->vpW);
     int n = p->bx * p->by * p->bz;
     if (p->fill) for (int i = 0; i < n; i++) free(p->fill[i]);
     if (p->mat) for (int i = 0; i < n; i++) free(p->mat[i]);
@@ -212,6 +223,7 @@ static const char *VoxJsonNum(const char *js, const char *key, const char *sub, 
     k = strchr(k, ':'); if (!k) return NULL;
     *val = strtod(k + 1, NULL); return k;
 }
+static int VoxLoadObjectG(VoxPart *p, const VOXCHAR *archive, double gx, double gy, double gz, double cs);
 static int VoxLoadObject(VoxPart *p, const VOXCHAR *archive, const VOXCHAR *geomJson) {
     memset(p, 0, sizeof(*p));
     p->isObject = 1;
@@ -223,6 +235,12 @@ static int VoxLoadObject(VoxPart *p, const VOXCHAR *archive, const VOXCHAR *geom
     if (g) { VoxJsonNum(g, "\"X\"", NULL, &gx); VoxJsonNum(g, "\"Y\"", NULL, &gy); VoxJsonNum(g, "\"Z\"", NULL, &gz); }
     VoxJsonNum((char *)js, "\"CellSize\"", NULL, &cs);
     free(js);
+    return VoxLoadObjectG(p, archive, gx, gy, gz, cs);
+}
+// the same with the grid size and cell size already known (DKB layer maps: read from the ROM's Voxel\Geometry archive)
+static int VoxLoadObjectG(VoxPart *p, const VOXCHAR *archive, double gx, double gy, double gz, double cs) {
+    memset(p, 0, sizeof(*p));
+    p->isObject = 1;
     if (gx < 1 || gy < 1 || gz < 1 || gx * gy * gz > 4e8) { snprintf(p->err, sizeof p->err, "The VoxelGeometry file has no usable GridNum."); return 0; }
     if (!(cs > 0.0001 && cs < 1000)) cs = 1;
     p->nx = (int)gx; p->ny = (int)gy; p->nz = (int)gz; p->cell = (float)cs;
@@ -290,6 +308,158 @@ static int VoxLoadObject(VoxPart *p, const VOXCHAR *archive, const VOXCHAR *geom
 }
 
 static void VoxMatColour(const VoxPart *p, int id, unsigned char out[3]);
+static int VoxBuildMesh(const VoxPart *p, VoxMesh *m, int lod, const unsigned char *hidden, volatile long *cancel, volatile long *progress);
+static int VoxNewPart(VoxPart *p, const char *name, int hidden);
+/* ---------------- DKB layer maps: a stage's voxel fields placed in the world, plus markers ----------------
+   Each field (Voxel\Const\<scenario>\<field id>\) is meshed on its own (surface nets) and placed by its VoxelField
+   entry in StageData\<stage>.byml: Translate = the CENTRE of the field's box, Rotate in degrees (R = Rz * Ry * Rx).
+   Checked on Hill: objects sit on the ground with the centre rule; the second field's (-180, 75.5, -180) puts every
+   object of that area inside it. List entries: "<group>: <game material>" - the groups are our names. */
+static void VoxRotDeg(const float Rd[3], float M[9]) {
+    float a = Rd[0] * 3.14159265f / 180, b = Rd[1] * 3.14159265f / 180, c = Rd[2] * 3.14159265f / 180;
+    float ca = cosf(a), sa = sinf(a), cb = cosf(b), sb = sinf(b), cc = cosf(c), sc = sinf(c);
+    float X[9] = { 1, 0, 0, 0, ca, -sa, 0, sa, ca }, Y[9] = { cb, 0, sb, 0, 1, 0, -sb, 0, cb }, Z[9] = { cc, -sc, 0, sc, cc, 0, 0, 0, 1 }, ZY[9];
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) ZY[r * 3 + k] = Z[r * 3] * Y[k] + Z[r * 3 + 1] * Y[3 + k] + Z[r * 3 + 2] * Y[6 + k];
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) M[r * 3 + k] = ZY[r * 3] * X[k] + ZY[r * 3 + 1] * X[3 + k] + ZY[r * 3 + 2] * X[6 + k];
+}
+// the group a game material is listed under (our names; the user's: gold, dirt, wood, boom rock...)
+static void VoxDkbGroup(const char *game, char *out, size_t n) {
+    char t[48]; size_t k = 0;
+    while (game[k] && k < sizeof t - 1 && !(game[k] >= '0' && game[k] <= '9') && game[k] != '_') { t[k] = game[k]; k++; }
+    t[k] = 0;
+    const char *g = t;
+    if (!strncmp(t, "Money", 5) || !strncmp(t, "DarkGold", 8)) g = "Gold";
+    else if (!strcmp(t, "Bomb")) g = "Boom rock";
+    else if (!strcmp(t, "Soil")) g = "Dirt";
+    else if (!strcmp(t, "Tree")) g = "Wood";
+    else if (!strcmp(t, "HardWater") || !strcmp(t, "Water")) g = "Water";
+    else if (!strcmp(t, "BaseRock")) g = "Bedrock";
+    else if (!strncmp(t, "Collision", 9) || !strcmp(t, "Invalid") || !strcmp(t, "Undefined") || !strncmp(t, "VoxelN", 6) || !t[0]) g = "Other";
+    snprintf(out, n, "%s", g);
+}
+static int VoxEntryNamed(VoxPart *p, const char *name) {
+    for (int i = 0; i < p->nmat; i++) if (!strcmp(p->matName[i], name)) return i;
+    if (p->nmat >= VOX_MAXMAT - 2) return -1;
+    int m = p->nmat++;
+    snprintf(p->matName[m], VOX_MATN, "%s", name); p->matCount[m] = 0; p->startHidden[m] = 0;
+    return m;
+}
+/* room for addV more vertices / addT more triangles. The arrays grow by half again each time they're full (they were
+   resized to the exact count on every call: the DKB layer map's ~1 million surface objects copied the whole growing
+   arrays each time - 3.5 minutes, user .290). The room is remembered with the pointer it belongs to; an array resized
+   anywhere else is just resized again here. */
+static int VoxLGrow(VoxPart *p, int k, void **arr, size_t need, size_t esz) {
+    if (*arr && p->lg.ptr[k] == *arr && p->lg.cap[k] >= need) return 1;
+    size_t cap = need + need / 2 + 1024;
+    void *n = realloc(*arr, cap * esz); if (!n) { n = realloc(*arr, need * esz); if (!n) return 0; cap = need; }
+    *arr = n; p->lg.ptr[k] = n; p->lg.cap[k] = cap; return 1;
+}
+static int VoxLayerGrow(VoxPart *p, size_t addV, size_t addT) {
+    size_t nv = p->ntv + addV + 1, nt = p->nti + addT + 1;
+    int ok = VoxLGrow(p, 0, (void **)&p->tv, nv, 12) & VoxLGrow(p, 1, (void **)&p->tn, nv, 4) & VoxLGrow(p, 2, (void **)&p->tvm, nv, 2)
+           & VoxLGrow(p, 3, (void **)&p->ti, nt, 12) & VoxLGrow(p, 4, (void **)&p->tmat, nt, 2);
+    if (p->tuv) { if (!VoxLGrow(p, 5, (void **)&p->tuv, nv, 8)) return 0; memset(p->tuv + p->ntv * 2, 0, (addV + 1) * 8); }
+    if (p->ttex) { if (!VoxLGrow(p, 6, (void **)&p->ttex, nt, 2)) return 0; for (size_t k = 0; k <= addT; k++) p->ttex[p->nti + k] = 0xFFFF; }
+    return ok;
+}
+// one field: loaded, meshed (lod 1 full / 2 half) and placed. 0 = failed (err says why)
+// (keep: when not NULL, the loaded field is handed back (*keep, the caller frees it) with its entry per material in
+//  keepEnt[256] - the DKB layer map samples it to coat voxel objects with the field's thin grass / soil skin)
+static int VoxLayerAddField(VoxPart *p, const VOXCHAR *dir, const float T[3], const float Rd[3], int lod, volatile long *cancel, char *err, size_t en, VoxPart **keep, int *keepEnt) {
+    VoxPart *q = (VoxPart *)calloc(1, sizeof(VoxPart));
+    if (!q) { snprintf(err, en, "Out of memory."); return 0; }
+    if (!VoxLoad(q, dir)) { snprintf(err, en, "%s", q->err); VoxFreePart(q); free(q); return 0; }
+    VoxMesh m; memset(&m, 0, sizeof m);
+    if (!VoxBuildMesh(q, &m, lod, NULL, cancel, NULL)) { snprintf(err, en, "The surface couldn't be built (out of memory?)."); VoxFreePart(q); free(q); return 0; }
+    int ent[256];
+    for (int i = 0; i < 256; i++) {
+        ent[i] = -1;
+        if (!q->matCount[i]) continue;
+        char g[48], nm[VOX_MATN], gm[48];
+        if (i < q->nmat && q->matName[i][0]) snprintf(gm, sizeof gm, "%s", q->matName[i]); else snprintf(gm, sizeof gm, "material %d", i);
+        VoxDkbGroup(gm, g, sizeof g);
+        snprintf(nm, sizeof nm, "Material: %s: %s", g, gm);
+        ent[i] = VoxEntryNamed(p, nm);
+        if (ent[i] >= 0) p->matCount[ent[i]] += q->matCount[i];
+    }
+    int other = -1;
+    float M[9]; VoxRotDeg(Rd, M);
+    // (minus half a voxel: voxel i fills [i, i+1) cells from the box's corner, its sample at the cell's middle - checked on
+    //  Hill: the game's surface objects (grass) stood 0.66 m above the ground with samples at the corners; with the
+    //  half-voxel shift they sit on it - 0.06 m, spread 0.1 m. Before .281 the whole terrain was 0.6 m low and back)
+    //  At Low resolution (lod 2) a sample is the average of 2 x 2 x 2 voxels, so its middle is a whole voxel in: the shift
+    //  is half a sample, lod x half a voxel - .281 used half a voxel at both, leaving the Low terrain 0.6 m low)
+    float sh = (float)(lod == 2 ? 2 : 1) / 2;
+    float half[3] = { (q->nx / 2.0f - sh) * q->scale[0], (q->ny / 2.0f - sh) * q->scale[1], (q->nz / 2.0f - sh) * q->scale[2] };
+    // (.303: up / down, a field an even number of voxels high sits half a voxel lower - measured from the voxels under
+    //  things the game stands on the ground: Hilltop's main field (191 high) 0.0 m off; DK Island's (266) and Hilltop's
+    //  deep field (166) both 0.4-0.5 m too high (NPCs, barrels, a banana). OUR reading: the grid's middle is a whole voxel
+    //  up / down. Sideways is left as it was: .302 moved the even-sized deep field sideways too and its fossils / bananas
+    //  looked wrong)
+    if (!(q->ny & 1)) half[1] += 0.5f * q->scale[1];
+    //  (.302 tried centring on a whole voxel (n / 2 rounded down): DK Island's things still sank and Hilltop moved - put back)
+    size_t nt = m.ni / 3;
+    if (!VoxLayerGrow(p, m.nv, nt)) { snprintf(err, en, "Out of memory."); VoxFreeMesh(&m); VoxFreePart(q); free(q); return 0; }
+    size_t v0 = p->ntv;
+    for (size_t v = 0; v < m.nv; v++) {
+        float L[3], N[3];
+        for (int k = 0; k < 3; k++) { L[k] = m.pos[v * 3 + k] + m.centre[k] - half[k]; N[k] = m.nrm[v * 4 + k]; }
+        float *o = p->tv + (v0 + v) * 3;
+        for (int r = 0; r < 3; r++) {
+            o[r] = M[r * 3] * L[0] + M[r * 3 + 1] * L[1] + M[r * 3 + 2] * L[2] + T[r];
+            float nn = M[r * 3] * N[0] + M[r * 3 + 1] * N[1] + M[r * 3 + 2] * N[2];
+            p->tn[(v0 + v) * 4 + r] = (signed char)(nn > 127 ? 127 : nn < -127 ? -127 : nn);
+        }
+        p->tn[(v0 + v) * 4 + 3] = 0;
+        int e = ent[m.col[v * 4 + 3]];
+        if (e < 0) { if (other < 0) other = VoxEntryNamed(p, "Material: Other: unnamed material"); e = other < 0 ? 0 : other; }
+        p->tvm[v0 + v] = (uint16_t)e;
+    }
+    for (size_t t = 0; t < nt; t++) {
+        for (int k = 0; k < 3; k++) p->ti[(p->nti + t) * 3 + k] = (uint32_t)(v0 + m.idx[t * 3 + k]);
+        p->tmat[p->nti + t] = p->tvm[v0 + m.idx[t * 3]];
+    }
+    p->ntv += m.nv; p->nti += nt;
+    VoxFreeMesh(&m);
+    if (keep) { *keep = q; if (keepEnt) memcpy(keepEnt, ent, sizeof ent); } else { VoxFreePart(q); free(q); }
+    return 1;
+}
+// a marker: shape 0 = a tall diamond (bananas), 1 = a box (fossils); r = its half size. Its entry counts markers.
+static void VoxLayerAddMarker(VoxPart *p, int e, const float c[3], float r, int shape) {
+    if (e < 0) return;
+    static const float oc[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+    static const int of[8][3] = { {2,4,0}, {2,1,4}, {2,5,1}, {2,0,5}, {3,0,4}, {3,4,1}, {3,1,5}, {3,5,0} };
+    float P[24][3]; int nf;
+    int F[12][3];
+    if (shape == 0) {
+        for (int i = 0; i < 6; i++) for (int k = 0; k < 3; k++) P[i][k] = c[k] + oc[i][k] * r * (k == 1 ? 1.7f : 1.0f);
+        nf = 8; for (int f = 0; f < 8; f++) for (int k = 0; k < 3; k++) F[f][k] = of[f][k];
+    } else {
+        for (int i = 0; i < 8; i++) { P[i][0] = c[0] + ((i & 1) ? r : -r); P[i][1] = c[1] + ((i & 2) ? r * 0.6f : -r * 0.6f); P[i][2] = c[2] + ((i & 4) ? r : -r); }
+        static const int cf[12][3] = { {0,2,1}, {1,2,3}, {4,5,6}, {5,7,6}, {0,1,4}, {1,5,4}, {2,6,3}, {3,6,7}, {0,4,2}, {2,4,6}, {1,3,5}, {3,7,5} };
+        nf = 12; for (int f = 0; f < 12; f++) for (int k = 0; k < 3; k++) F[f][k] = cf[f][k];
+    }
+    if (!VoxLayerGrow(p, (size_t)nf * 3, (size_t)nf)) return;
+    for (int f = 0; f < nf; f++) {
+        const float *A = P[F[f][0]], *B = P[F[f][1]], *C = P[F[f][2]];
+        float e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+        float n3[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+        float l = sqrtf(n3[0] * n3[0] + n3[1] * n3[1] + n3[2] * n3[2]); if (l > 0) for (int k = 0; k < 3; k++) n3[k] /= l;
+        // outward: away from the centre
+        float mid[3] = { (A[0] + B[0] + C[0]) / 3 - c[0], (A[1] + B[1] + C[1]) / 3 - c[1], (A[2] + B[2] + C[2]) / 3 - c[2] };
+        int flip = mid[0] * n3[0] + mid[1] * n3[1] + mid[2] * n3[2] < 0;
+        const float *Q[3] = { A, flip ? C : B, flip ? B : C };
+        for (int k = 0; k < 3; k++) {
+            size_t v = p->ntv++;
+            memcpy(p->tv + v * 3, Q[k], 12);
+            for (int j = 0; j < 3; j++) p->tn[v * 4 + j] = (signed char)((flip ? -n3[j] : n3[j]) * 127);
+            p->tn[v * 4 + 3] = 0; p->tvm[v] = (uint16_t)e;
+            p->ti[p->nti * 3 + k] = (uint32_t)v;
+        }
+        p->tmat[p->nti++] = (uint16_t)e;
+    }
+    p->matCount[e]++;
+}
 /* ---------------- Phive collision shapes (.bphsh): "Phive" header + Havok 2022 tagfile with an hknpMeshShape ----------------
    The tagfile describes its own types (TNA1/TBDY), so member offsets are looked up by name.
    Vertices: 3 x u16 per vertex, position = (value + sectionOffset) * bitScale16Inv; a section whose
@@ -713,7 +883,7 @@ static void ClothSimApply(const ClothSim *c, const VoxPart *p, float *skinM, flo
 static int VoxNewPart(VoxPart *p, const char *name, int hidden) {
     if (p->nmat >= 255) return -1;
     int m = p->nmat++; p->sections = p->nmat;
-    snprintf(p->matName[m], sizeof p->matName[m], "%s", name); p->matCount[m] = 0; p->texAlb[m][0] = p->texOpc[m][0] = p->texMix[m][0] = 0; if (m < 256) p->texEmm[m][0] = 0; p->startHidden[m] = (unsigned char)hidden; p->partBone[m] = -1;
+    snprintf(p->matName[m], sizeof p->matName[m], "%s", name); p->matCount[m] = 0; p->texAlb[m][0] = p->texOpc[m][0] = p->texMix[m][0] = 0; if (m < 256) p->texEmm[m][0] = 0; p->startHidden[m] = (unsigned char)hidden; p->partBone[m] = -1; if (m < 256) p->fitMark[m] = 0;
     return m;
 }
 static void VoxAddLine(VoxPart *p, const float *a, const float *b, int m) {
@@ -918,6 +1088,50 @@ static int BfMatParam(const unsigned char *b, size_t n, size_t mt, const char *k
     }
     return 0;
 }
+// a shader param's raw bytes (non-float types, e.g. material_id): up to max bytes; returns how many were copied
+static int BfMatParamBytes(const unsigned char *b, size_t n, size_t mt, const char *key, unsigned char *out, int max) {
+    if (mt + 0x60 > n) return 0;
+    uint64_t si = BfU64(b + mt + 0x10); if (!si || si + 8 > n) return 0;
+    uint64_t sa = BfU64(b + si); if (!sa || sa + 0x30 > n) return 0;
+    uint64_t pa = BfU64(b + sa + 0x20), pd = BfU64(b + sa + 0x28), data = BfU64(b + mt + 0x58);
+    if (!pa || !pd || !data || pd + 8 > n) return 0;
+    uint32_t cnt = VoxRd32(b + pd + 4); if (cnt > 1024) return 0;
+    size_t kl = strlen(key);
+    for (uint32_t i = 0; i < cnt; i++) {
+        size_t e = pa + 0x18 * (size_t)i; if (e + 0x18 > n) return 0;
+        uint64_t sp = BfU64(b + e + 8); if (!sp || sp + 2 + kl > n) continue;
+        if (VoxRd16(b + sp) != kl || memcmp(b + sp + 2, key, kl)) continue;
+        unsigned off = VoxRd16(b + e + 16); if (data + off + (size_t)max > n) return 0;
+        memcpy(out, b + data + off, (size_t)max); return max;
+    }
+    return 0;
+}
+/* a render-info string (gsys_render_state_mode, gsys_depth_test_write...): the names are the shader assign's dict
+   (+0x18) with their types (+0x10, 0x10 each, type at +8: 2 = string); the material's string values are an array of
+   pointers at FMAT +0x40, one per string-type entry in order (read from DKB's HillLevelModel07: "custom" / "translucent",
+   "true" / "false" line up with each material's render settings) */
+static int BfRenderInfoStr(const unsigned char *b, size_t n, size_t mt, const char *key, char *out, size_t on) {
+    out[0] = 0; if (mt + 0x48 > n) return 0;
+    uint64_t si = BfU64(b + mt + 0x10); if (!si || si + 8 > n) return 0;
+    uint64_t sa = BfU64(b + si); if (!sa || sa + 0x20 > n) return 0;
+    uint64_t ri = BfU64(b + sa + 0x10), dict = BfU64(b + sa + 0x18), vals = BfU64(b + mt + 0x40);
+    if (!ri || !dict || !vals || dict + 8 > n) return 0;
+    uint32_t cnt = VoxRd32(b + dict + 4); if (cnt > 256) return 0;
+    size_t kl = strlen(key); int si2 = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        size_t e = ri + 0x10 * (size_t)i; if (e + 0x10 > n) return 0;
+        uint64_t sp = BfU64(b + e); unsigned ty = b[e + 8];
+        int hit = sp && sp + 2 + kl <= n && VoxRd16(b + sp) == kl && !memcmp(b + sp + 2, key, kl);
+        if (hit) {
+            if (ty != 2 || vals + 8 * (size_t)(si2 + 1) > n) return 0;
+            uint64_t vp = BfU64(b + vals + 8 * (size_t)si2); if (!vp || vp + 2 > n) return 0;
+            unsigned L = VoxRd16(b + vp); if (vp + 2 + L > n) return 0;
+            snprintf(out, on, "%.*s", (int)L, (const char *)(b + vp + 2)); return 1;
+        }
+        if (ty == 2) si2++;
+    }
+    return 0;
+}
 // one attribute value -> up to 4 floats; returns component count (0 = format not handled)
 static int BfAttr(const unsigned char *b, size_t n, size_t at, unsigned fmt, float *o) {
     unsigned lay = fmt & 0xFF, typ = fmt >> 8;
@@ -973,6 +1187,121 @@ static BfM BfMul(const BfM *a, const BfM *b) {
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++)
         o.m[i][j] = a->m[i][0] * b->m[0][j] + a->m[i][1] * b->m[1][j] + a->m[i][2] * b->m[2][j] + (j == 3 ? a->m[i][3] : 0);
     return o;
+}
+// MKW drivers (Mario, Luigi...): the hair mesh also has the top of the hair (bones Hair_Top / Hair_Frizz), which comes
+// out through the cap; the game hides it (in its code - nothing in the files does). Our fix: those hair triangles become
+// their own part, "<hair part> (under the cap)", hidden at first - a triangle goes there when its corners follow
+// Hair_Top / Hair_Frizz by more than half on average.
+static void VoxSplitCapHair(VoxPart *p) {
+    if (!p->skN || !p->vBone || !p->vW || !p->tmat) return;
+    int cap = -1, top = -1, frz = -1;
+    for (int i = 0; i < p->skN; i++) {
+        if (!strcmp(p->skName[i], "Cap")) cap = i; else if (!strcmp(p->skName[i], "Hair_Top")) top = i; else if (!strcmp(p->skName[i], "Hair_Frizz")) frz = i;
+    }
+    if (cap < 0 || top < 0) return;
+    int nm0 = p->nmat;
+    for (int h = 0; h < nm0 && h < 256; h++) {
+        if (!strstr(p->matName[h], "Hair") || strstr(p->matName[h], "under the cap")) continue;
+        int nt = 0;
+        for (size_t t = 0; t < p->nti; t++) if (p->tmat[t] == h) {
+            float a = 0;
+            for (int c = 0; c < 3; c++) { size_t v = p->ti[t * 3 + c]; for (int k = 0; k < 8; k++) { int bb = p->vBone[v * 8 + k]; if (p->vW[v * 8 + k] > 0 && (bb == top || bb == frz)) a += p->vW[v * 8 + k]; } }
+            if (a / 3 > 0.5f) nt++;
+        }
+        if (!nt || nt == (int)p->matCount[h]) continue;
+        char nm[VOX_MATN]; snprintf(nm, sizeof nm, "%.40s (under the cap)", p->matName[h]);
+        int m = VoxNewPart(p, nm, 1); if (m < 0 || m >= 256) return;
+        memcpy(p->shapeFull[m], p->shapeFull[h], sizeof p->shapeFull[m]); memcpy(p->matFull[m], p->matFull[h], sizeof p->matFull[m]);
+        memcpy(p->texAlb[m], p->texAlb[h], 128); memcpy(p->texOpc[m], p->texOpc[h], 128); memcpy(p->texEmm[m], p->texEmm[h], 128); memcpy(p->texMix[m], p->texMix[h], 128);
+        p->partBone[m] = p->partBone[h];
+        for (size_t t = 0; t < p->nti; t++) if (p->tmat[t] == h) {
+            float a = 0;
+            for (int c = 0; c < 3; c++) { size_t v = p->ti[t * 3 + c]; for (int k = 0; k < 8; k++) { int bb = p->vBone[v * 8 + k]; if (p->vW[v * 8 + k] > 0 && (bb == top || bb == frz)) a += p->vW[v * 8 + k]; } }
+            if (a / 3 > 0.5f) { p->tmat[t] = (uint16_t)m; p->matCount[h]--; p->matCount[m]++; }
+        }
+    }
+}
+static BfM BfRigidInverse(const BfM *A);
+// a model user data entry by name (BFRES 10: FMDL +0x50 the entries (0x40 bytes: name, data, count u32, type u8),
+// +0x58 their dictionary); strings (type 2) -> *data = the string pointers' table. Returns the count, 0 if missing.
+static int BfUserData(const unsigned char *b, size_t n, size_t mo, const char *want, uint64_t *data, int *type) {
+    uint64_t ua = BfU64(b + mo + 0x50), ud = BfU64(b + mo + 0x58);
+    if (!ua || !ud || ud + 8 > n) return 0;
+    int cnt = (int)VoxRd32(b + ud + 4);
+    for (int k = 0; k < cnt && k < 256; k++) {
+        size_t e = ua + (size_t)k * 0x40; if (e + 0x18 > n) break;
+        char nm[64]; BfStr(b, n, e, nm, sizeof nm);
+        if (strcmp(nm, want)) continue;
+        *data = BfU64(b + e + 8); *type = b[e + 0x14];
+        return (int)VoxRd32(b + e + 0x10);
+    }
+    return 0;
+}
+// the face rig (MKW drivers): Vp_Motion_BoneNum / BoneName / ParentIndex / Scale / Rotate / Translate ("x,y,z" strings),
+// hung under the skeleton bone Vp_Motion_NwParentBoneName (Head)
+static void VpReadRig(VoxPart *p, const unsigned char *b, size_t n, size_t mo, int nb) {
+    uint64_t dn, dp, ds, dr, dt, da; int tn, tp, ts, tr, tt, ta;
+    int cn = BfUserData(b, n, mo, "Vp_Motion_BoneName", &dn, &tn), cp = BfUserData(b, n, mo, "Vp_Motion_ParentIndex", &dp, &tp);
+    int cs = BfUserData(b, n, mo, "Vp_Motion_Scale", &ds, &ts), cr = BfUserData(b, n, mo, "Vp_Motion_Rotate", &dr, &tr);
+    int ct = BfUserData(b, n, mo, "Vp_Motion_Translate", &dt, &tt), ca = BfUserData(b, n, mo, "Vp_Motion_NwParentBoneName", &da, &ta);
+    if (cn <= 0 || cn > 250 || cp != cn || cs != cn || cr != cn || ct != cn || ca < 1 || tn != 2 || tp != 2 || ts != 2 || tr != 2 || tt != 2 || ta != 2) return;
+    if (dn + (size_t)cn * 8 > n || dp + (size_t)cn * 8 > n || ds + (size_t)cn * 8 > n || dr + (size_t)cn * 8 > n || dt + (size_t)cn * 8 > n) return;
+    char at[64]; BfStr(b, n, da, at, sizeof at);
+    int attach = -1; for (int i = 0; i < nb; i++) if (!strcmp(p->skName[i], at)) { attach = i; break; }
+    if (attach < 0) return;
+    p->vpName = (char (*)[32])calloc(cn, 32); p->vpPar = (short *)calloc(cn, sizeof(short)); p->vpRest = (float (*)[9])calloc(cn, sizeof(float[9]));
+    if (!p->vpName || !p->vpPar || !p->vpRest) { free(p->vpName); free(p->vpPar); free(p->vpRest); p->vpName = NULL; p->vpPar = NULL; p->vpRest = NULL; return; }
+    for (int i = 0; i < cn; i++) {
+        char t[96];
+        BfStr(b, n, dn + (size_t)i * 8, p->vpName[i], 32);
+        BfStr(b, n, dp + (size_t)i * 8, t, sizeof t); int pa = atoi(t); p->vpPar[i] = (short)(pa >= 0 && pa < i ? pa : -1);
+        float *R = p->vpRest[i]; R[0] = R[1] = R[2] = 1;
+        BfStr(b, n, ds + (size_t)i * 8, t, sizeof t); sscanf(t, "%f,%f,%f", &R[0], &R[1], &R[2]);
+        BfStr(b, n, dr + (size_t)i * 8, t, sizeof t); sscanf(t, "%f,%f,%f", &R[3], &R[4], &R[5]);
+        BfStr(b, n, dt + (size_t)i * 8, t, sizeof t); sscanf(t, "%f,%f,%f", &R[6], &R[7], &R[8]);
+    }
+    p->vpN = cn; p->vpAttach = attach;
+}
+// the face bones' skinning matrices (12 floats each) for a pose: pose = 10 floats per face bone (scale 3, rotation
+// quaternion x y z w, position 3), each relative to its parent face bone (the first: to the attach bone's bind pose)
+static void VpSkinMats(const VoxPart *p, const float *pose, float *out) {
+    BfM *Wr = (BfM *)malloc((size_t)p->vpN * 2 * sizeof(BfM)); if (!Wr) return;
+    BfM *Wp = Wr + p->vpN, A; memcpy(A.m, p->skBindW + (size_t)p->vpAttach * 12, 48);
+    for (int i = 0; i < p->vpN; i++) {
+        const float *R = p->vpRest[i]; float r3[3] = { R[3], R[4], R[5] };
+        BfM Lr = BfLocal(R, r3, R + 6, 1), Lp = BfLocal(pose + i * 10, pose + i * 10 + 3, pose + i * 10 + 7, 0);
+        const BfM *Pr = p->vpPar[i] >= 0 ? &Wr[p->vpPar[i]] : &A, *Pp = p->vpPar[i] >= 0 ? &Wp[p->vpPar[i]] : &A;
+        Wr[i] = BfMul(Pr, &Lr); Wp[i] = BfMul(Pp, &Lp);
+    }
+    for (int i = 0; i < p->vpN; i++) {
+        // rest scale can be other than 1: the general inverse of the rest world matrix
+        const float (*m)[4] = Wr[i].m; BfM I;
+        float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (fabsf(det) < 1e-12f) { I = BfRigidInverse(&Wr[i]); }
+        else {
+            float id = 1.0f / det;
+            I.m[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * id; I.m[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * id; I.m[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * id;
+            I.m[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * id; I.m[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * id; I.m[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * id;
+            I.m[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * id; I.m[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * id; I.m[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id;
+            for (int r = 0; r < 3; r++) I.m[r][3] = -(I.m[r][0] * m[0][3] + I.m[r][1] * m[1][3] + I.m[r][2] * m[2][3]);
+        }
+        BfM S = BfMul(&Wp[i], &I); memcpy(out + (size_t)i * 12, S.m, 48);
+    }
+    free(Wr);
+}
+// face-posed bind positions: dst = src moved by the face bones (vertices without face bones copied)
+static void VpApply(const VoxPart *p, const float *skin, const float *src, float *dst) {
+    memcpy(dst, src, p->ntv * 12);
+    if (!p->vpI || !skin) return;
+    for (size_t v = 0; v < p->vpNv && v < p->ntv; v++) {
+        const float *P = src + v * 3; float o[3] = { 0, 0, 0 }, ws = 0;
+        for (int k = 0; k < 4; k++) {
+            float w = p->vpW[v * 4 + k]; if (w <= 0) continue;
+            const float *M = skin + (size_t)p->vpI[v * 4 + k] * 12; ws += w;
+            for (int r = 0; r < 3; r++) o[r] += w * (M[r * 4] * P[0] + M[r * 4 + 1] * P[1] + M[r * 4 + 2] * P[2] + M[r * 4 + 3]);
+        }
+        if (ws > 0) memcpy(dst + v * 3, o, 12);
+    }
 }
 static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
     memset(p, 0, sizeof(*p));
@@ -1045,6 +1374,7 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
             if (mb && nm2b && mb + (size_t)nm2b * 2 <= n) { m2b = (uint16_t *)malloc(nm2b * 2); if (m2b) for (int i = 0; i < nm2b; i++) m2b[i] = VoxRd16(b + mb + i * 2); }
             p->nbones += nb;
         }
+        if (mi == 0 && nModels == 1 && p->skName) VpReadRig(p, b, n, mo, nb);
         uint64_t sArr = BfU64(b + mo + 0x28), vArr = BfU64(b + mo + 0x20); int ns = VoxRd16(b + mo + 0x6A);
         p->nmaterials += VoxRd16(b + mo + 0x6C);
         for (int si = 0; si < ns && sArr; si++) {
@@ -1092,6 +1422,7 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
             int aP = -1, aN = -1, aI = -1, aU = -1, aI1 = -1, aW0 = -1, aW1 = -1; unsigned fP = 0, fN = 0, fI = 0, fU = 0, fI1 = 0, fW0 = 0, fW1 = 0;
             size_t oP = 0, oN = 0, oI = 0, oU = 0, oI1 = 0, oW0 = 0, oW1 = 0;
             int aU0 = -1; unsigned fU0 = 0; size_t oU0 = 0;          // (_u0 too: to fall back to when _a1 is only a tint)
+            int aC4 = -1, aC5 = -1; unsigned fC4 = 0, fC5 = 0; size_t oC4 = 0, oC5 = 0;   // MKW drivers: face bones (with p->vpN)
             for (int k = 0; k < na; k++) {
                 size_t ao = aArr + (size_t)k * 16; if (ao + 16 > n) break;
                 char an[16]; BfStr(b, n, ao, an, sizeof an);
@@ -1105,6 +1436,12 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                 else if (!strcmp(an, "_i1")) { aI1 = bufi; fI1 = fmt; oI1 = off; }
                 else if (!strcmp(an, "_w0")) { aW0 = bufi; fW0 = fmt; oW0 = off; }
                 else if (!strcmp(an, "_w1")) { aW1 = bufi; fW1 = fmt; oW1 = off; }
+                else if (!strcmp(an, "_c4")) { aC4 = bufi; fC4 = fmt; oC4 = off; }
+                else if (!strcmp(an, "_c5")) { aC5 = bufi; fC5 = fmt; oC5 = off; }
+            }
+            if (p->vpN && aC4 >= 0 && aC5 >= 0 && !p->vpI) {
+                p->vpI = (unsigned char *)calloc(capV * 4 + 4, 1); p->vpW = (float *)calloc(capV * 4 + 4, sizeof(float));
+                if (!p->vpI || !p->vpW) { free(p->vpI); free(p->vpW); p->vpI = NULL; p->vpW = NULL; }
             }
             if (aP < 0) continue;
             // (no texcoord1 in this shape: _a0 on _u0)
@@ -1155,6 +1492,15 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                         if (sum > 0) for (int k = 0; k < 8; k++) vw8[k] /= sum; else { vw8[0] = 1; }
                     }
                 }
+                if (p->vpI && aC4 >= 0 && aC5 >= 0) {             // face bones and weights
+                    float c4[4], c5[4];
+                    if (BfAttr(b, n, oC4 + i * stride[aC4], fC4, c4) && BfAttr(b, n, oC5 + i * stride[aC5], fC5, c5)) {
+                        float sum = 0;
+                        for (int k = 0; k < 4; k++) { int bi = (int)c4[k]; if (bi < 0 || bi >= p->vpN || c5[k] <= 0) { c5[k] = 0; bi = 0; } p->vpI[cv * 4 + k] = (unsigned char)bi; p->vpW[cv * 4 + k] = c5[k]; sum += c5[k]; }
+                        if (sum > 0) for (int k = 0; k < 4; k++) p->vpW[cv * 4 + k] /= sum;
+                        if (cv + 1 > p->vpNv) p->vpNv = cv + 1;
+                    }
+                }
                 if (aU >= 0) { float U4[4]; if (BfAttr(b, n, oU + i * stride[aU], fU, U4)) { p->tuv[cv * 2] = U4[0]; p->tuv[cv * 2 + 1] = U4[1]; } }
                 p->tn[cv * 4] = (signed char)(nx * 127); p->tn[cv * 4 + 1] = (signed char)(ny * 127); p->tn[cv * 4 + 2] = (signed char)(nz * 127); p->tn[cv * 4 + 3] = 0;
             }
@@ -1200,12 +1546,17 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                 size_t mt = matArr + (size_t)mi2 * 0xB0;
                 if (matArr && mi2 < VoxRd16(b + mo + 0x6C) && mt + 0xB0 <= n) {
                     BfStr(b, n, mt + 8, p->matFull[id], 96);
-                    int nt = b[mt + 0xA3]; uint64_t tn = BfU64(b + mt + 0x20), sd = BfU64(b + mt + 0x38);
+                    int nt = b[mt + 0xA3]; uint64_t tn = BfU64(b + mt + 0x20), sd = BfU64(b + mt + 0x38); char hdr0[128] = "";
                     for (int k = 0; k < nt && tn && sd && sd + 8 + (size_t)(k + 2) * 16 <= n; k++) {
                         char smp[16]; BfStr(b, n, sd + 8 + (size_t)(k + 1) * 16 + 8, smp, sizeof smp);
-                        if (!strcmp(smp, useA1 ? "_a1" : "_a0")) BfStr(b, n, tn + (size_t)k * 8, p->texAlb[id], 128);
+                        if (!strcmp(smp, useA1 ? "_a1" : "_a0")) { BfStr(b, n, tn + (size_t)k * 8, p->texAlb[id], 128);
+                            /* its sampler (the material's sampler array, 32 bytes each: wrap U, V, W - 0 repeat, 2 clamp): the
+                               figures' eyes clamp (FigureChunkyKong's Mt_Eye: UVs -0.8..2.4, repeated they showed 4 pupils, user .316) */
+                            uint64_t sa = BfU64(b + mt + 0x30); p->texClamp[id] = 0;
+                            if (sa && sa + (size_t)(k + 1) * 32 <= n && (b[sa + (size_t)k * 32] == 2 || b[sa + (size_t)k * 32 + 1] == 2)) p->texClamp[id] = 1; }
                         else if (!strcmp(smp, "_o0")) BfStr(b, n, tn + (size_t)k * 8, p->texOpc[id], 128);
                         else if (!strcmp(smp, "_e0")) BfStr(b, n, tn + (size_t)k * 8, p->texEmm[id], 128);
+                        else if (!strcmp(smp, "_hdr0")) BfStr(b, n, tn + (size_t)k * 8, hdr0, sizeof hdr0);
                         else if (!strcmp(smp, "_msk0")) {
                             // the mask cuts the shape when the material takes its see-through from it (drive_alpha_color 4;
                             // e.g. the far-off suspension bridge's cable cards, the coaster net wire) - used like an opacity map
@@ -1275,6 +1626,124 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                             snprintf(p->texAlb[id], 128, "%s", t2);
                         }
                     }
+                    // DKB's CopyFooting (the copy platform: shiny separate pieces until something is thrown at it) has no colour
+                    // texture - only opacity / mask / normal / metal / roughness maps (CopyFootingBody_*): its opacity map cuts the
+                    // pieces out and gives their shading, in silver-white with a faint lilac in the shade, like its mirror shards in the game (colours are ours)
+                    // DKB's sky (HillLevelSky00, Mt_Sky00): basecolor_const 0 (its _a0 texture, HillLevelSky00Sky01_Alb, isn't a
+                    // colour - pure magenta / cyan / blue: masks packed in the channels, purple clouds in .285) and full
+                    // emission; the colour seen is its HDR texture (_hdr0, HillLevelSky00Sky00_Hdr: pale cream-yellow) -
+                    // "*Hdr:<name>" (our reading of which texture shows)
+                    if (hdr0[0]) { float bc[4] = { 1, 1, 1, 1 };
+                        if (BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && bc[0] < 0.01f && bc[1] < 0.01f && bc[2] < 0.01f) { snprintf(p->texAlb[id], 128, "*Hdr:%.100s", hdr0); p->texOpc[id][0] = 0; } }
+                    { unsigned char mi[8]; if (id < 256 && BfMatParamBytes(b, n, mt, "material_id", mi, 8) == 8 && mi[4] == 8) p->fitMark[id] = 1; }
+                    // DKB's haze discs over a layer's hole (HillLevelModel07: Mt_Sky00 above it, Mt_Sky01 below - flat discs, no
+                    // colour texture, the cloud ray-march shader, blended src_alpha / one_minus_src_alpha by their render info):
+                    // "*Haze:RRGGBB^AA^w|n" - their const_color0 (pale yellow, linear -> sRGB), see-through by AA (OUR guess: the
+                    // shader works the amount out as it draws), w = writes depth (gsys_depth_test_write true: Mt_Sky00), n = not
+                    if (strstr(p->matName[id], "Mt_Sky") && (!p->texAlb[id][0] || strstr(p->texAlb[id], "Dummy")) && !(id < 256 && p->fitMark[id])) {
+                        float c0[4] = { 1, 1, 1, 1 }; char dw[16] = "", bm[16] = "";
+                        BfRenderInfoStr(b, n, mt, "gsys_render_state_blend_mode", bm, sizeof bm);
+                        if (BfMatParam(b, n, mt, "const_color0", c0) >= 3 && !strcmp(bm, "color")) {
+                            BfRenderInfoStr(b, n, mt, "gsys_depth_test_write", dw, sizeof dw);
+                            unsigned s0[3];
+                            for (int c = 0; c < 3; c++) { float l = c0[c] < 0 ? 0 : c0[c] > 1 ? 1 : c0[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                            snprintf(p->texAlb[id], 128, "*Haze:%02X%02X%02X^59^%c", s0[0], s0[1], s0[2], !strcmp(dw, "true") ? 'w' : 'n');
+                            p->texOpc[id][0] = 0;   // (its placeholder opacity map, CommonDummyTexture_Opc, made it solid in .285)
+                        }
+                    }
+                    // DKB's hand-slap sign: its white-grey foil texture given a rainbow sheen (see "*Holo:" in the viewer)
+                    if (!strncmp(p->texAlb[id], "HandSlapMarkBody_Alb", 20)) { char t2[128]; snprintf(t2, sizeof t2, "*Holo:%s", p->texAlb[id]); snprintf(p->texAlb[id], 128, "%s", t2); }
+                    // DKB's bananas: their olive-green colour texture made gold (see "*Gold:" in the viewer)
+                    if (!strncmp(p->texAlb[id], "Bananamond", 10) && strncmp(p->texAlb[id], "BananamondChip", 14) && strstr(p->texAlb[id], "Body_Alb") && strlen(p->texAlb[id]) < 110) { char t2[128]; snprintf(t2, sizeof t2, "*Gold:%s", p->texAlb[id]); snprintf(p->texAlb[id], 128, "%s", t2); }
+                    if (!p->texAlb[id][0] && strstr(p->texOpc[id], "CopyFooting"))
+                        snprintf(p->texAlb[id], 128, "*Neon:%.80s^9C9AAE^FFFFFF", p->texOpc[id]);
+                    // DKB's cloudy floor under a layer (HillLevelModel08, the distant view's sub-model: Mt_MapFog, a sheet 30-40 m
+                    // under the layer's own outline - not the cloud sea, which is the distant view's disc; its
+                    // textures are a cloud pattern CommonMapFallOutFieldTexture_Msk / _Nrm / _Dst, no colour texture; its own
+                    // const colours are dark teal and the game tints it with the stage's fog light): the cloud pattern from a dusky
+                    // pink to a pale pink-white, as it looks in the game (the colours are ours, picked from screenshots)
+                    if (strstr(p->matName[id], "Mt_MapFog") && (!p->texAlb[id][0] || strstr(p->texAlb[id], "Dummy")))
+                        snprintf(p->texAlb[id], 128, "*Neon:CommonMapFallOutFieldTexture_Msk^C4A2B6^F6EAF0");
+                    // glowing neon parts (DKB shop signs, LevelCommonDecoModel14 / 65 / 66: Mt_NeonPink / Mt_NeonBlue / Mt_NeonWhite):
+                    // a white stone texture (LevelCommonLightStone00_Alb) coloured by the material - basecolor_const and
+                    // emissioncolor_const both the sign's colour (pink 0.99 0.05 0.4, blue 0 0.73 1). "*Neon" with the colour where
+                    // the stone is dark and the colour lifted 30% towards white where it's bright, for the glow (that mix is ours;
+                    // the colour is the game's, linear -> sRGB). Only when both constants are set and the same, and not white.
+                    if (p->texAlb[id][0] && p->texAlb[id][0] != '*' && !strchr(p->texAlb[id], '~')) {
+                        float bc[4] = { 1, 1, 1, 1 }, ec[4] = { 0, 0, 0, 0 };
+                        if (BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && BfMatParam(b, n, mt, "emissioncolor_const", ec) >= 3 &&
+                            fabsf(bc[0] - ec[0]) < 0.01f && fabsf(bc[1] - ec[1]) < 0.01f && fabsf(bc[2] - ec[2]) < 0.01f &&
+                            (bc[0] < 0.95f || bc[1] < 0.95f || bc[2] < 0.95f)) {
+                            unsigned s0[3], s1[3];
+                            for (int c = 0; c < 3; c++) {
+                                float l = bc[c] < 0 ? 0 : bc[c] > 1 ? 1 : bc[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f;
+                                s0[c] = (unsigned)(g * 255 + 0.5f); s1[c] = (unsigned)((g + (1 - g) * 0.3f) * 255 + 0.5f);
+                            }
+                            char t2[128]; snprintf(t2, sizeof t2, "*Neon:%.80s^%02X%02X%02X^%02X%02X%02X", p->texAlb[id], s0[0], s0[1], s0[2], s1[0], s1[1], s1[2]);
+                            snprintf(p->texAlb[id], 128, "%s", t2);
+                        }
+                    }
+                    /* DKB neon (CannonBarrel's star emblems, Mt_Neon: a plain white colour texture, the glow texture
+                       CannonBarrelNeon_Emm = grey-white tubes, and CommonObjectNeonTexture_EmmMix2 = an 8 x 1024 strip running
+                       cyan -> pink -> cyan; drawn white before .315, user .314): "*NeonMix:<glow>^<strip>" - the tubes coloured
+                       from the strip by the texture's height, dark between them. The game scrolls the strip; here it's still
+                       (our choice), and how the strip is laid on is our reading. */
+                    if (strstr(p->texMix[id], "CommonObjectNeonTexture_EmmMix") && p->texEmm[id][0] && strstr(p->matName[id], "__Mt_Neon")) {   // (.317: only neon parts - the ZipLine post, Mt_Body with its own colour texture, had it replaced)
+                        char t2[128]; snprintf(t2, sizeof t2, "*NeonMix:%.50s^%.60s", p->texEmm[id], p->texMix[id]);
+                        snprintf(p->texAlb[id], 128, "%s", t2); p->texMix[id][0] = 0; p->texOpc[id][0] = 0;
+                    }
+                    /* DKB figures' effect discs (FigureElevator / FastTraveler / SkyDivingBoss, the water rings they stand in:
+                       Mt_EffectAlpha / Mt_EffectBase - no colour texture; white before .315, user .314): drawn in the material's
+                       const_color2 (light cyan 0.60 1 1, teal 0.08 0.81 0.81 - the game's colours, linear -> sRGB; which constant
+                       is the colour is our reading of the material) */
+                    if (!p->texAlb[id][0] && (strstr(p->matName[id], "__Mt_Effect") || strstr(p->matName[id], "__Mt_Clear"))) {   // (.316: and Mt_Clear - FigureWrinklyKong's ghost tail, const_color2 0.10 0.16 0.21)
+                        float c2[4] = { 0 };
+                        if (BfMatParam(b, n, mt, "const_color2", c2) >= 3) {
+                            unsigned s0[3];
+                            for (int c = 0; c < 3; c++) { float l = c2[c] < 0 ? 0 : c2[c] > 1 ? 1 : c2[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                            snprintf(p->texAlb[id], 128, "*Col:%02X%02X%02X", s0[0], s0[1], s0[2]);
+                        }
+                    }
+                    /* DKB figure parts with no colour texture at all, coloured by the material alone (basecolor_const):
+                       FigureFunkyKong's sunglasses Mt_Sunglasses 0.44 0.57 0.79, FigureVoid's energy Mt_Energy 0.10 0 1,
+                       FigureDKCoin's coin Mt_Body 0.25 0.17 0 (a metal - the game's shine makes it brighter gold than this).
+                       "*Col:" in that colour (the game's, linear -> sRGB); white before .316, user .315. Only the CommonObject
+                       shaders, or a material with no textures at all. */
+                    if (!p->texAlb[id][0]) {
+                        int cobj2 = nt == 0;
+                        for (int k = 0; k < nt && tn && sd && sd + 8 + (size_t)(k + 2) * 16 <= n; k++) {
+                            char smp[16], tx[64]; BfStr(b, n, sd + 8 + (size_t)(k + 1) * 16 + 8, smp, sizeof smp); BfStr(b, n, tn + (size_t)k * 8, tx, sizeof tx);
+                            if (!strcmp(smp, "_u0") && !strncmp(tx, "CommonObject", 12)) cobj2 = 1; }
+                        float bc[4] = { 1, 1, 1, 1 };
+                        if (cobj2 && BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && (bc[0] < 0.95f || bc[1] < 0.95f || bc[2] < 0.95f)) {
+                            unsigned s0[3];
+                            for (int c = 0; c < 3; c++) { float l = bc[c] < 0 ? 0 : bc[c] > 1 ? 1 : bc[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                            snprintf(p->texAlb[id], 128, "*Col:%02X%02X%02X", s0[0], s0[1], s0[2]);
+                        }
+                    }
+                    /* DKB figures / objects (the CommonObject shaders: a _u0 CommonObject... texture): a material colour that
+                       multiplies the colour texture (basecolor_const - FigureElderKong's banana hair and beard, Mt_HairMain /
+                       Mt_Hige: white textures, basecolor_const 1 0.57 0 = banana yellow; drawn white before .315, user .314).
+                       "*Mul:<tex>^RRGGBB" (the game's colour, linear -> sRGB; its glow colour, emissioncolor_const, left out -
+                       our choice). Not with an opacity map, not when the neon rule above already coloured it. */
+                    if (p->texAlb[id][0] && p->texAlb[id][0] != '*' && !strchr(p->texAlb[id], '~') && !p->texOpc[id][0]) {
+                        int cobj = 0;
+                        for (int k = 0; k < nt && tn && sd && sd + 8 + (size_t)(k + 2) * 16 <= n; k++) {
+                            char smp[16], tx[64]; BfStr(b, n, sd + 8 + (size_t)(k + 1) * 16 + 8, smp, sizeof smp); BfStr(b, n, tn + (size_t)k * 8, tx, sizeof tx);
+                            if (!strcmp(smp, "_u0") && !strncmp(tx, "CommonObject", 12)) cobj = 1; }
+                        float bc[4] = { 1, 1, 1, 1 };
+                        if (cobj && BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && (bc[0] < 0.95f || bc[1] < 0.95f || bc[2] < 0.95f)) {
+                            unsigned s0[3];
+                            for (int c = 0; c < 3; c++) { float l = bc[c] < 0 ? 0 : bc[c] > 1 ? 1 : bc[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                            char t2[128]; snprintf(t2, sizeof t2, "*Mul:%.100s^%02X%02X%02X", p->texAlb[id], s0[0], s0[1], s0[2]);
+                            snprintf(p->texAlb[id], 128, "%s", t2);
+                        }
+                    }
                     // Rainbow Road's clouds (Stage_RainbowCloud_*: Mt_CloudA/B/D, no colour texture, drive_albedo_color 211 = worked
                     // out in the shader from lighting textures + a colour table; glow CmnTex_Special_RainbowRoadCloud_Emm): white,
                     // as in the game ("*Cloud"; they took the list's own colour - blue - in .221)
@@ -1310,6 +1779,7 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
     }
     free(b);
     p->ntv = cv; p->nti = ct; p->sections = part; p->nmat = part < 255 ? part : 255;
+    VoxSplitCapHair(p);
     snprintf(p->shapeType, sizeof p->shapeType, "BFRES model");
     if (!ct) { snprintf(p->err, sizeof p->err, "No triangles could be read from this model."); return 0; }
     return 1;
@@ -2546,6 +3016,69 @@ static int VoxLoadTerrainWorld(VoxPart *p, const VOXCHAR *tscbPath, int grid) { 
 static void VoxMatColour(const VoxPart *p, int id, unsigned char out[3]);
 static int VoxBuildTriMesh(const VoxPart *p, VoxMesh *m, const unsigned char *hidden) {
     memset(m, 0, sizeof(*m));
+    if (p->tShared && p->tn && p->tvm) {                 // shared vertices (DKB layer maps): keep them, drop hidden triangles
+        size_t keep = 0;
+        for (size_t t = 0; t < p->nti; t++) if (!hidden || !hidden[p->tmat[t]]) keep++;
+        // only the vertices the kept triangles use (unticked grass / objects then cost nothing on the graphics card)
+        uint32_t *map = NULL; size_t nv = p->ntv;
+        if (keep < p->nti) {
+            map = (uint32_t *)malloc((p->ntv + 1) * 4); if (!map) return 0;
+            memset(map, 0xFF, (p->ntv + 1) * 4); nv = 0;
+            for (size_t t = 0; t < p->nti; t++) if (!hidden[p->tmat[t]]) for (int k = 0; k < 3; k++) { uint32_t q = p->ti[t * 3 + k]; if (map[q] == 0xFFFFFFFFu) map[q] = (uint32_t)nv++; }
+        }
+        m->pos = (float *)malloc((nv + 1) * 12); m->nrm = (signed char *)malloc((nv + 1) * 4);
+        m->col = (unsigned char *)malloc((nv + 1) * 4); m->idx = (uint32_t *)malloc((keep * 3 + 1) * sizeof(uint32_t));
+        if (!m->pos || !m->nrm || !m->col || !m->idx) { free(map); VoxFreeMesh(m); return 0; }
+        unsigned char (*rgbOf)[3] = (unsigned char (*)[3])malloc(VOX_MAXMAT * 3); unsigned char *have = (unsigned char *)calloc(VOX_MAXMAT, 1);
+        if (!rgbOf || !have) { free(rgbOf); free(have); free(map); VoxFreeMesh(m); return 0; }
+        for (size_t i = 0; i < p->ntv; i++) {
+            size_t o = map ? map[i] : i; if (o == 0xFFFFFFFFu) continue;
+            memcpy(m->pos + o * 3, p->tv + i * 3, 12); memcpy(m->nrm + o * 4, p->tn + i * 4, 4);
+            unsigned e = p->tvm[i]; if (e >= VOX_MAXMAT) e = 0;
+            if (!have[e]) { VoxMatColour(p, (int)e, rgbOf[e]); have[e] = 1;
+                            if (p->entRgb && p->entRgb[e * 4 + 3] == 2) rgbOf[e][0] = rgbOf[e][1] = rgbOf[e][2] = 128; }   // (textured material: the texture gives it)
+            m->col[o * 4] = rgbOf[e][0]; m->col[o * 4 + 1] = rgbOf[e][1]; m->col[o * 4 + 2] = rgbOf[e][2]; m->col[o * 4 + 3] = (unsigned char)e;
+        }
+        free(rgbOf); free(have);
+        m->nv = nv;
+        #define VOX_MAPV(q) (map ? map[q] : (uint32_t)(q))
+        if (p->ttex && p->tuv) {                          // placed models with textures: texture coordinates, triangles grouped
+            m->uv = (float *)malloc((nv + 1) * 8); m->tmatOut = (uint16_t *)malloc((keep + 1) * 2); m->tkeyOut = (uint32_t *)malloc((keep + 1) * 4);
+            if (!m->uv || !m->tmatOut || !m->tkeyOut) { free(map); VoxFreeMesh(m); return 0; }
+            for (size_t i = 0; i < p->ntv; i++) { size_t o = map ? map[i] : i; if (o != 0xFFFFFFFFu) memcpy(m->uv + o * 2, p->tuv + i * 2, 8); }
+            for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (!hidden || !hidden[p->tmat[t]]))     // textured: the texture gives the colour
+                for (int k = 0; k < 3; k++) { uint32_t vi = VOX_MAPV(p->ti[t * 3 + k]); m->col[vi * 4] = m->col[vi * 4 + 1] = m->col[vi * 4 + 2] = 255; }
+            uint32_t maxKey = VOX_MAXMAT; for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (uint32_t)VOX_MAXMAT + p->ttex[t] + 1 > maxKey) maxKey = (uint32_t)VOX_MAXMAT + p->ttex[t] + 1;
+            size_t *start = (size_t *)calloc(maxKey + 1, sizeof(size_t)); if (!start) { free(map); VoxFreeMesh(m); return 0; }
+            #define VOX_SKEY(t) (p->ttex[t] != 0xFFFF ? (uint32_t)VOX_MAXMAT + p->ttex[t] : (uint32_t)p->tmat[t])
+            for (size_t t = 0; t < p->nti; t++) if (!hidden || !hidden[p->tmat[t]]) start[VOX_SKEY(t) + 1]++;
+            for (uint32_t k = 0; k < maxKey; k++) start[k + 1] += start[k];
+            for (size_t t = 0; t < p->nti; t++) {
+                if (hidden && hidden[p->tmat[t]]) continue;
+                uint32_t key = VOX_SKEY(t); size_t o = start[key]++;
+                m->tmatOut[o] = p->tmat[t]; m->tkeyOut[o] = key;
+                for (int k = 0; k < 3; k++) m->idx[o * 3 + k] = VOX_MAPV(p->ti[t * 3 + k]);
+            }
+            #undef VOX_SKEY
+            free(start); m->ni = keep * 3;
+        } else
+        for (size_t t = 0; t < p->nti; t++) {
+            if (hidden && hidden[p->tmat[t]]) continue;
+            for (int k = 0; k < 3; k++) m->idx[m->ni++] = VOX_MAPV(p->ti[t * 3 + k]);
+        }
+        #undef VOX_MAPV
+        free(map);
+        // the box (centre and first framing) from what starts shown - a backdrop unticked at first doesn't widen it;
+        // the same every rebuild, so ticking things doesn't move the view
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+        for (size_t i = 0; i < p->ntv; i++) { unsigned e = p->tvm[i]; if (e < VOX_MAXMAT && p->startHidden[e]) continue;
+            for (int k = 0; k < 3; k++) { float v = p->tv[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; } }
+        if (lo[0] > hi[0]) for (size_t i = 0; i < p->ntv; i++) for (int k = 0; k < 3; k++) { float v = p->tv[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+        if (lo[0] > hi[0]) for (int k = 0; k < 3; k++) lo[k] = hi[k] = 0;
+        for (int k = 0; k < 3; k++) { m->centre[k] = (lo[k] + hi[k]) / 2; m->bmin[k] = lo[k] - m->centre[k]; m->bmax[k] = hi[k] - m->centre[k]; }
+        for (size_t v = 0; v < m->nv; v++) for (int k = 0; k < 3; k++) m->pos[v * 3 + k] -= m->centre[k];
+        return 1;
+    }
     if (p->gridW > 1 && p->ntv >= (size_t)p->gridW * p->gridW) {     // height grid: one vertex per point, smooth normals (+ water quads after it)
         size_t G1 = (size_t)p->gridW, keep = 0;
         for (size_t t = 0; t < p->nti; t++) if (!hidden || !hidden[p->tmat[t]]) keep++;
@@ -2690,7 +3223,9 @@ static int VoxBuildTriMesh(const VoxPart *p, VoxMesh *m, const unsigned char *hi
 static int VoxStartsWith(const char *s, const char *w) { return strncmp(s, w, strlen(w)) == 0; }
 static void VoxMatColour(const VoxPart *p, int id, unsigned char out[3]) {
     if (p->terrGeneric && id >= 0 && id < VOX_MAXMAT && p->terrMat[id] >= 0) { TrMatColour((unsigned)p->terrMat[id], out); return; }   // (another scene's ground: a steady colour per number)
+    if (p->entRgb && id >= 0 && id < VOX_MAXMAT && p->entRgb[id * 4 + 3]) { memcpy(out, p->entRgb + id * 4, 3); return; }
     const char *n = id < p->nmat ? p->matName[id] : "";
+    if (!strncmp(n, "Material: ", 10)) n += 10; else if (!strncmp(n, "Collectable: Banana: ", 21) || !strncmp(n, "Collectable: Fossil: ", 21)) n += 13;   // (DKB layer maps' categories)
     int r = 160, g = 160, b = 160;
     struct { const char *w; int r, g, b; } t[] = {
         {"Grass", 96, 168, 64}, {"Soil", 150, 108, 70}, {"Mud", 112, 82, 56}, {"BaseRock", 74, 72, 78},
@@ -2703,10 +3238,13 @@ static void VoxMatColour(const VoxPart *p, int id, unsigned char out[3]) {
         {"Birdlime", 200, 210, 140}, {"Tombstone", 110, 110, 115}, {"VoxelN", 230, 90, 200}, {"Rocket", 200, 90, 60},
         {"TimerBreaker", 240, 150, 40}, {"Merged", 150, 150, 150}, {"Character", 230, 120, 120}, {"Object", 150, 150, 170},
         {"Collision", 255, 0, 255}, {"Invalid", 255, 0, 255}, {"Undefined", 255, 0, 255}, {"NoReaction", 200, 200, 200},
+        // DKB layer maps: the groups ("Gold: Money000"...) and the markers - our colours
+        {"Gold", 236, 190, 40}, {"Dirt", 150, 108, 70}, {"Wood", 120, 86, 52}, {"Boom rock", 210, 50, 40},
+        {"Banana", 255, 230, 30}, {"Fossil", 245, 238, 220}, {"No model", 170, 170, 175},
     };
     int found = 0;
     {   // MKW invisible areas: coral (out of bounds) through orange / yellow to green (course)
-        struct { const char *w; int r, g, b; } c[] = { {"Area: WorldEndArea", 255, 112, 84}, {"Area: RescueArea", 255, 150, 70},
+        struct { const char *w; int r, g, b; } c[] = { {"Area: WorldEndArea", 255, 112, 84}, {"Area: WorldEndBorderArea", 255, 112, 84}, {"Area: RescueArea", 255, 150, 70},
             {"Area: RideKeepOutArea", 250, 190, 70}, {"Area: ValleyArea", 235, 225, 80}, {"Area: WaterShallowArea", 180, 225, 90},
             {"Area: GlideArea", 120, 215, 110}, {"Area: CourseArea", 60, 200, 110},
             {"Area:", 140, 170, 235}, {"Marker: PSwitch", 40, 110, 255}, {"Marker: SpecialCoin", 255, 120, 200},
@@ -2875,6 +3413,24 @@ static int VoxBuildMesh(const VoxPart *p, VoxMesh *m, int lod, const unsigned ch
                     int mat = lm[LI(x + (best & 1), y + ((best >> 1) & 1), z + (best >> 2))];
                     if (m->nv == m->capv && !VoxGrowV(m)) { ok = 0; break; }
                     size_t v = m->nv++;
+                    if (lod == 2) {                         // Low / High: the point moved onto the full-resolution surface along its main
+                        float an = fabsf(nxv), bn = fabsf(nyv), cn = fabsf(nzv);   //  facing (.303, user: Low / High sat lower than Full on DK Island)
+                        int ax3 = an >= bn && an >= cn ? 0 : bn >= cn ? 1 : 2;
+                        float cf[3] = { (gx + ax) * 2 + 0.5f, (gy + ay) * 2 + 0.5f, (gz + az) * 2 + 0.5f };   // (full-resolution sample units)
+                        int ix = (int)floorf(cf[0] + 0.5f), iy = (int)floorf(cf[1] + 0.5f), iz = (int)floorf(cf[2] + 0.5f);
+                        float bestT = 1e9f; int c0 = (int)floorf(cf[ax3]);
+                        for (int q = c0 - 2; q <= c0 + 2; q++) {
+                            int id0[3] = { ix, iy, iz }, id1[3] = { ix, iy, iz }; id0[ax3] = q; id1[ax3] = q + 1;
+                            int fa, fb, mm2; VoxAt(p, hidden, id0[0], id0[1], id0[2], &fa, &mm2); VoxAt(p, hidden, id1[0], id1[1], id1[2], &fb, &mm2);
+                            if ((fa > VOX_ISO) == (fb > VOX_ISO)) continue;
+                            float tt = q + (VOX_ISO - fa) / (float)(fb - fa);
+                            if (fabsf(tt - cf[ax3]) < fabsf(bestT - cf[ax3])) bestT = tt;
+                        }
+                        if (bestT < 1e8f && fabsf(bestT - cf[ax3]) < 2.5f) {
+                            float nv = (bestT - 0.5f) / 2;
+                            if (ax3 == 0) ax = nv - gx; else if (ax3 == 1) ay = nv - gy; else az = nv - gz;
+                        }
+                    }
                     m->pos[v * 3 + 0] = (gx + ax) * sx;     // samples sit at integer positions
                     m->pos[v * 3 + 1] = (gy + ay) * sy;
                     m->pos[v * 3 + 2] = (gz + az) * sz;

@@ -14,3 +14,5 @@ extern "C" int T2D_Decode(int kind, const uint8_t *data, int w, int h, int bw, i
     }
     return 0;
 }
+
+extern "C" int T2D_DecodeBC6F(const uint8_t *data, int w, int h, float *out, int sgn) { return decode_bc6_float(data, (uint32_t)w, (uint32_t)h, out, sgn != 0); }

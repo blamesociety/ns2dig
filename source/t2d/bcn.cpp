@@ -303,8 +303,10 @@ static uint16_t unquantize(uint16_t _value, bool _signed, uint8_t _endpointBits)
 			return _value;
 		}
 
+		// (ns2dig) the value is two's complement (from sign_extend): its magnitude is -value, not value & 0x7fff
+		// (matches bcdec; before, negative endpoints of DKB's signed sky textures came out near 0)
 		const bool sign = !!(_value & 0x8000);
-		_value &= 0x7fff;
+		if (sign) _value = (uint16_t)(-(int16_t)_value);
 
 		uint16_t unq;
 
@@ -346,10 +348,9 @@ static uint16_t finish_unquantize(uint16_t _value, bool _signed)
 {
 	if (_signed)
 	{
-		const uint16_t sign = _value & 0x8000;
-		_value &= 0x7fff;
-
-		return ((_value * 31) >> 5) | sign;
+		// (ns2dig) two's complement in, sign + magnitude (a half float) out
+		const int16_t sv = (int16_t)_value;
+		return sv < 0 ? (uint16_t)((((-sv) * 31) >> 5) | 0x8000) : (uint16_t)((sv * 31) >> 5);
 	}
 
 	return (_value * 31) >> 6;
@@ -377,7 +378,7 @@ static uint8_t half_to_u8(uint16_t h) {
 	return f32_to_u8(fp16_ieee_to_fp32_value(h));
 }
 
-static void decode_bc6_block(const uint8_t* _src, uint32_t* _dst, bool _signed)
+static void decode_bc6_block(const uint8_t* _src, uint32_t* _dst, bool _signed, float* _fdst = nullptr)
 {
 	BitReader bit(_src);
 
@@ -394,7 +395,7 @@ static void decode_bc6_block(const uint8_t* _src, uint32_t* _dst, bool _signed)
 
 		if (0 == s_bc6hModeInfo[mode].endpointBits)
 		{
-			memset(_dst, 0, 16 * 4);
+			memset(_dst, 0, 16 * 4); if (_fdst) memset(_fdst, 0, 16 * 3 * sizeof(float));
 			return;
 		}
 
@@ -782,11 +783,15 @@ static void decode_bc6_block(const uint8_t* _src, uint32_t* _dst, bool _signed)
 			const uint8_t fcb = fc;
 
 			subsetIndex *= 2;
-			uint16_t rr = finish_unquantize((epR[subsetIndex] * fca + epR[subsetIndex + 1] * fcb + 32) >> 6, _signed);
-			uint16_t gg = finish_unquantize((epG[subsetIndex] * fca + epG[subsetIndex + 1] * fcb + 32) >> 6, _signed);
-			uint16_t bb = finish_unquantize((epB[subsetIndex] * fca + epB[subsetIndex + 1] * fcb + 32) >> 6, _signed);
+			// (ns2dig) signed: the endpoints are two's complement, mixed as signed numbers (as bcdec)
+			#define BC6EP(e) (_signed ? (int)(int16_t)(e) : (int)(e))
+			uint16_t rr = finish_unquantize((uint16_t)((BC6EP(epR[subsetIndex]) * fca + BC6EP(epR[subsetIndex + 1]) * fcb + 32) >> 6), _signed);
+			uint16_t gg = finish_unquantize((uint16_t)((BC6EP(epG[subsetIndex]) * fca + BC6EP(epG[subsetIndex + 1]) * fcb + 32) >> 6), _signed);
+			uint16_t bb = finish_unquantize((uint16_t)((BC6EP(epB[subsetIndex]) * fca + BC6EP(epB[subsetIndex + 1]) * fcb + 32) >> 6), _signed);
+			#undef BC6EP
 
 			_dst[idx] = color(half_to_u8(rr), half_to_u8(gg), half_to_u8(bb), 255);
+			if (_fdst) { _fdst[idx * 3] = fp16_ieee_to_fp32_value(rr); _fdst[idx * 3 + 1] = fp16_ieee_to_fp32_value(gg); _fdst[idx * 3 + 2] = fp16_ieee_to_fp32_value(bb); }
 		}
 	}
 }
@@ -803,6 +808,22 @@ int decode_bc6(const uint8_t* data, uint32_t m_width, uint32_t m_height, uint32_
 			copy_block_buffer(bx, by, m_width, m_height, m_block_width, m_block_height, buffer, image);
 		}
 	}
+	return 1;
+}
+
+// (ns2dig) BC6H as linear floats, 3 per pixel (HDR skies: their values are far below 1, so the 8-bit decode lost them);
+// _signed: the texture's format is BC6H signed float (NX type 05 - DKB's skies) rather than unsigned (type 0A)
+int decode_bc6_float(const uint8_t* data, uint32_t m_width, uint32_t m_height, float* out, bool _signed) {
+	uint32_t bxn = (m_width + 3) / 4, byn = (m_height + 3) / 4;
+	uint32_t buffer[16]; float fb[48];
+	for (uint32_t by = 0; by < byn; by++)
+		for (uint32_t bx = 0; bx < bxn; bx++, data += 16) {
+			decode_bc6_block(data, buffer, _signed, fb);
+			for (uint32_t y = 0; y < 4; y++) for (uint32_t x = 0; x < 4; x++) {
+				uint32_t px = bx * 4 + x, py = by * 4 + y; if (px >= m_width || py >= m_height) continue;
+				float* o = out + ((size_t)py * m_width + px) * 3; const float* q = fb + (y * 4 + x) * 3; o[0] = q[0]; o[1] = q[1]; o[2] = q[2];
+			}
+		}
 	return 1;
 }
 

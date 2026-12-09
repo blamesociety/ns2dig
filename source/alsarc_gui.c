@@ -1116,7 +1116,7 @@ static void OpenCurrentFolder(void) {
 
 /* ------------------------------------------------------------------ folder as plain-text tree */
 #define DIRVIEW_FILES_PER_FOLDER 12
-#define DIRVIEW_MAX_LINES 300000
+#define DIRVIEW_MAX_LINES 2000000   /* was 300,000 (too few for a whole game: user 4 Dec) */
 
 typedef struct { int nd, nf, lines; BOOL all, truncated; } DirStats;
 
@@ -1228,7 +1228,7 @@ static void ShowDirTree(HTREEITEM it) {
         WAdd(&out, fl);
     }
     if (body.p) WAdd(&out, body.p);
-    if (st.truncated) WAdd(&out, L"\r\n(stopped after 300,000 lines)\r\n");
+    if (st.truncated) { wchar_t tl[96]; swprintf(tl, 96, L"\r\n(stopped after %d,%03d,%03d lines)\r\n", DIRVIEW_MAX_LINES / 1000000, DIRVIEW_MAX_LINES / 1000 % 1000, DIRVIEW_MAX_LINES % 1000); WAdd(&out, tl); }
     SetWindowTextW(g_view, out.p ? out.p : L"");
     xfree(body.p); xfree(out.p);
     SetCursor(old);
@@ -1400,7 +1400,7 @@ static void FindRomfsRoots(const wchar_t *dir, int level, wchar_t roots[][PATHBU
    Ini section [bookmarks_<game>]: n, 1..n = "kind|label|path"; seeded = version of the built-in list added. */
 enum { BK_3D, BK_VIDEO, BK_AUDIO, BK_TEX, BK_LYT, BK_FONT, BK_LGT, BK_EVT, BK_OTHER, BK_COUNT };
 static const wchar_t *kBmKindName[BK_COUNT] = { L"3D", L"Video", L"Audio", L"Textures", L"Layouts", L"Fonts", L"Lighting", L"Events", L"Other" };
-typedef struct { const char *game; int ver, kind; const wchar_t *label, *path; } BmDefault;
+typedef struct { const char *game; int ver, kind; const wchar_t *label, *path; int first; } BmDefault;   // (first: put at the top of the list)
 // built-in highlights: paths relative to romfs, as written by the scanner (".json" added); '*' = first match
 static const BmDefault kBmDefaults[] = {
     { "MKW", 1, BK_3D,    L"World map (whole terrain)",      L"TerrainArc\\Game03_Proc.tscb.json" },
@@ -1434,6 +1434,15 @@ static const BmDefault kBmDefaults[] = {
     { "MKW", 2, BK_TEX,   L"Rainbow Road map",                L"Layout\\MapStage_Rainbow_00.Nin_Ounce_NVN2.bntx.zs.json" },
     { "MKW", 2, BK_TEX,   L"Water patterns",                  L"Tex\\CmnTex_Tera_Water_Emm.bntx.zs.json" },
     { "MKW", 2, BK_LYT,   L"World map screen",                L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs" },
+    // v3
+    { "MKW", 3, BK_LGT,   L"Lighting (main settings)",        L"Env\\Default.Nin_Ounce_NVN2.release.genvb.zs" },
+    { "MKW", 3, BK_FONT,  L"Main menu font (Rodin)",          L"Font\\FOT-RodinNTLGPro-EB.bfotf.zs.json" },
+    { "MKW", 3, BK_FONT,  L"Race font",                       L"Font\\NinDev-RaceFontMoveR.bfotf.zs.json" },
+    { "MKW", 3, BK_FONT,  L"Logo font",                       L"Font\\VDL-LOGOG-ULTRA.bfotf.zs.json" },
+    { "MKW", 3, BK_FONT,  L"Button and icon symbols",         L"Font\\PicFont_00.Nin_Ounce_NVN2.bffnt.zs.json" },
+    { "MKW", 3, BK_LYT,   L"World map screen (layout)",       L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs\\blyt\\Map_00.bflyt.json" },
+    { "MKW", 3, BK_LYT,   L"World map screen (opening)",      L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs\\anim\\Map_00_In.bflan.json" },
+    { "MKW", 3, BK_LYT,   L"World map screen (Grand Prix route)", L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs\\anim\\Map_00_GP_Route.bflan.json" },
     { "DEMO", 1, BK_3D,   L"Island (whole terrain)",          L"Terrain\\DemoIsland.tscb.json" },
     { "DEMO", 1, BK_TEX,  L"Ground textures",                 L"Tex\\DemoIsland_Ground.bntx.zs.json" },
     { "DEMO", 1, BK_TEX,  L"Water texture",                   L"Tex\\DemoIsland_Water.bntx.zs.json" },
@@ -1466,11 +1475,16 @@ static const BmDefault kBmDefaults[] = {
     { "DKB", 1, BK_3D,    L"Donkey Kong's helmet",            L"Model\\DonkeyKongHelmet.DonkeyKongHelmet.bfres.zs.json" },
     { "DKB", 1, BK_3D,    L"Donkey Kong (rock)",              L"Model\\DonkeyKongRock.DonkeyKongRock.bfres.zs.json" },
     { "DKB", 1, BK_TEX,   L"Donkey Kong's fur",               L"Tex\\DonkeyKongBody_Alb.0.bntx.zs.json" },
+    { "DKB", 4, BK_3D,    L"DK Island map",                   L"=updates\\458752\\romfs\\StageData\\IslandLevelStage.alsarc.zs", 1 },   // ("=": from the scan's top folder - the update's copy; replaces the Hilltop Layer map, first - user 6 Dec; the other layers: its sublayer box)
 };
 // built-in ones replaced by a later version: taken out once (only if the user still has them)
 typedef struct { const char *game; int ver; const wchar_t *path; } BmRetired;
 static const BmRetired kBmRetired[] = {
+    { "DKB", 3, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hill layer map", ver 2: now "Hilltop Layer map", first)
+    { "DKB", 4, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hilltop Layer map": now the DK Island map, user 6 Dec)
     { "DEMO", 9, L"Layout\\DemoTitle.blarc.zs" },                // (the folder: now its layout and animations one by one)
+    { "MKW", 3, L"Font\\Font.Nin_Ounce_NVN2.bfarc.zs\\scft\\tt1154c_.bfttf.json" },
+    { "MKW", 3, L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs" },         // (the folder: now its layout and animations one by one)   // (a DK-style path: MKW's fonts are loose in Font)
     { "MKW", 2, L"Model\\Stage_Lava.Stage_Lava_A.bfres.zs.json" },
     { "MKW", 2, L"Model\\CmnObj_SpecialSurfaceLavaLake000.CmnObj_SpecialSurfaceLavaLake000_F.bfres.zs.json" },
     { "MKW", 2, L"Model\\CmnObj_VolcanoSurface000.CmnObj_VolcanoSurface000_A.bfres.zs.json" },
@@ -1607,19 +1621,21 @@ static void BmLoad(void) {
     // built-in highlights not added yet (each once: removing one keeps it removed)
     int seeded = GetPrivateProfileIntW(sec, L"seeded", 0, g_ini), top = seeded;
     char gk[96]; WideCharToMultiByte(CP_UTF8, 0, g_bmGameKey, -1, gk, sizeof gk, NULL, NULL);
-    for (size_t i = 0; i < sizeof kBmDefaults / sizeof kBmDefaults[0]; i++) {
-        const BmDefault *d = &kBmDefaults[i];
-        if (strcmp(d->game, gk) || d->ver <= seeded) continue;
-        wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"R:%ls", d->path);
-        BmAdd(d->kind, d->label, p);
-        if (d->ver > top) top = d->ver;
-    }
+    // (the retired ones first: a renamed one is retired and added again under the same path)
     for (size_t i = 0; i < sizeof kBmRetired / sizeof kBmRetired[0]; i++) {
         const BmRetired *d = &kBmRetired[i];
         if (strcmp(d->game, gk) || d->ver <= seeded) continue;
-        wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"R:%ls", d->path);
+        wchar_t p[PATHBUF]; if (d->path[0] == L'=') swprintf(p, PATHBUF, L"%ls", d->path + 1); else swprintf(p, PATHBUF, L"R:%ls", d->path);
         for (int j = 0; j < g_nbm; j++)
             if (!_wcsicmp(g_bm[j].path, p)) { memmove(&g_bm[j], &g_bm[j + 1], sizeof(BmEntry) * (g_nbm - j - 1)); g_nbm--; break; }
+        if (d->ver > top) top = d->ver;
+    }
+    for (size_t i = 0; i < sizeof kBmDefaults / sizeof kBmDefaults[0]; i++) {
+        const BmDefault *d = &kBmDefaults[i];
+        if (strcmp(d->game, gk) || d->ver <= seeded) continue;
+        wchar_t p[PATHBUF]; if (d->path[0] == L'=') swprintf(p, PATHBUF, L"%ls", d->path + 1); else swprintf(p, PATHBUF, L"R:%ls", d->path);
+        BmAdd(d->kind, d->label, p);
+        if (d->first && g_nbm > 1) { BmEntry e = g_bm[g_nbm - 1]; memmove(&g_bm[1], &g_bm[0], sizeof(BmEntry) * (g_nbm - 1)); g_bm[0] = e; }
         if (d->ver > top) top = d->ver;
     }
     if (top != seeded) {
@@ -2555,6 +2571,27 @@ static void OpenTex(const wchar_t *outFile) {
 }
 
 // opens whichever 3D view fits the path; FALSE if none
+// a DK Bananza stage's placement file in the output: romfs\StageData\<stage>.alsarc.zs (the folder, or the .byml.json in
+// it) - its layer map (out: that folder)
+static BOOL DkbStageOut(const wchar_t *path, BOOL isDir, wchar_t *out) {
+    if (!path || !path[0]) return FALSE;
+    wchar_t d[PATHBUF]; swprintf(d, PATHBUF, L"%ls", path);
+    if (!isDir) { if (!EndsWithI(d, L".byml.json")) return FALSE; wchar_t *bs = wcsrchr(d, L'\\'); if (!bs) return FALSE; *bs = 0; }
+    if (!EndsWithI(d, L".alsarc.zs")) return FALSE;
+    const wchar_t *bs = wcsrchr(d, L'\\'); if (!bs) return FALSE;
+    if ((size_t)(bs - d) < 16 || _wcsnicmp(bs - 16, L"\\romfs\\StageData", 16)) return FALSE;
+    const wchar_t *nm = bs + 1; size_t nl = wcslen(nm);
+    if (nl < 16 || _wcsnicmp(nm + nl - 15, L"Stage.alsarc.zs", 15)) return FALSE;
+    swprintf(out, PATHBUF, L"%ls", d); return TRUE;
+}
+static void OpenDkbLayer(const wchar_t *outDir) {
+    wchar_t dump[PATHBUF];
+    if (!DumpPathFor(outDir, TRUE, NULL, L"layer map", dump)) return;
+    wchar_t title[PATHBUF]; ScanRelPath(outDir, TRUE, title, PATHBUF);
+    wcscat(title, L" - layer map");
+    SetStatus(L"Opening the layer map...");
+    Vox3DOpen(g_wnd, dump, L"dkblayer:1", title, g_font, g_dpi);
+}
 static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen) {
     wchar_t od[PATHBUF], gj[PATHBUF];
     if (IsPhiveOut(path, isDir)) { if (doOpen) OpenPhive(path); return TRUE; }
@@ -2562,6 +2599,7 @@ static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen) {
     if (IsTerrainSceneOut(path, isDir)) { if (doOpen) OpenTerrainWorld3D(path); return TRUE; }
     if (IsClothOut(path, isDir)) { if (doOpen) OpenCloth(path); return TRUE; }
     if (IsBfresModelOut(path, isDir)) { if (doOpen) OpenBfres(path); return TRUE; }
+    if (DkbStageOut(path, isDir, od)) { if (doOpen) OpenDkbLayer(od); return TRUE; }
     if (VoxPartOutDir(path, isDir, od)) { if (doOpen) OpenVox3D(od); return TRUE; }
     if (VoxObjOutDir(path, isDir, od, doOpen ? gj : NULL)) { if (doOpen) OpenVoxObj(od, gj); return TRUE; }
     return FALSE;

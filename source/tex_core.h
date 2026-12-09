@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 int T2D_Decode(int kind, const uint8_t *data, int w, int h, int bw, int bh, uint32_t *out);
+int T2D_DecodeBC6F(const uint8_t *data, int w, int h, float *out, int sgn);   // sgn: BC6H signed (NX format type 05), else unsigned (0A)
 
 typedef struct {
     char name[128];
@@ -117,6 +118,37 @@ static void TexUntile(const unsigned char *src, size_t srcn, unsigned char *dst,
 }
 
 // mip 0, first layer -> RGBA bytes (w*h*4), with the texture's channel mapping applied. NULL if unsupported.
+// a BC6H (HDR) texture's mip 0 as linear floats, 3 per pixel; NULL for any other format
+static inline float *TexDecodeHdr(const unsigned char *b, size_t n, const TexInfo *t, int ounce) {
+    TexFmt f; if (!TexFormat(t->fmt, &f) || f.kind != 6 || t->data + t->size > n) return NULL;
+    int wb = (t->w + 3) / 4, hb = (t->h + 3) / 4; size_t lin = (size_t)wb * hb * 16;
+    unsigned char *l = (unsigned char *)malloc(lin + 16); float *o = (float *)malloc((size_t)t->w * t->h * 3 * sizeof(float) + 16);
+    if (!l || !o) { free(l); free(o); return NULL; }
+    if (t->tile == 0) TexUntile(b + t->data, (size_t)t->size, l, wb, hb, 16, t->bhl, ounce);
+    else memcpy(l, b + t->data, lin <= t->size ? lin : t->size);
+    T2D_DecodeBC6F(l, t->w, t->h, o, (t->fmt & 0xFF) == 0x05); free(l); return o;
+}
+/* HDR floats (3 per pixel) -> RGBA for showing: brightened so the brightest 1% (by each pixel's highest channel) reach
+   0.85, then linear -> sRGB. (Our exposure: the game applies its own, which isn't in the texture - DKB's sky,
+   HillLevelSky00Sky00_Hdr, is all around 0.008 and showed black.) */
+static void TexHdrToRgba(const float *fl, int W, int H, unsigned char *px) {
+    size_t nn = (size_t)W * H; unsigned *hist = (unsigned *)calloc(1024, sizeof(unsigned)); float mx = 0;
+    for (size_t k = 0; k < nn; k++) { float m = fl[k * 3]; if (fl[k * 3 + 1] > m) m = fl[k * 3 + 1]; if (fl[k * 3 + 2] > m) m = fl[k * 3 + 2]; if (m > mx) mx = m; }
+    if (!(mx > 0)) mx = 1;
+    float sc = 0.85f / mx;
+    if (hist) {
+        for (size_t k = 0; k < nn; k++) { float m = fl[k * 3]; if (fl[k * 3 + 1] > m) m = fl[k * 3 + 1]; if (fl[k * 3 + 2] > m) m = fl[k * 3 + 2];
+            int bi = (int)(m / mx * 1023); if (bi < 0) bi = 0; if (bi > 1023) bi = 1023; hist[bi]++; }
+        size_t acc = 0; int p99 = 1023; for (int i = 1023; i >= 0; i--) { acc += hist[i]; if (acc >= nn / 100 + 1) { p99 = i; break; } }
+        float ref = (p99 + 0.5f) / 1024 * mx; if (ref > 0) sc = 0.85f / ref;
+        free(hist);
+    }
+    for (size_t k = 0; k < nn; k++) {
+        for (int c = 0; c < 3; c++) { float l = fl[k * 3 + c] * sc; if (!(l > 0)) l = 0; if (l > 1) l = 1;
+            float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; px[k * 4 + c] = (unsigned char)(g * 255 + 0.5f); }
+        px[k * 4 + 3] = 255;
+    }
+}
 static unsigned char *TexDecode(const unsigned char *b, size_t n, const TexInfo *t, int ounce, char *err, size_t errn) {
     TexFmt f;
     if (!TexFormat(t->fmt, &f)) { snprintf(err, errn, "Texture format 0x%04X isn't supported yet.", t->fmt); return NULL; }
@@ -129,7 +161,11 @@ static unsigned char *TexDecode(const unsigned char *b, size_t n, const TexInfo 
     if (t->tile == 0) TexUntile(b + t->data, (size_t)t->size, l, wb, hb, f.bpe, t->bhl, ounce);
     else memcpy(l, b + t->data, lin <= t->size ? lin : t->size);            // already linear
     unsigned char *rgba = (unsigned char *)px;
-    if (f.kind) {                                                           // BGRA out
+    if (f.kind == 6) {                                                      // BC6H (HDR): full values, brightened to show
+        float *fl = (float *)malloc(np * 3 * sizeof(float) + 16);
+        if (fl) { T2D_DecodeBC6F(l, t->w, t->h, fl, (t->fmt & 0xFF) == 0x05); TexHdrToRgba(fl, t->w, t->h, rgba); free(fl); }
+        else T2D_Decode(f.kind, l, t->w, t->h, f.bw, f.bh, px);
+    } else if (f.kind) {                                                    // BGRA out
         T2D_Decode(f.kind, l, t->w, t->h, f.bw, f.bh, px);
         for (size_t i = 0; i < np; i++) { unsigned char *q = rgba + i * 4, c = q[0]; q[0] = q[2]; q[2] = c; }
     } else {

@@ -30,6 +30,8 @@ BOOKMARKS
   again to remove it - built-in ones too). Bookmarks are kept in ns2dig.ini per game, not per scan, so they
   survive re-extracting and are shared by every scan of the same game. The game is recognised from the
   scan's files (other games: by the program id in exefs\main.npdm), whatever the scan is called.
+  Donkey Kong Bananza's built-in 3D bookmark is the DK Island map (StageData\IslandLevelStage, first in the menu;
+  it replaced the Hilltop Layer map, which is taken out once). Every other layer is in its sublayer box.
 
 EXTRACT
   If your ROM dump is in NUP format then use https://github.com/a55uka/nup to extract it first.
@@ -219,8 +221,8 @@ OTHER FORMATS
            columns: # (the part's number in the model, in file order; attached heads/ties are
            numbered after the body), the part name (shape__material; "Head: " / "Tie03: "
            for attached models) and its triangle count. Click a column header to sort by it
-           (click again to reverse), or pick an order in the box above the list (biggest
-           first, name A-Z, number, by model, shown first); type in "Find a part..." to
+           (click again to reverse), or pick an order in the box above the list (name A-Z -
+           the order it starts in - biggest first, number, by model, shown first); type in "Find a part..." to
            narrow the list - Show all / Hide all then apply to just the parts listed. Exports like the terrain (OBJ/PLY/STL/GLB);
            GLB and OBJ exports include the colour textures (inside the GLB, or as PNG files
            next to the OBJ).
@@ -228,7 +230,23 @@ OTHER FORMATS
            X.anim.bfres.zs, and shared ones the game uses under another name: DK's body
            (DonkeyKong, DonkeyKongNaked) uses PlayerAnimation (768 moves), his head
            PlayerHeadAnimation, his ties PlayerTieAnimation; Pauline outfits use
-           PaulineAnimation... (newest update's copy first). Pick the file in the first list
+           PaulineAnimation... MKW drivers (Driver_X) find DriverA_X_Common (character
+           select, waiting, race intro) and DriverA_X_Kart / _SBike / _MBike / _LBike (driving,
+           drifts, tricks, items, finishing); outfits use their own vehicle files and the base
+           character's Common, and outfits without files (MarioCasual...) use the base
+           character's (KoopaJrRiders -> KoopaJr). Driver_X.anim itself only has eye clips.
+           MKW drivers' faces: the model has a hidden face rig (its Vp_Motion_... user data: about
+           40 face bones under Head - eyelids, eyebrows, lips, cheeks...) and the game poses it
+           from a table texture, Tex\CmnTex_Motion_Driver_X_FullyConnected_Mot (one row per face
+           pose, one column per face bone). The "Face" list under the animations picks a pose;
+           they come in sets of 3, and each is named by measuring its eyelids (open / half closed
+           / closed, per eye when they differ). Pose 0 is used at first.
+           "As stored" shows the face as the model file has it (eyelids half down).
+           Hair under the cap (our fix, not from the game's files): drivers with a cap (Mario,
+           Luigi...) have the top of their hair (bones Hair_Top / Hair_Frizz) in the hair mesh, and
+           it pokes out through the cap; the game hides it in its code. Those hair triangles are
+           a separate entry, "... (under the cap)", which starts hidden - tick it to see them.
+           (newest update's copy first). Pick the file in the first list
            and an animation in the second; Play/Pause and the frame slider control it. The
            speed box next to Play: 1x is 60 frames a second (the game's speed); 0.25x, 0.5x
            and 2x (120) are there too. "Keep in place" (on by default) takes out the Root bone's travel,
@@ -388,6 +406,11 @@ OTHER FORMATS
            right-click > View textures) to see them - filter by name, zoom with the mouse wheel,
            drag to move, double-click to fit, change the background - and save one or all as PNG.
            Switch 2 textures use a slightly different memory layout to the Switch's; both are read.
+           HDR textures (BC6H) hold values the game brightens or dims with its own exposure, which isn't
+           in the file. They're read as signed or unsigned as their format says (.306: DKB's skies are
+           signed and were read as unsigned - DK Island's sunny sky came out red, Hilltop's around 0.008
+           instead of about 1.8). They're shown brightened so their brightest 1% reach 85%, then as sRGB - the info line says
+           "HDR: brightened to show". The brightness is ours; the colours and shading are the file's.
   .bflyt   UI screens and components (in Layout\*.blarc and UI\LayoutArchive\*.blarc, blyt
            folder): size, textures, fonts, materials, the pane tree (pictures, text, groups,
            parts = other layouts used as components) and groups. Select one and click
@@ -620,6 +643,12 @@ VOXEL TERRAIN
     rescue, valley / drop, keep out, course, glide and shallow-water areas (unticked at first); any other area
     kind as "Area: <its name>" (blue, unticked). Colours run from coral (out of bounds) through orange and yellow
     to green (course); see-through with stronger edges; in a full-detail area they're cut off at the area's edges.
+    Right-click an area (or the Area group, or one of its groups, for all of them): "Draw solid" / "Draw
+    translucent" switches it between see-through and solid, and "Only lines where it meets the ground" hides it
+    and draws coloured lines where its shape meets the top of what's shown - the ground, or a cliff, building or
+    tree standing on it (worked out at the ground's own points, so as fine as the resolution shown; hiding entries
+    moves the lines to what's left; choose it again to go back). Kept by name through reloads. While walking,
+    solid works; lines on the ground are only in the normal 3D view.
   The materials / parts list is a tree: entries sharing a group ("Props: Coin", "Props: StreetLight"... ->
     "Props"; terrain ground materials -> "Ground"; "Lava" with "Lava: walls"...) sit under one row with the
     group's name and count. Every placed object, course, landmark, cliff and special-surface part has its own
@@ -729,6 +758,17 @@ VOXEL TERRAIN
   long side). Only the angle counts - not where the camera is or how far you've zoomed - and it's drawn flat (no
   perspective, so far parts aren't smaller), cropped to what's drawn. Hidden entries and the top cut are left out,
   as in the view. Not while walking.
+  "Height map" (the world's terrain view only): the whole world's heights stitched from every .hght tile into one
+  16-bit greyscale PNG - choose 4096, 8192, 16384 or full detail (the finest tiles' spacing, ~0.49 units a pixel;
+  very large and slow). The game's own height values (0-65535 = 0 to 2000 units), column 0 = the smallest x, row 0
+  = the smallest z; squares painted big to small and sampled smoothly, as the 3D view does. A .txt beside it gives
+  the size, units a pixel, the corners' game coordinates and the height scale. Saved in the background - the
+  info box shows how far it's got; closing the window stops it.
+  Its menu has two halves: "Ground only" (the terrain's own heights, as above) and "Ground + everything shown":
+  the same, raised wherever a model shown in the 3D view is higher - cliffs, rocks, buildings, trees, bridges,
+  water (not areas or markers; hidden entries left out). The models come from what's loaded in the view, so load
+  it at full resolution first for the most. Beside it, <name>_objects.png (8-bit): white where the height came
+  from a model, black where it's the ground. Models above the height range (Rainbow Road) are capped at 65535.
     (Build .106 kept a "tex_cache" folder next to ns2dig.exe; it isn't used any more and can be deleted.)
   "Export 3D file" saves the part (at the current resolution, without hidden materials):
     Mario Kart World terrain: everything ticked goes in - ground, water and lava, cliffs and ice, courses and
@@ -757,6 +797,284 @@ VOXEL TERRAIN
   archive folder, then "3D view" (or right-click > "Open 3D view of this voxel object"). Each
   .vgeob layer (Rock_Type_.., Soil_Type_.., Dummy000...) shows as one material. The grid size comes
   from Voxel\Geometry\<name>.alsarc.zs in the same scan, so that folder needs to be extracted too.
+
+  Layer maps (Donkey Kong Bananza): select a stage's placement file, romfs\StageData\<stage>.alsarc.zs
+  (e.g. HillLevelStage.alsarc.zs - the folder or the .byml inside), then "3D view". The whole layer
+  opens in one piece:
+    - the terrain: every voxel field the stage places (Voxel\Const\<scenario>\<field>), each at its
+      place and turn from the stage file. The game has already built the layer's pieces, digs and
+      erasers into these fields, so what you see is the layer as it starts.
+    - "Scenario N: ..." (above the list) picks the layer's state: before / after clearing it, after
+      the ending, Emerald Rush... (the names are ours, from the game's Japanese labels). Some
+      scenarios share their terrain (Hill: 2 uses 1's, 5 uses 4's); objects differ.
+    - the list has three categories: Material, Collectable and Object (Surface object too, when the layer has
+      them). Right-click a category or sub-category for everything it draws: each entry with the game names
+      of what it draws, in a window you can copy from (as for a single entry).
+    - Material groups the game's materials under plain names - Gold (Money...), Dirt (Soil...),
+      Wood (Tree...), Boom rock (Bomb...), Water (Water / HardWater), Bedrock (BaseRock), and the
+      game's own name for the rest (Grass, Rock, Mud, Sand, Crystal, Apple...). The grouping and
+      names are ours. Untick a group or one material to hide it. The count is voxels.
+      Each material is drawn in the game's own average colour for it: Voxel\VoxelMaterial\<name>.vmat.zs
+      (AverageTextureValues - the average of its albedo texture), so Hill's grass is the game's dark
+      blue-green, not a bright green. Materials without that file keep our colours.
+      With textures shown, each material also gets its own texture (the .vmat's BaseColorTextureName,
+      romfs\Tex\<name>.bntx.zs), laid on from above or from the side. The game blends three such
+      projections; the map picks one per point, so a few strips where the slope turns look stretched.
+      One repeat every 4 m is our guess.
+      Models the game draws with these voxel materials (gold rocks, breakable parts, lamps, grass clumps - their
+      own texture is a placeholder, CommonDummyTexture) get the same textures: the game picks it by the model's
+      material name, Mt_Grass00 = the stage's grass slot 0, Mt_Replace = the material the placement gives. "Gold"
+      isn't one of the game's material types; it's read as Money (our guess).
+    - Collectable: bananas and fossils, from the game's lists for the layer, drawn as their game models (the
+      actor's ModelArcName: BananamondSub / BananamondBoss / BananamondChip; Hilltop's fossils FossilHill ->
+      FossilAmmoniteSub), turned as each placement says (its Rotate: a fossil lies on its surface), without their
+      damaged versions; the hanging stalk only on hanging bananas, which hang from their place: the model turned so
+      the stalk's big flat end (47 degrees off straight up in the file) faces straight up against what it hangs from,
+      its middle at the place (our reading).
+      Their colour: the bananas' colour texture is an olive green and the rainbow diamond on top (the game makes the
+      bananas a glowing gold in its shader, with a rainbow sheen); the map draws the banana part as a gold ramp by its
+      brightness - dark orange-gold to pale yellow, our colours from the game's artwork - and keeps the diamond's
+      rainbow (where BananamondSubBody_Msk.0 marks it). A reward drawn at the thing it comes from is unturned. A model that can't be found falls back to a yellow diamond / white box.
+      The size slider scales them about their base (1 x = the game's size). Every layer starts at 1 x (.306); if
+      you've moved the slider, your size is kept when you choose another layer. (Before, DK Island started at 2 x
+      and that was kept for the next layer, so bananas and fossils sat too high.)
+      Lists: BananamondInfoList, FossilList. A banana given as a reward (a challenge, a timer, an NPC)
+      is shown where that thing is, as the plain banana (our choice): "Banana: reward from <object>". The count is markers. Bananas
+      in the layer's separate challenge courses aren't on this map.
+      Hover over a banana or fossil to see what it is and where (x, z, height). The slider
+      "Bananas and fossils: N x marker size" (under the list) makes them bigger or smaller (1-100 x
+      a 3 m marker; 1 x at first) without loading again.
+    - Breakable parts the game makes as a plain shape (InitShapeType Primitive, e.g. HillLevelFragmentParts03)
+      are boxes the size of their Scale, listed under Objects in their material's colour. The game names
+      HillLevelFragmentParts03 a cube (its actor label) and has no geometry file for it, so a cube scaled
+      by Scale is its shape; whether it sits centred on its place (as drawn) is our reading.
+      A part whose settings say PrimitiveType Cylinder (HillLevelFragmentRotateParts00) is a cylinder Scale X / Z
+      across and Y tall, drawn the same way.
+      A box whose placement names its material as MatName_Type is read too, and one with UseGroundMaterial takes the
+      voxel material of the ground straight under it (its own entry per material, "Object: <name> (<material>)") (.308).
+    - The hand-slap sign (HandSlapVoxelObj, ハンドスラップで伸びるボクセル - its model HandSlapMark): its colour texture
+      (HandSlapMarkBody_Alb) is white-grey foil with fine grooves; the game's shader gives it a rainbow sheen that shifts
+      as you look at it (pink / teal). Drawn with one fixed, soft rainbow sweep across the texture, grooves and light /
+      dark kept (.309) - the colours and pattern are ours. The voxels it raises when slapped aren't drawn.
+    - Models whose material is plain "Mt_Body" with a placeholder texture (StoneMonument) take the placement's
+      material texture. Puddles are drawn see-through, as the game's puddle material says (it lets 75% of the
+      light through over a near-black colour): a faint dark film. Fake shadow models (material Mt_Shadow, e.g.
+      HillLevelModel09) start unticked. Models in material Mt_Void (LevelCommonModel28, a gold structure) take the
+      material of the voxel part placed with them (there: LevelCommonParts13, gold) - our reading of "void".
+    - The terrain and the voxel parts are placed with each voxel's sample at the middle of its cell (half a voxel
+      from the box's corner): checked against the game's surface objects, which then sit on the ground.
+      Up / down, a field an even number of voxels high sits half a voxel (0.6 m) lower (.303): measured from the voxels
+      under things the game stands on the ground - Hilltop's main field (191 high) was 0.0 m off, DK Island's (266)
+      and Hilltop's deep field (166) 0.4-0.5 m too high (NPCs, barrels). Our reading; sideways is left as it was.
+      At Low / High resolution (2 x 2 x 2 voxels a point) each point of the surface is moved onto the full-resolution
+      surface along its main facing (.303), so the ground is at the same height as at Full on every layer.
+    - Height map (beside PNG (view) / PNG (all)): a 16-bit greyscale PNG of the layer seen from straight above, over
+      the terrain fields' square - each pixel the highest surface there (caves and overhangs show their roof).
+      Terrain only (the Material entries shown) or everything shown (objects, models, water too; not markers or
+      grey boxes), at 1, 0.5, 0.25 or 0.125 m a pixel. 0 = nothing drawn, 1-65535 = the lowest to the highest
+      height found; a .txt beside it gives those heights in metres and the map's edges in game coordinates.
+    - Objects near here (right-click the view) also names the surface you clicked (.304): the nearest drawn point within
+      3 m, its list entry, and what made it - a terrain field (its Id), a placed model or a placed voxel part (its
+      name and where it's placed). Markers, boxes and surface objects aren't recorded.
+    - The sublayer box (under "Walk the layer", above the scenario box): every sublayer in the game's order, as
+      "SLn: <the layer's English name>", with "DLC: DK Island" first and "Boss: Banandium Root Tower" / "Boss: New
+      Donk City" last (those labels and the order: your choice). The numbers come from each layer's
+      BananamondInfoList (its "Floor" entries, FloorNum) and the game's English text (Mals USen.Product: MapElevator
+      "SL100 Lagoon Layer", the Emerald Rush hints "SL903 Sinkhole"); sublayers have no names of their own in the game
+      ("Sublayer 101"), so each shows its layer's name. Choosing one opens its layer's stage
+      (StageData\<stage>.alsarc.zs - the update's copy, else the base game's, else a DLC's) as the 3D view button does
+      (scenario 1, the usual ticks). One stage holds all its sublayers, so a sublayer of the stage already shown only
+      moves the camera. The camera goes to the sublayer's own map box (the stage's MapCameraBorderArea whose Floor is
+      the number; we read its Scale as half the box's size - our guess); with no box, the whole stage. If a stage's
+      file isn't in the dump you're told which. Files are looked for in the update, then the base game, then each
+      DLC's romfs (dlc\<id>\<version>\romfs) - DK Island's stage is in the update but its terrain
+      (Voxel\Const\IslandLevelStageScenario01...) and other files are in the DLC's folder. Double-click / R goes back to the chosen sublayer's view.
+    - "Walk the layer" (under the list, as "Walk the world" for Mario Kart World): see the layer from inside it with
+      the same controls - click the view, mouse to look, WASD, Space / Shift, Ctrl, the scroll wheel or "Walking
+      speed" (1x at first here), "Player height", "Jump height", "Collisions (C)", Space twice to fly, the x / y / z
+      boxes to warp, and the save point (a saved place comes first). Hilltop starts at x 132, y 80, z 352 (your choice,
+      .294); other layers start 20 m above where the game puts the player (the scenario's PlayerList,
+      PlayerGorilla) and drop down. The game's sky model (e.g. HillLevelSky00) is ticked while you walk (unticked
+      again after, if it was) and there is no blue sky or haze - the blue sky in Walk the world is our choice for
+      Mario Kart World; the sky model isn't solid. There are no squares to load: the whole layer is already loaded.
+      Solid (our choice): what's drawn and ticked - the terrain, voxel parts, models and objects; not the surface
+      objects (grass, plants), the banana / fossil markers, the grey "No model" boxes, or water. These are the drawn
+      shapes, not the game's own collision (which we don't read), so some things you could walk through in the game
+      may be solid here and the other way round. Falling 200 m below the layer puts you back at the start. Sizes are
+      the game's metres. Each layer / scenario keeps its own save point.
+    - Right-click an entry in the list > Zoom to this entry (or a category > Zoom to this category): the view moves and
+      zooms so what it draws fills the middle, at the angle you have - for tiny or far-off things (an unticked entry
+      is ticked first). The view still turns about the model's middle afterwards.
+    - Right-click the map: Copy coordinates (x, y, z of the point under the cursor), or List placed objects near
+      here (100 m across the ground): every placement in the open scenario's lists, nearest first, with its
+      position, list, material, the game's own label and what the map drew it as.
+    - Names in the game's own Japanese (some DKB objects' model names, e.g. DoorOneWayUpCircle's model
+      一方通行円形ドア（天面）, "one-way round door (top face)") show as Japanese in the list, its tips, the
+      details box and the nearby-objects list. (Up to .286 they showed as garbled Latin letters.)
+    - The distant view (HillLevelDistantView00, unticked at first): the far mountains with their own textures; the
+      near hills in the grass its actor names for them (MaterialFittingParam: Mt_Hill00 -> Grass052); the cloud sea,
+      its flat 8.5 km disc (part Mt_Black, no texture), in a flat pale pink; and its sub-model HillLevelModel08, the
+      cloudy floor just under the layer's outline (material Mt_MapFog), in the game's cloud pattern from a dusky pink
+      to a pale pink-white. (The pinks are ours - the game colours both with the stage's fog light.)
+      The sub-model has its own entry (Object: HillLevelModel08), unticked with the distant view. The files put the
+      disc at -30 and the floor's top at -29; 1 m apart they shimmered into each other, so the disc is drawn 3 m lower
+      (our change).
+    - The sky (Object: HillLevelSky00 (sky), unticked at first): the model the scenario pack names as the stage's sky
+      (Stage/Component/Graphic, SkyModel). A hollow sphere of radius 6000 m, facing inwards, with its sky
+      texture drawn unlit (its material has no lighting of its own), plus the model's ring of far banana roots.
+      Its colour is the material's HDR texture (HillLevelSky00Sky00_Hdr, pale cream-yellow); its other texture
+      (Sky01_Alb) is masks packed in the colour channels, not a colour (it drew purple clouds in .285). The game
+      sets the brightness with its own exposure, so the map scales the HDR values to 0.85 at their brightest
+      (our exposure). DK Island's sky (.306): IslandLevelSkySunny00 (a half sphere of radius 5000 m, blue with
+      clouds - IslandLevelSkySunny00_Hdr) or IslandLevelSkySunset00 (orange sun glow - IslandLevelSkySunset00_Hdr),
+      whichever the scenario pack names; any part drawn with an HDR texture is treated as the sky, and its small
+      sun plane is drawn as the model has it. The
+      files give it no position; it's drawn round the world's 0,0,0 like the distant view (our choice - the game may
+      keep it centred on the camera). Only its inside is drawn, so from outside it's an open bowl round the layer.
+    - Objects that are only inside another object's Links (.298): the stage file keeps a linked object whole inside
+      the object that links to it, not in its lists (DK Island: about 1,280 - decorations, breakable parts, NPCs, the
+      Banandium chip spots; Hilltop: about 580). They're placed like the listed ones now (a copy of a listed object,
+      same Guid, isn't drawn twice); the info box counts them. RandomPutSelector picks only some of its linked
+      choices (PutNum of them) at random while you play - every choice is drawn here.
+      A moving object's path stops (its KeyMoveNext links - the same object again at each stop) aren't drawn
+      as objects (.305; before, Hilltop's banana platform was drawn 7 more times along its route); anything else
+      linked inside a stop still is.
+      An area linked from an object (a plain Area shape - DK Island's OceanMaskArea, which by its name opens a hole
+      in the sea there, and the 7 DKFamilyEventArea zones for the DK family gathering event) isn't drawn, like the
+      AreaList areas (.306; before, they were "No model: Not found: AreaCylinder").
+      The world's end (WorldEndBorderArea, 世界の果てエリア - DK Island has one) is drawn like MKW's out-of-bounds
+      zones: a see-through red cylinder, unticked at first (.308), not solid when walking (.306). The game gives it as an
+      AreaCylinder at 0, -80, 200 with Scale 160 x 110 x 160. Reading a Scale unit as 5 m (radius 5 x Scale X, 5 x
+      Scale Y above and below) is our choice (.307; .306 read it as metres - 160 m, a third of the island): it puts
+      the wall 800 m out, just inside the sea disc's 905 m edge, and fits Hilltop's hanging banana, whose attack zone
+      (Scale 3 x 6 x 3, centred 30 m below it) then reaches exactly up to the banana. It runs from height -630 to 470.
+    - Fake shadows (.298): a model made only of a Mt_Shadow part (HillLevelModel09) is unticked at first; a model
+      with a shadow part and other parts is ticked and only its shadow part is left out (DK Island's
+      IslandLevelDecoModel150, IslandLevelModel13, IslandLevelBlowBreakParts15 were unticked before - our reading).
+    - A model's per-material fitting list (MaterialFittingParam TargetMaterialList) is read in full (.298: only its
+      first 8 were used - DK Island's distant islands list 14, so 6 of them drew untextured).
+    - Actor packs, helper bones and the GYML archives are read from the update's copy first (.298: they were read
+      from the base game's copy first, against the update-first rule), then base, then a DLC's.
+    - The figures ("Object: Figure..." - FigureKongStyle...) have their own sub-group, ticked at first (.313; unticked
+      before - both your choice).
+    - The first view of a layer without a map box (DK Island) fits what's shown, leaving out the sky, areas and DK
+      Island's sand plains round the island (IslandLevelModel48 / 50 / 51 / 53 - they run far past the sea; still
+      ticked), so it starts on the island and the sea disc (.313, our choice of what to leave out).
+    - The sea (DK Island's IslandLevelModel68 - not in the stage file: it comes in as a sub-model of another object; .301
+      handles it there too, part Mt_Ocean00: a 1.8 km disc 10 m deep with no colour texture - the
+      game draws it with its water shader): its own entry "Object: IslandLevelModel68 (ocean)", only the top face,
+      drawn see-through (80%) in its material's own base colour, a deep blue (basecolor_const -> sRGB 11, 56, 118).
+      The see-through amount and no waves are ours.
+      A model drawn as another object's part lists that object in its entry's "what it draws" (.308: "<object> (as its
+      part <model>)"). DK Island has a sunset sea too, IslandLevelModel69 (3Dマップ_海（夕方）), placed nowhere in the
+      stage file. The sea comes from IslandModelOceanObj (DKアイランドの海, placement comment 昼 = daytime) in
+      scenarios 1, 3, 5 and 7, and from IslandSunsetModelOceanObj (DKアイランドの海 (夕方) = evening) in 2, 4 and 6 -
+      each brings its sea model in as its part, so the scenario picks the sea.
+      A model part named Mt_Replace (or numbered, Mt_Replace3 - .310) takes the placement's own material (MaterialType + MaterialTypeSlotId through the
+      stage's material preset - DK Island's cover parts on the back-mountain summit: Rock slot 2 = Rock303,
+      【DKアイランド】岩02_裏山の岩, the back-mountain rock). When that
+      can't be found the part is drawn plain grey, and the info box now says which and why ("Placement's material
+      (Mt_Replace) not found: <object>: <type> slot <n> - not in preset <preset>" or "... = <material> - its texture
+      not found") (.308).
+    - Banandium chips: BananamondChipRandomPut (the placed object) has no model - the game makes a BananamondChip
+      there - so the BananamondChip model (2 m across) is drawn at each one, turned by its Rotate (.299). The
+      placement's Scale (4-8) isn't used on the chip - we read it as the size of the random spot - and the chip's
+      middle goes to the nearest point of the ground / rock / a model within that Scale of its spot, its turn kept,
+      so it sits half in it like the fossils (.301; the spot isn't on a surface in the files - our reading of the Scale). Its texture is shown as
+      it is (the bananas' gold colouring isn't used on it).
+    - Stand-in models: a model whose parts are all "Dummy__..." is a material holder (unticked) only when it's also
+      tiny - at most 2 m across, like HillLevelModel06's 1 m cube (.299: DK Island's ship lamp, anchor and mine sign
+      are single "Dummy__" parts with real textures; they were unticked / listed as a material holder).
+    - MoneyRush (a gold spot that sprays gold when hit; the game shows a particle effect): a static glittering spot -
+      a gold four-pointed star in three crossed planes, 2 m across - "Object: MoneyRush (glittering spot)". Shape,
+      size and colour: our choice.
+    - Gold veins (VoxelMoneyRail, 金脈レールの起点; the game builds the voxel part along its rail): a gold bar 1.5 m
+      square along each edge of its GraphRail's control points - "Object: VoxelMoneyRail (gold vein)"
+      (VoxelMoneyRailCrystal: "crystal vein", purple). The bar's size and colour: our guess.
+    - Waterfalls (WaterVoxelFlow, "ボクセル水流", voxel water flow - in the underground cavern): the game sizes their
+      water itself (voxel part "Flow", size assigned by its code; a cylinder, FlowRadius 4 m by default, material
+      WaterVoxelMaterial03). Drawn as see-through pale blue cylinders 8 m across, from the rock above their place down
+      to the ground below (the terrain, voxel objects and models - placed after all of those; nothing above: from
+      their place; nothing below within 300 m: 30 m down) (.296), listed as
+      "Object: WaterVoxelFlow (waterfall)". The length, direction and colour are our guesses. Water surfaces don't count
+      as rock above (.313: DK Island's falls, IslandLevelWaterVoxelFlow, stopped at the sea 6 m up).
+      A water-surface object (…WaterSurface…, e.g. DK Island's IslandLevelWaterSurface00, 水面00 - the pool round the gold
+      platform) is drawn as water too, its untextured parts in its own "(water)" entry (.313; before, a white disc).
+      Voxel water (material type Water, "Material: Water: Water001"...) is drawn the same see-through pale blue (its
+      material's average colour is white; the game draws it with its water shader).
+      The cavern's pool is part of the cavern model HillLevelModel03 (pCylinder21__Mt_Water00, at height -152 - the
+      actor's FluidSurfaceParam says the same): it has its own entry "Object: HillLevelModel03 (water)" and is drawn
+      like the puddles - a faint dark see-through film (its material lets 75% through over a near-black base). Its actor
+      names a voxel material for it (Water005) with DisableTextureFitting, so that isn't used for its look (it drew
+      white up to .289).
+    - Voxel NPC bodies come from their pack's NpcVoxelParam VoxelShape (Happy -> VoxelBodyHappy...). A shape with a
+      direction (ArrowLeft / ArrowRight / ArrowUp / ArrowDown) has no body of its own: VoxelBodyArrow, which points
+      along +x in its file, is used turned - Right as it is, Left mirrored, Up / Down stood on end. Which side is the
+      NPC's front (+z) is our assumption. "Random" NPCs get a shape when the game runs; the map draws the default body.
+    - Stand-in models (every part named "Dummy__..."): HillLevelModel06 ("丘：天井の雲00", hill: ceiling clouds 00) is a
+      1 m cube 500 m under the layer carrying the cloud material Mt_Cloud00 and its rainbow-cloud textures
+      (WildLevelCommonRainbowCloud01). It's listed as "Object: HillLevelModel06 (cloud material holder)", unticked at
+      first. Our reading: it brings the material into the stage for the game's own cloud drawing and is never seen.
+    - GrowNpc (the tree NPC, scenarios 4 and 5) is drawn fully grown: its trunk and three branches are voxel parts
+      in its actor (GrowNpcStem, and GrowNpcBranch on the model's joints BranchPoint_1 to 3), and its model - the
+      shards, leaf crown and leaf clusters - is posed at the end of its GrowStem animation. (Which animation and
+      joints are our reading; the result matches the game's grown tree.) The trunk and branches are listed under
+      Material, the model under Objects.
+    - The hole down to the layer (HillLevelModel07, high above) is drawn in the voxel material its actor names
+      (MaterialFittingParam: Rock131, "all materials"). Only the parts a model marks for fitting take it (shader param
+      material_id 8 - our reading; models that mark none still fit every part). The hole's two haze discs (Mt_Sky00
+      above it, Mt_Sky01 below) aren't marked: they're drawn in their own pale yellow (const_color0), see-through,
+      unlit. The game blends them (their render settings); how see-through is worked out by its shader as it draws,
+      so the amount here (35%) is ours. Mt_Sky00 hides what's drawn after it, Mt_Sky01 doesn't, as their settings say. Glowing shop signs (materials Mt_NeonPink / Mt_NeonBlue / Mt_NeonWhite)
+      take the colour their material sets (basecolor / emission constants) over their stone texture, lifted a little
+      towards white for the glow (that lift is ours). CopyFooting has no colour texture: its opacity map cuts out its
+      pieces, drawn silver-white with a faint lilac in the shade (our colours).
+    - Object: everything else the stage places that has a model (buildings, decorations,
+      breakable parts, grass clumps...): Model\<model>.<model>.bfres.zs, from the stage's object and
+      placement lists, at its place, turn and size, with its textures (small copies - they're seen
+      from far off). One entry per model ("Object: HillLevelDecoModel07"), grouped by the name up
+      to its number; the count is how many are placed. Things placed without a model file of that
+      name: the actor's own settings are tried next (Pack\Actor\<name>.pack.zs ModelArcName), then a
+      voxel object (ObjectData\Voxel\<name>.alsarc.zs with its grid from Voxel\Geometry, or the
+      voxel parts the actor's pack names - banana roots...). Voxel objects are placed by their own
+      origin: the grid sits centred on the box in their Voxel\Geometry file (AABBMin / AABBMax) -
+      checked against parts the game built into the terrain - and
+      their voxels go into the Material list (Soil_Type_00 -> Material: Dirt...), so unticking Dirt
+      hides dirt houses too.
+    - the village houses and other voxel parts that are their own actors (IsCreateActor in the
+      stage's voxel list) aren't in the terrain fields, so they're drawn this way as well. The
+      stage gives many of them material "rainfall" (in its voxel list, linked to the part): the game
+      drops rock, grass, mud or soil onto them when they're made - Hill's houses get a second rock over
+      their roofs, banana rocks grass on their tops. The map repaints those parts the same way, from
+      the game's settings (the area, what is dropped, what it may land on, spacing, size, steepest
+      slope). How the area's size is read and the ray spacing (no random spread) are our guesses, and
+      only the material changes - the drops add no voxels.
+      Their layers (Rock_Type_00...) are named by the game's material for that slot (Rock131 on Hill):
+      the stage's VoxelMaterialPreset -> VoxelMaterialNatureList, the same chain the game uses. Anything still without a model (sound / camera / effect points, NPC controllers...)
+      is a small grey box under "No model", unticked at first - hover one for its name. Its pack says which kind:
+      "No model: Effect only: <name>" (an Effect component and no model: light shafts, fish, mission points, money
+      rush - particles in the game), "No model: Logic only: <name>" (no Effect, no model: cameras, generators,
+      watchers, selectors, sound objects, CheckPointTmp's return points, TransparentWall - nothing drawn in the
+      game), "No model: Not found: <name>" (its pack names a model or voxel parts we couldn't follow).
+      TadoruyaNpc (タドルヤの民) is a voxel NPC with no body shape of its own (VoxelParts VoxelNpcNormal, no geometry):
+      drawn with the default body, VoxelBodyDefault - our guess, as for other NPCs whose shape isn't found.
+      The editor's placement guides (CommonManualPlacementSurface..., yellow cylinders) are left out.
+    - Surface object: the grass, flowers and small rocks scattered over the layer (tens of
+      thousands), from ClusteredRendering\StageData\<stage>\<stage>ScenarioNN.ProceduralPlacement.byml
+      (each with its own position, turn and size; Emerald Rush's file is in the DLC). One entry per
+      model ("Surface object: HillLevelSurfaceObj07"). If a layer has very many, the most numerous
+      kinds stop at about 14 million vertices for the whole map (the info box says if some were
+      left out). Unticked things aren't sent to the graphics card, so unticking grass speeds the
+      view up.
+      A surface object made only of stand-in parts (Mt_Replace / Mt_Fragment, no texture - DK Island's stones
+      IslandLevelSurfaceObj44 / 45 and fragments 50) takes the voxel material of the ground at its spot, each one
+      its own (.311). The scatter file gives no material, so that's our reading.
+    - The resolution slider (as for Mario Kart World's terrain; it can be moved while the layer is loading - that load
+      stops and the new one starts): low (at first) - the terrain from 2 x 2 x 2 voxels a point and a quarter of the
+      surface objects' room (the most numerous kinds - the grass - are left out first; the info box says how many);
+      high - the same terrain with every surface object; full - every voxel and every surface object.
+    - Loading speed: the layer's arrays now grow in steps instead of to the exact size for every object (that copied
+      the whole map once per grass tuft: about 3.5 minutes for Hilltop's surface objects up to .290).
 
 SOUND PLAYER
   Click a .bwav file (music, sound effects, voice lines) or a .bars sound archive in the tree and
@@ -843,3 +1161,71 @@ Things to be aware of:
 ns2dig is not made by, endorsed by or connected with Nintendo. "Nintendo Switch 2", "Donkey Kong
 Bananza" and "Mario Kart World" are trademarks of Nintendo, used here only to say which games the app
 reads.
+
+Figures (DK Island): their plain parts (Mt_Body, Mt_Voxel, Mt_Parts...) get their look from the figure's own actor pack -
+MaterialFittingParam's TargetMaterialList names a voxel material per part (FigureDangoro Mt_Body = Sand000; FigureGush
+Mt_Voxel / Mt_VoxelBody / Mt_Parts = Soil073; FigureShioShio Mt_Voxel = Slug000). From the game files. If a part still
+draws plain, the info box's "Voxel material for a part not found" line says which file was missing.
+Waterfall columns: the search for the rock above / ground below now only counts surfaces facing the column (one of DK
+Island's five falls started inside the rock at its foot and met that rock's top from inside - a short disc). Our choice.
+Plain-named parts (Mt_Body, Mt_Clear...) take a voxel material only when the model marks them for it (material_id 8),
+if it marks any - the figures' glasses, glow and see-through parts aren't voxel materials. From the game files.
+DKB figure / object material colour: a part whose material has a basecolor_const other than white (and uses the game's
+CommonObject shaders) has its colour texture multiplied by that colour - the Kong elder's banana hair and beard are white
+textures with basecolor_const 1 0.57 0 (banana yellow). The colour is the game's (linear -> sRGB); its glow colour
+(emissioncolor_const) is left out - our choice.
+DKB neon (the cannon barrels' star emblems, Mt_Neon): its glow texture's tubes are coloured from the game's neon colour
+strip (CommonObjectNeonTexture_EmmMix2, cyan -> pink -> cyan) by height, dark between them. The game scrolls the strip;
+here it is still, and how the strip is laid on is our reading.
+Figures' effect discs (FigureElevator / FastTraveler / SkyDivingBoss, Mt_EffectAlpha / Mt_EffectBase - no colour texture):
+drawn in the material's const_color2 (light cyan, teal). The colours are the game's; that const_color2 is the colour is our
+reading. Drawn solid, not see-through.
+DKB figure parts with no colour texture are drawn in their material's colour (basecolor_const): Funky Kong's sunglasses
+(light blue), Void's energy (blue-violet), the DK Coin figure's coin (dark gold - it's a metal; the game's shine makes it
+brighter). Wrinkly Kong's see-through tail (Mt_Clear) uses const_color2 (grey-blue) like the effect discs - our reading.
+All drawn solid. The colours are the game's.
+Walking DK Island: IslandLevelDistantView01 (the far backdrop) is ticked while you walk and unticked again afterwards if it
+was unticked before, like the sky. It isn't walked on.
+Talking NPCs placed several times in one spot, one per point in the story (DK Island's Void: the sad Void for Level1,
+Void for Level2 and Level4, two of them turned round): only the latest is drawn - the highest Level number in its
+EventFileParamPath (here Level4, facing north). The game shows one at a time; which one we keep is our choice.
+Zip lines (DKB, ZipLine): each top post links its other end in the stage file (Links / Point, "next point"). The game
+draws the cable in its code - the model is only the post, with a bone LinePoint 7.92 m up where the cable meets it. The
+map draws a straight dark-grey cable 0.15 m thick from LinePoint to LinePoint, as its own entry "Object: ZipLine
+(cable)". The ends are the game's; the straight line, thickness and colour are our choice.
+The neon colouring (cannon barrels) is now only for neon parts (Mt_Neon); the zip line posts share the neon strip and
+had their own colour texture replaced by it in .315 / .316.
+Live voxel NPCs' eyes (Npc2VoxelTalker... and other Npc2Voxel NPCs): the game adds them as a sub-actor (the pack's
+SubActorParam: VoxelNPCEyeCenter, "both eyes") at the body's bone EyeCenter_<body shape> in the VoxelNPC skeleton
+(Default: 3.71 m up, 1.04 m forward). Drawn there as their own entry "Object: <NPC> (eyes)", with the default eyelids
+(Eyelid00; the file's other three sets are other expressions). The eye sockets and lids take VoxelNPC000, the voxel NPC
+material the figures name for theirs (our reading for the live NPCs). The legs sub-actor isn't drawn.
+Textures the model's material clamps instead of repeating (its sampler's wrap mode, from the file): drawn clamped. The
+figures' eyes (FigureChunkyKong's Mt_Eye: its texture coordinates run -0.8 to 2.4 across the eye, so repeated they showed
+4 pupils per eye; clamped, one pupil and the eye's white around it).
+NPC faces with one shape per expression in the file (Rambi: Pg_Eye / Pg_EyeClose / Pg_EyeHalfClose / Pg_EyeSmile; Dixie
+Kong: Eyelid_Fullopen / Close / Halfopen / Anger / Sad, and the PursedMouth head): the game shows one, the map drew them
+all. Only the open eyes are drawn now (Pg_Eye, Eyelid_Fullopen, the default head) - which expression is our choice.
+Talking NPCs whose pack names an animation project (ModelParam AnimArc3, e.g. Void: ".../VoidNPC/workspace") are drawn
+in the first frame of its idle clip (Model\VoidNPC.anim.bfres.zs, WaitVoidNPC) instead of the model's own pose. Void's
+eyelids are skinned to eyelid bones and shut in the model's own pose; in the idle clip they're open. The clip and frame
+are our choice.
+LifeVoxelItemRegenerate (the fruit you eat down to its core): the model is only the core and a cage; the fruit itself is
+voxels the pack adds (VoxelParts Body: LifeVoxelItemRegenerateVoxel, its look UnitMaterialParam "Outer" = Melon000). It's
+drawn whole, at the model's origin (its own coordinates, 0-7.4 m up, fit the core's two ends - our reading). The cage
+decoration is in the model six times, one per cage material; only the placement-material one (Pg_Cage) is drawn now.
+Opacity maps that are mostly in-between values (see-through glass rather than a cut-out shape - IslandLevelModel12's
+Mt_GlassVoidHouseEmeraldBox01, the purple disc at 0, 12.1, 640.1) are drawn solid: cutting them at half made a jagged ring
+of holes. Over 40% of the map between 30 and 225 counts as glass - our rule; the map doesn't blend models.
+DK Island's scenarios are named too (the game's labels, RSDB Stage table, in our English): 1 day (the default), 2 sunset,
+3 day, Emerald Rush, 4 sunset, Emerald Rush, 5 flashback, 6 the NUP ending (NUP is the game's own abbreviation), 7 the
+fight with the Void. They weren't matched before (the island uses a short form, エメラッシュ, and other words).
+Sub-actors that move with their object (the pack's SubActorParam, IsSyncMovement - Void's rocket-banana pod,
+Npc2KongTalkerVoidPod, model VoidPod) are drawn at the object's place, as their own entry. That it sits exactly at the
+object's place is our reading (the pod's own animation, VoidPodNPC, isn't applied).
+Single model view: clamped textures are clamped there too (the figures' eyes - one pupil). In the bind pose ("Bind pose
+(no animation)") a face with one shape per expression (Rambi, Dixie Kong) shows only the open eyes; with an animation
+playing, its own visibility tracks decide which shows, as before.
+Single model view, bind pose: a model whose eyelids are moved by bones (Void: Eyelid_Upper / Lower) has them opened - just
+those bones, from the first frame of the open animation file's Wait clip; the rest stays in the bind pose. Our choice of
+clip and frame (checked: Void.anim's Wait and VoidNPC.anim's WaitVoidNPC both open them).

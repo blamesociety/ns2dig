@@ -2726,6 +2726,10 @@ def _aamp_names():
         for i in range(400):                       # helper bone (phhb) list items
             for f in ("bone_%d", "driver_bone_%d", "driven_bone_%d", "pose_driven_%d", "output_%d", "connection_curve_%d", "key_%d"):
                 h[zlib.crc32((f % i).encode())] = f % i
+        # T.6 (Dec 2026): matched by hash - the BotW name list, then word guesses kept only where they fit their
+        # neighbours (YFog / YFogSecond pairs, shadow cascade splits 0_0..0_3, *_value_start ...)
+        for n in ["AmbientConstColor", "BlendRateDown", "BlendRateUp", "CloudShapeRotate", "CloudShapeUvScale", "CloudShapeUvScroll", "CoreOcclusionType", "Damp", "End", "ExposureMid", "FogAttenuation", "IsEnable", "IsFixPosX", "IsFixPosY", "IsFixPosZ", "LightMapAmbientLight", "LightMapCube", "LightMapDirectionalLight", "LightMapHemiSphereLight", "LightMapSizeSphere", "MaskedSpotLight", "OfxLensFlare::Preset", "PointLightRig", "PointLightRig::Obj", "PseudoOccl", "RangeMax", "RangeMin", "RimColorBoss", "RimIntensityBoss", "ScrEdgeFlash", "ScrEdgePow", "ScrEdgeSize", "ScrEdgeType", "SizeBaseScale", "SpotLight", "SpotLightRig", "SpotLightRig::Obj", "Start", "VertexOffsetX", "VertexOffsetY", "VertexScaleX", "VertexScaleY", "VerticesBias", "YFogAdd", "YFogAttenuation", "YFogBaseColor", "YFogColorIntensity", "YFogColorPower", "YFogDensity", "YFogFollowCamera", "YFogSecondAdd", "YFogSecondAttenuation", "YFogSecondBaseColor", "YFogSecondColor", "YFogSecondColorIntensity", "YFogSecondColorPower", "YFogSecondDensity", "YFogSecondEnd", "YFogSecondFollowCamera", "YFogSecondStart", "ambient_light_num", "anim_swing_amp", "anim_swing_cyc_x", "anim_swing_cyc_y", "anim_trans_vel", "antialias_type", "base_reso_height", "base_reso_width", "bloom_correct_depth", "calc_type", "copy_map", "create_light_pre_pass", "create_shadow_pre_pass", "cube_map_max_tex_num", "cube_map_max_tex_width", "cubemap_disable_encode", "cubemap_dynamic_range", "cubemap_hdr_compose_power", "cubemap_max_model_unit_num", "cubemap_max_shape_num", "cubemap_unit_10", "cubemap_unit_11", "cubemap_unit_12", "cubemap_unit_13", "cubemap_unit_14", "cubemap_unit_15", "cubemap_unit_8", "cubemap_unit_9", "decal_ao_object_max", "decal_ao_texture_cannel_num", "decal_ao_texture_height", "decal_ao_texture_max", "decal_ao_texture_width", "depth_gain_value_start", "depth_mask_func", "depth_mask_reference", "depth_offset_value_start", "depth_shadow_check_only", "depth_shadow_clip_plane_enable", "depth_shadow_enable_bb_clip", "depth_shadow_ex_clip_plane_num", "depth_shadow_force_array", "depth_shadow_matrix_view_coordinate", "depth_shadow_near_0_0", "depth_shadow_near_0_1", "depth_shadow_near_0_2", "depth_shadow_near_0_3", "depth_shadow_near_far_margin", "depth_shadow_pcf_offset", "depth_shadow_polygon_offset", "depth_shadow_polygon_scale", "depth_shadow_release_gbuffer", "depth_shadow_tex_height", "depth_shadow_tex_width", "directional_light_num", "effect", "enable_mip0", "enable_mip1", "enable_particle_lineardepth", "env_obj_data_num", "env_obj_masked_proj_light_num", "env_obj_masked_spot_light_num", "env_obj_masked_spot_light_rig_num", "env_obj_point_light_num", "env_obj_point_light_rig_num", "env_obj_set_template_00", "env_obj_set_template_01", "env_obj_set_template_02", "env_obj_set_template_03", "env_obj_set_template_04", "env_obj_set_template_05", "env_obj_set_template_06", "env_obj_set_template_07", "env_obj_spot_light_num", "env_obj_spot_light_rig_num", "finalblend", "fovy", "fxaa_detect_edge_qa", "fxaa_fetcht_qa", "g_buffer_albedo_reduce_nearest", "g_buffer_albedo_srgb", "g_buffer_depth", "g_buffer_material_id_format", "g_buffer_normal_8bit", "g_buffer_normal_disable_reduce", "g_buffer_normal_reduce_nearest", "g_buffer_normal_z_sign_w", "gaussian_repetition_num", "geometry_culling_buffer_size", "geometry_culling_unit_num", "gpu_stress_analyzer_enable", "gpu_stress_analyzer_reduce_bufferenable", "hdr_enable", "height", "hemisphere_light_num", "hiz_expand_enable", "illuminant_dist", "indirect_buffer_LDR", "init_filter_aa_smaa_res_textures", "light_map_obj_num", "light_prepass_texture_half", "lighting_hint", "linear_lighting_enable", "lm_max_cube_map", "lm_max_front_and_back", "lm_max_front_only", "lut_name", "lut_name_mip1", "lut_param", "mapping_type", "masked_light_shadow_only", "model_scene_env_data_set_num", "model_unit_num", "nld_32bit", "nld_enable", "nld_half_32bit", "occlusion_query_num", "offset_adjust", "ofx_num_large_lens_flare_rig", "ofx_num_large_lens_flare_rig_obj", "ofx_num_large_lens_flare_rig_preset", "ofx_num_lens_flare", "ofx_num_lens_flare_dynamic", "ofx_num_lens_flare_dynamic_preset", "ofx_num_lens_flare_preset", "ofx_num_lens_flare_rig", "ofx_num_lens_flare_rig_obj", "ofx_num_lens_flare_rig_preset", "opa_polygon_offset", "opa_polygon_scale", "parent_map", "pow", "pow_mip_max", "priority", "proj_shadow_matrix_view_coordinate", "proj_type", "projection_shadow_num", "reduced_buffer_16bit", "reduced_buffer_blur_adjust_bake", "reduced_buffer_edge_adjust", "reduced_buffer_edge_adjust_bake", "reduced_buffer_edge_adjust_coeff", "rendering_repetition_num", "result_sampler_linear", "rev_polygon_offset", "rev_polygon_scale", "rim_angle", "rim_effect", "rim_enable", "rim_light_ref", "rim_pow", "rim_width", "scene_material_model", "shaft_d_value_start", "smaa_detect_edge_qa", "smaa_line_detect_local_adopt", "smaa_line_detect_qa", "smaa_line_detect_th", "smaa_variation", "smaa_velocity_penalty_scale", "smaa_weight_calc_qa", "span_minimum", "span_multiply", "ssao_is_depth_full", "static_sdw_depth_format_name", "static_sdw_shadow_map_format_name", "static_sdw_width", "view_at", "view_pos", "view_up", "xlu_polygon_offset", "xlu_polygon_scale", "z_pre_pass_selectable"]:
+            h[zlib.crc32(n.encode())] = n
         _AAMP_HASH = h
     return _AAMP_HASH
 
@@ -3654,7 +3658,15 @@ def read_agst(b):
                 other = [x.decode("utf-8", "replace") for x in re.findall(rb"[\x20-\x7e]{3,}", b[p + 4:p + 4 + sz2])]
                 if other: rec["also_names?"] = ", ".join(other)
             recs.append((a, rec))
-        # fixed fields that differ from the usual value
+        # fixed fields that differ from the usual value. T.7 (Dec 2026): what each is, where the values show it -
+        # versions 100 and 200 have identical records, so this comes from which groups have them; "?" = likely, not sure
+        LAB = {0x04: "has sub-groups", 0x0C: "flag 0x0c?", 0x20: "output channels? (6 = 5.1, Root only)",
+               0x58: "voice limit mode?", 0x5C: "voice limit (most sounds at once)?", 0x60: "flags",
+               0x64: "repeat limit on?", 0x68: "repeat limit count?", 0x6C: "repeat limit mode?",
+               0x70: "repeat limit interval (s)?", 0x74: "repeat limit volume?", 0x78: "repeat limit volume 2?",
+               0x84: "fade time (s)?", 0x98: "enabled? (0 on Root / Default)",
+               0x9C: "voice effect type?", 0xA0: "voice effect value?", 0xA4: "voice effect mix?",
+               0xA8: "voice effect param 2?", 0xAC: "voice effect param 3?", 0xB0: "voice effect param 4?"}
         if recs:
             nw = 45
             cols = [[u32(a + 4 * i) for a, _ in recs] for i in range(nw)]
@@ -3666,8 +3678,11 @@ def read_agst(b):
                     v = u32(a + 4 * i)
                     if v != common[i]:
                         fv = struct.unpack("<f", struct.pack("<I", v))[0]
-                        diff.append("+0x%x=%s" % (4 * i, ("%g" % fv) if 0.0001 < abs(fv) < 100000 else str(v if v < 0x80000000 else v - 0x100000000)))
-                if diff: rec["other_fields_unusual"] = " ".join(diff)
+                        val = ("%g" % fv) if 0.0001 < abs(fv) < 100000 else str(v if v < 0x80000000 else v - 0x100000000)
+                        if 4 * i == 0x04: val = "yes" if v else "no"
+                        if 4 * i == 0x60: val = "0x%x" % v
+                        diff.append(("%s = %s" % (LAB[4 * i], val)) if 4 * i in LAB else "+0x%x=%s" % (4 * i, val))
+                if diff: rec["other_fields_unusual"] = "; ".join(diff)
     # tree: node = u32 size, u32 index, u32 child count, children...
     paths = {}
     t = secs.get("TREE")
@@ -3690,7 +3705,9 @@ def read_agst(b):
                     "which buses it sends to (Main, IndirectSound = reverb, FinalMix...); the duckers - rules that turn "
                     "groups down while others play (names are the developers' Japanese notes); the groups paused by "
                     "each pause type; and filter tables. 'other_fields_unusual' lists a group's settings that differ "
-                    "from most groups (offset in the record = value) where their meaning isn't known yet.",
+                    "from most groups; names ending in '?' are likely meanings worked out from which groups have them "
+                    "(e.g. a voice limit of 1 on LifeAlart, repeat limits on the BreakParts groups), not confirmed. "
+                    "'gccd' is an empty section in this game (also in the base game's version 100).",
            "groups": len(groups), "group_list": groups}
     for tag, key in (("MAND", "duckers"), ("PASE", "pause_settings"), ("GCCD", "gccd"), ("BFIL", "filters")):
         a = secs.get(tag)
@@ -3710,6 +3727,7 @@ def read_agst(b):
             out["pause_summary"] = ["%s: %s" % (nm, ", ".join(x.get("TargetGroupName", "?") for x in d.get("Targets", []) if isinstance(x, dict)))
                                     for nm, d in v.items() if isinstance(d, dict)]
         if v not in ({}, None, []): out[key] = v
+        elif tag == "GCCD": out["gccd"] = "empty (an empty BYML - nothing in it in this game)"
     return out
 
 # ---------- XLNK (xlink2 effect / sound link database: ELink2/*.belnk, SLink2/*.bslnk) ----------
@@ -3731,6 +3749,7 @@ def read_xlnk(b, max_users=None):
     n_direct, n_random, n_curve = u32(0x30), u32(0x34), u32(0x38)
     loc_prop_pos = u64(0x20)
     n_user = u32(0x48)
+    cond_pos = u64(0x50)                                  # condition table (container children's conditions)
     name_pos = u64(0x58)
     names = {}
     p = name_pos
@@ -3740,6 +3759,8 @@ def read_xlnk(b, max_users=None):
         names[p - name_pos] = b[p:e].decode("utf-8", "replace")
         p = e + 1
     S = lambda off: names.get(off, "?")
+    loc_names = [S(u64(loc_prop_pos + 8 * i)) for i in range(n_loc_prop)]            # local property names
+    loc_enums = [S(u64(loc_prop_pos + 8 * (n_loc_prop + i))) for i in range(n_loc_enum)]   # their enum value names
     hashes = [u32(0x60 + 4 * k) for k in range(n_user)]
     p = (0x60 + 4 * n_user + 7) & ~7
     uoffs = [u64(p + 8 * k) for k in range(n_user)]
@@ -3802,6 +3823,8 @@ def read_xlnk(b, max_users=None):
             entry = {"key": key}
             if flags & 1:
                 entry["container"] = True
+                entry["cpos"] = cont_pos + u64(o + 0x20)
+                entry["cond"] = i32(o + 0x28)
             else:
                 ap = asset_param_pos + u64(o + 0x20)
                 mask = u64(ap); j = 0; params = {}
@@ -3814,7 +3837,52 @@ def read_xlnk(b, max_users=None):
                     if isinstance(params.get(nm), str):
                         asset_name_counts[params[nm]] = asset_name_counts.get(params[nm], 0) + 1
                         break
+            if not flags & 1: entry["cond"] = i32(o + 0x28)
             cts.append(entry)
+        # containers (T.7): their kind, what they choose by, and each child with its condition. Layout as in the
+        # public xlink2 format notes (dt-12345/xlink2): u8 type, bool blend-by, child start / end index, then
+        # per type the property it switches / blends on; each child's condition is in the shared condition table.
+        CMP = {0: "=", 1: ">", 2: ">=", 3: "<", 4: "<=", 5: "!="}
+        BOP = {0: "", 1: "multiply", 2: "square root", 3: "sine", 4: "add", 5: "full"}
+        def cond_text(ctype, j):
+            co = cts[j].get("cond", -1)
+            if co < 0 or cond_pos + co + 4 > size: return "otherwise" if ctype == 0 else ""
+            c = cond_pos + co; t = u32(c)
+            if ctype == 0 and t == 0:                      # switch: property, compare, value
+                pt, cm = b[c + 4], b[c + 5]
+                if pt == 0:
+                    nm2 = S(u64(c + 0x10)) if c + 0x18 <= size else "?"
+                    return "%s %s" % (CMP.get(cm, "?"), nm2)
+                if pt in (2, 5): return "%s %g" % (CMP.get(cm, "?"), round(f32(c + 0x0C), 4))
+                if pt == 3: return "%s %s" % (CMP.get(cm, "?"), "true" if u32(c + 0x0C) else "false")
+                return "%s %d" % (CMP.get(cm, "?"), i32(c + 0x0C))
+            if ctype in (1, 2) and t in (1, 2): return "weight %g" % round(f32(c + 4), 4)
+            if ctype == 3 and t == 3:                      # blend by: the value range it plays over, and how it fades at each end
+                lo_op, hi_op = BOP.get(b[c + 0x0C], ""), BOP.get(b[c + 0x0D], "")
+                curve = (", fade %s" % "/".join(x for x in (lo_op, hi_op) if x)) if (lo_op or hi_op) else ""
+                return "%g to %g%s" % (round(f32(c + 4), 4), round(f32(c + 8), 4), curve)
+            if ctype == 4 and t == 4: return "continue" if u32(c + 4) else ""
+            return ""
+        for e in cts:
+            if not e.get("container"): continue
+            c = e["cpos"]
+            if c + 12 > size: continue
+            ctype, blend_by = b[c], b[c + 1]
+            s0, s1 = i32(c + 4), i32(c + 8)
+            if ctype in (0,) or (ctype == 3 and blend_by):
+                var = S(u64(c + 0x10)); pidx = i16(c + 0x1C); glob, act = b[c + 0x1E], b[c + 0x1F]
+                scope = "action slot" if act else "global property" if glob else "local property" if pidx >= 0 else "no property"
+                head = ("Switch on %s (%s)" if ctype == 0 else "Blend by %s (%s)") % (var, scope)
+            elif ctype == 5:
+                head = "Grid on %s x %s" % (S(u64(c + 0x10)), S(u64(c + 0x18)))
+            else:
+                head = {1: "Random", 2: "Random, no repeat", 3: "Blend (all play together)", 4: "Sequence", 6: "Jump"}.get(ctype, "container type %d" % ctype)
+            kids = []
+            if 0 <= s0 <= s1 < len(cts):
+                for j in range(s0, s1 + 1):
+                    ct_ = cond_text(ctype if not (ctype == 3 and not blend_by) else -1, j)
+                    kids.append(cts[j]["key"] + (" (%s)" % ct_ if ct_ else ""))
+            e["desc"] = head + (": " + ", ".join(kids) if kids else "")
         # actions: slot -> actions -> triggers -> call table
         act_pos = trig_tab + 0x10 * n_slot
         atr_pos = act_pos + 0x10 * n_act
@@ -3846,15 +3914,17 @@ def read_xlnk(b, max_users=None):
              "counts": "%d assets, %d actions, %d property triggers, %d always triggers" % (n_ct, n_act, n_ptrig, n_atrig)}
         if local_props: u["local_properties"] = ", ".join(local_props)
         if actions: u["actions"] = actions
-        u["assets"] = ["%s%s" % (c["key"], " (container)" if c.get("container") else ": " + ", ".join(
+        u["assets"] = ["%s%s" % (c["key"], (" [%s]" % c["desc"] if c.get("desc") else " (container)") if c.get("container") else ": " + ", ".join(
             "%s=%s" % (kk, vv) for kk, vv in c["params"].items())) for c in cts]
         users.append(u)
     return {"_binary_format": "XLNK %s database (version 0x%x)" % (kind, ver),
             "_note": "xlink2: which effects (ELink) or sounds (SLink) each 'user' - an actor, object or system - plays. "
                      "'actions' are the user's action slots and actions (usually animation / state names) with the "
                      "assets each one triggers; 'assets' lists every asset key with its parameters (the effect or sound "
-                     "name, scale, colour, bone...). Containers (random / switch / blend groups) are marked but their "
-                     "contents aren't expanded yet. Layout from dt-12345's xlink2 tool.",
+                     "name, scale, colour, bone...). Containers are shown in [brackets]: what kind "
+                     "(switch on a property, random, random with no repeat, blend, blend by a value, sequence, grid, jump) and "
+                     "each child with its condition (the property value it plays on, its random weight, its blend range). "
+                     "Layout from dt-12345's xlink2 tool.",
             "users": n_user,
             "asset_parameters": ", ".join("%s (%s)" % (nm, TYPES.get(t, t)) for nm, t in asset_defs),
             "user_list": users}
@@ -5752,6 +5822,23 @@ def main():
                 s = "/".join(parts[k:])
                 if s.endswith(".zs"): s = s[:-3]
                 names.setdefault(zlib.crc32(s.encode("utf-8")), s)
+        # T.10 (Dec 2026): the table also lists other versions of the version-numbered files (".110" / ".200" message
+        # archives, RSDB tables, address tables... when the dump only has ".100") and languages the dump may not have
+        # (EUpl): try every 3-digit version of those names and every language code of the message archives
+        known = list(names.values())
+        for s0 in known:
+            for m in re.finditer(r"(?<=\.)(\d{3})(?=\.)", s0):
+                for v in range(1000):
+                    s1 = s0[:m.start()] + "%03d" % v + s0[m.end():]
+                    names.setdefault(zlib.crc32(s1.encode("utf-8")), s1)
+        vers = {m.group(1) for s0 in known for m in [re.match(r"Mals/[A-Z]{2}[a-z]{2}\.Product\.(\d{3})\.sarc$", s0)] if m}
+        for reg in ("US", "EU", "JP", "KR", "CN", "TW"):
+            for lang in ("en", "es", "fr", "de", "it", "nl", "ru", "pt", "pl", "ja", "ko", "zh", "sv", "da", "no", "fi", "cs", "hu", "el", "tr", "ar", "uk", "th", "id", "vi"):
+                for v in vers or ("100",):
+                    for v2 in range(1000) if vers else ("100",):
+                        s1 = "Mals/%s%s.Product.%03d.sarc" % (reg, lang, int(v2))
+                        names.setdefault(zlib.crc32(s1.encode("utf-8")), s1)
+                    break
         for lab, blob in d.restbls:
             try:
                 info = read_restbl(blob, names)
