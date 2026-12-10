@@ -276,6 +276,10 @@ static LRESULT UiTreeCustomDraw(NMTVCUSTOMDRAW *cd) {
     switch (cd->nmcd.dwDrawStage) {
     case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
     case CDDS_ITEMPREPAINT:
+        if (g_nmsel) {                                   // (.337) several selected: those drawn selected (not the shown one unless it's in them)
+            cd->nmcd.uItemState &= ~CDIS_SELECTED;
+            if (TreeMselFind((HTREEITEM)cd->nmcd.dwItemSpec) >= 0) { cd->clrText = UI_INK; return CDRF_NOTIFYPOSTPAINT; }
+        } else
         if (cd->nmcd.uItemState & CDIS_SELECTED) { cd->clrText = UI_INK; return CDRF_NOTIFYPOSTPAINT; }
         cd->clrText = UI_INK;
         return CDRF_DODEFAULT;

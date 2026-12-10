@@ -279,12 +279,17 @@ static int VoxLoadObjectG(VoxPart *p, const VOXCHAR *archive, double gx, double 
         uint32_t nrec = VoxRd32(b + 5);
         if (9 + (size_t)nrec * 9 > bl) { snprintf(p->err, sizeof p->err, "%s is shorter than its record count.", p->matName[id]); nrec = (uint32_t)((bl - 9) / 9); }
         uint64_t pos = 0, total = (uint64_t)p->nx * p->ny * p->nz;
+        /* (.326) a layer with only the values 0 and 127 (SL10's UnderLevelKeyMoveParts00-04 - VolumeType Sdf, plain boxes: 0 =
+           the cells it fills, 127 = outside) is an on / off grid, not distances: read as 0 the usual way, every part sat
+           exactly on the surface and nothing was drawn ("No model: Not found", user .325). Then 0 = full, 127 = empty */
+        int binGrid = 1;
+        for (uint32_t r = 0; r < nrec && binGrid; r++) { int v = (signed char)b[9 + (size_t)r * 9]; if (v != 0 && v != 127) binGrid = 0; }
         for (uint32_t r = 0; r < nrec; r++) {
             const unsigned char *q = b + 9 + (size_t)r * 9;
             int v = (signed char)q[0];
             pos += VoxRd32(q + 1);
             uint64_t cnt = (uint64_t)VoxRd32(q + 5) + 1;
-            int fv = 127 - v; if (fv < 0) fv = 0; if (fv > 255) fv = 255;
+            int fv = binGrid ? (v == 0 ? 255 : 0) : 127 - v; if (fv < 0) fv = 0; if (fv > 255) fv = 255;
             for (uint64_t c = 0; c < cnt && pos < total; c++, pos++) {
                 if (!fv) continue;
                 int x = (int)(pos % p->nx), y = (int)((pos / p->nx) % p->ny), zz = (int)(pos / ((uint64_t)p->nx * p->ny));
@@ -1541,6 +1546,14 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
             if (part < 255) {
                 BfStr(b, n, so + 8, p->matName[id], VOX_MATN); if (!p->matName[id][0]) snprintf(p->matName[id], VOX_MATN, "shape %d", si);
                 BfStr(b, n, so + 8, p->shapeFull[id], 96);
+                {   /* (.336) a long shape name cut the material name off (SL100's LakeLevelModel38: "LakeLevelModel38_Root_Model_
+                       Container_Front_GreenContainer016__Mt_Grass01", 74 letters - kept as "...GreenContainer016__", so its
+                       fitting to Grass021 never matched; user .335): the shape part shortened, "__<material>" kept whole */
+                    char full[160]; BfStr(b, n, so + 8, full, sizeof full);
+                    const char *us = strstr(full, "__");
+                    if (strlen(full) >= VOX_MATN && us) { size_t tl = strlen(us); if (tl < VOX_MATN - 8) {
+                        size_t keep = VOX_MATN - 1 - tl; snprintf(p->matName[id], VOX_MATN, "%.*s%s", (int)keep, full, us); } }
+                }
                 // the material's albedo (_a0) and opacity (_o0) textures
                 int mi2 = VoxRd16(b + so + 0x52); uint64_t matArr = BfU64(b + mo + 0x38);
                 size_t mt = matArr + (size_t)mi2 * 0xB0;
@@ -1634,7 +1647,12 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                     // emission; the colour seen is its HDR texture (_hdr0, HillLevelSky00Sky00_Hdr: pale cream-yellow) -
                     // "*Hdr:<name>" (our reading of which texture shows)
                     if (hdr0[0]) { float bc[4] = { 1, 1, 1, 1 };
-                        if (BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && bc[0] < 0.01f && bc[1] < 0.01f && bc[2] < 0.01f) { snprintf(p->texAlb[id], 128, "*Hdr:%.100s", hdr0); p->texOpc[id][0] = 0; } }
+                        // (.329: or with no colour texture at all - Ingot Isle's GroundLevelSky00 and SL10's UnderLevelSky00: Mt_Sky00 with
+                        //  only _hdr0, basecolor_const 1; user .328: "Without a texture", the sky not as the game's)
+                        int bc0 = BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && bc[0] < 0.01f && bc[1] < 0.01f && bc[2] < 0.01f;
+                        // (.330: the no-colour-texture case keeps its opacity map - the moon card, Mt_Moon00, GroundLevelMoon00_Opc:
+                        //  cleared, its black square showed round the moon, user .329)
+                        if (bc0 || !p->texAlb[id][0]) { snprintf(p->texAlb[id], 128, "*Hdr:%.100s", hdr0); if (bc0) p->texOpc[id][0] = 0; } }
                     { unsigned char mi[8]; if (id < 256 && BfMatParamBytes(b, n, mt, "material_id", mi, 8) == 8 && mi[4] == 8) p->fitMark[id] = 1; }
                     // DKB's haze discs over a layer's hole (HillLevelModel07: Mt_Sky00 above it, Mt_Sky01 below - flat discs, no
                     // colour texture, the cloud ray-march shader, blended src_alpha / one_minus_src_alpha by their render info):
@@ -1652,6 +1670,23 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                             p->texOpc[id][0] = 0;   // (its placeholder opacity map, CommonDummyTexture_Opc, made it solid in .285)
                         }
                     }
+                    /* (.323) DKB's clear crystal (Debrischan's shell, Outer__Mt_BodyOpc: the game bends the light through it -
+                       transparent_eta 0.07 - and tints it by transparent_color 0.93 0.90 1.0; its colour texture's patch for it is
+                       black, so it drew as a black ball, user .322): drawn as a see-through solid of that tint, no depth written -
+                       "*Haze:RRGGBB^40^n" (the amount let through, 75%, is OUR choice) */
+                    {   float eta[4] = { 0, 0, 0, 0 }, tc[4] = { 1, 1, 1, 1 };
+                        /* (.327: only with a tint - transparent_color not white: Debrischan's 0.93 0.90 1.0. DK Island's IslandLevelModel12,
+                           the pool under Void - Mt_GlassVoidHouseEmeraldBox01, eta 0.05, white - has its own picture (the purple
+                           cloudy slope) and its emerald Mt_EmelaldVoidHouse is a voxel-fitted part; user .326: see-through) */
+                        if (BfMatParam(b, n, mt, "transparent_eta", eta) >= 1 && eta[0] > 0.001f && BfMatParam(b, n, mt, "transparent_color", tc) >= 3
+                            && (tc[0] < 0.99f || tc[1] < 0.99f || tc[2] < 0.99f)
+                            && tc[0] > 0.5f && tc[1] > 0.5f && tc[2] > 0.5f) {   // (.335: a pale tint - not the elders' headphones, eta 0.24,
+                                                                                   //  transparent_color dark purple 0.03 0.02 0.07, real textures; user .334: see-through)
+                            unsigned s0[3];
+                            for (int c = 0; c < 3; c++) { float l = tc[c] < 0 ? 0 : tc[c] > 1 ? 1 : tc[c];
+                                float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                            snprintf(p->texAlb[id], 128, "*Haze:%02X%02X%02X^40^n", s0[0], s0[1], s0[2]); p->texOpc[id][0] = 0;
+                        } }
                     // DKB's hand-slap sign: its white-grey foil texture given a rainbow sheen (see "*Holo:" in the viewer)
                     if (!strncmp(p->texAlb[id], "HandSlapMarkBody_Alb", 20)) { char t2[128]; snprintf(t2, sizeof t2, "*Holo:%s", p->texAlb[id]); snprintf(p->texAlb[id], 128, "%s", t2); }
                     // DKB's bananas: their olive-green colour texture made gold (see "*Gold:" in the viewer)
@@ -1725,6 +1760,35 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                             snprintf(p->texAlb[id], 128, "*Col:%02X%02X%02X", s0[0], s0[1], s0[2]);
                         }
                     }
+                    /* (.331) Ingot Isle's far red trees (GroundLevelOnOffDistantView03, Mt_Leaves: 300,000 leaf cards, a grey
+                       leaf texture with an opacity map, basecolor_const 0.39 0.05 0.05 - the red; user .330: grey leaves with
+                       outlines): a cut-out part whose material colour is strongly coloured multiplies its texture by it -
+                       "*Mul:<tex>^RRGGBB" (the game's colour, linear -> sRGB), the opacity map kept */
+                    if (p->texAlb[id][0] && p->texAlb[id][0] != '*' && p->texOpc[id][0]) {
+                        float bc[4] = { 1, 1, 1, 1 };
+                        if (BfMatParam(b, n, mt, "basecolor_const", bc) >= 3) {
+                            float hi = bc[0] > bc[1] ? bc[0] : bc[1]; if (bc[2] > hi) hi = bc[2];
+                            float lo = bc[0] < bc[1] ? bc[0] : bc[1]; if (bc[2] < lo) lo = bc[2];
+                            if (hi - lo >= 0.2f) { unsigned s0[3];
+                                for (int c = 0; c < 3; c++) { float l = bc[c] < 0 ? 0 : bc[c] > 1 ? 1 : bc[c];
+                                    float g = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f; s0[c] = (unsigned)(g * 255 + 0.5f); }
+                                char t2[128]; snprintf(t2, sizeof t2, "*Mul:%.100s^%02X%02X%02X", p->texAlb[id], s0[0], s0[1], s0[2]);
+                                snprintf(p->texAlb[id], 128, "%s", t2); } } }
+                    /* (.331) a far sea with no colour texture (GroundLevelOnOffDistantView02's Mt_Sea00: a 24 km water sheet, basecolor
+                       0.01, metal 1 - the game shows the sky in it; user .330: plain grey): "*Col" a deep night blue-purple,
+                       picked to sit under Ingot Isle's sky (OUR colour) */
+                    if (!p->texAlb[id][0] && strstr(p->matName[id], "Mt_Sea")) snprintf(p->texAlb[id], 128, "*Col:1C1840");
+                    /* (.331) the fall-out floor (Mt_FallOutField: the cloud pattern CommonMapFallOutFieldTexture_Msk, no colour
+                       texture; const_color0 / 1 dark purple 0.079 0.011 0.171 / 0.048 0.007 0.100): the pattern between those two
+                       colours (the game's, linear -> sRGB) */
+                    if (!p->texAlb[id][0] && strstr(p->matName[id], "Mt_FallOutField")) {
+                        float c0[4] = { 0.079f, 0.011f, 0.171f, 1 }, c1[4] = { 0.048f, 0.007f, 0.1f, 1 };
+                        BfMatParam(b, n, mt, "const_color0", c0); BfMatParam(b, n, mt, "const_color1", c1);
+                        unsigned a0[3], a1[3];
+                        for (int c = 0; c < 3; c++) { float l0 = c0[c] < 0 ? 0 : c0[c] > 1 ? 1 : c0[c], l1 = c1[c] < 0 ? 0 : c1[c] > 1 ? 1 : c1[c];
+                            float g0 = l0 <= 0.0031308f ? l0 * 12.92f : 1.055f * powf(l0, 1 / 2.4f) - 0.055f, g1 = l1 <= 0.0031308f ? l1 * 12.92f : 1.055f * powf(l1, 1 / 2.4f) - 0.055f;
+                            a0[c] = (unsigned)(g0 * 255 + 0.5f); a1[c] = (unsigned)(g1 * 255 + 0.5f); }
+                        snprintf(p->texAlb[id], 128, "*Neon:CommonMapFallOutFieldTexture_Msk^%02X%02X%02X^%02X%02X%02X", a1[0], a1[1], a1[2], a0[0], a0[1], a0[2]); p->texOpc[id][0] = 0; }
                     /* DKB figures / objects (the CommonObject shaders: a _u0 CommonObject... texture): a material colour that
                        multiplies the colour texture (basecolor_const - FigureElderKong's banana hair and beard, Mt_HairMain /
                        Mt_Hige: white textures, basecolor_const 1 0.57 0 = banana yellow; drawn white before .315, user .314).
@@ -1736,6 +1800,13 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                             char smp[16], tx[64]; BfStr(b, n, sd + 8 + (size_t)(k + 1) * 16 + 8, smp, sizeof smp); BfStr(b, n, tn + (size_t)k * 8, tx, sizeof tx);
                             if (!strcmp(smp, "_u0") && !strncmp(tx, "CommonObject", 12)) cobj = 1; }
                         float bc[4] = { 1, 1, 1, 1 };
+                        /* (.334) and the elders' banana hair (ElderKong / ElderZebra...: Mt_HairMain / Mt_Hair / Mt_Hige, white textures,
+                           basecolor_const a strong orange-brown - 0.307 0.137 0.018; their shader isn't CommonObject; user .333: white):
+                           a hair / beard part whose material colour is strongly coloured (its weakest channel under 40% of its strongest) */
+                        if (!cobj && (strstr(p->matName[id], "Mt_Hair") || strstr(p->matName[id], "Mt_Hige")) && BfMatParam(b, n, mt, "basecolor_const", bc) >= 3) {
+                            float hi = bc[0] > bc[1] ? bc[0] : bc[1]; if (bc[2] > hi) hi = bc[2];
+                            float lo = bc[0] < bc[1] ? bc[0] : bc[1]; if (bc[2] < lo) lo = bc[2];
+                            if (hi > 0.05f && lo < hi * 0.4f) cobj = 1; }
                         if (cobj && BfMatParam(b, n, mt, "basecolor_const", bc) >= 3 && (bc[0] < 0.95f || bc[1] < 0.95f || bc[2] < 0.95f)) {
                             unsigned s0[3];
                             for (int c = 0; c < 3; c++) { float l = bc[c] < 0 ? 0 : bc[c] > 1 ? 1 : bc[c];

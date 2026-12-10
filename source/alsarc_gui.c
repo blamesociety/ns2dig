@@ -1015,9 +1015,92 @@ static void ResultsBlankMenu(POINT pt) {
     else if (cmd == 7) { SetWindowTextW(g_sedit, g_lastTerm); g_ovrOn = TRUE; g_ovrMc = g_lastMatchCase; swprintf(g_ovrScope, PATHBUF, L"%ls", g_lastScope); StartSearch(TRUE); }
     else if (cmd == 21) ForgetSearch();
 }
+/* (.337) Several files selected in the tree (Ctrl-click adds / removes one, Shift-click a run) and right-clicked: batch export
+   of the ones that have a 3D view - a 3D file each, or PNG (view) / PNG (all). Others in the selection are left out. Each
+   is opened in a 3D view, saved into one folder without asking (named as the single export would name it, files of the
+   same name replaced) and closed; then the next. */
+#define WM_APP_BATCH3D (WM_APP + 14)    // a batch 3D view finished: wp = 1 saved / 0 not
+void Vox3DBatchBegin(int mode, int fmt, const wchar_t *dir, HWND notify, UINT msg);
+void Vox3DBatchEnd(void);
+int Vox3DBatchOpened(void);
+BOOL UiPickFolder(HWND owner, const wchar_t *start, const wchar_t *title, wchar_t *out, size_t n);
+static HTREEITEM *g_msel; static int g_nmsel, g_cmsel; static HTREEITEM g_mselAnchor;
+static int TreeMselFind(HTREEITEM it) { for (int i = 0; i < g_nmsel; i++) if (g_msel[i] == it) return i; return -1; }
+static void TreeMselAdd(HTREEITEM it) {
+    if (!it || TreeMselFind(it) >= 0) return;
+    if (g_nmsel >= g_cmsel) { int nc = g_cmsel ? g_cmsel * 2 : 256; HTREEITEM *n = (HTREEITEM *)realloc(g_msel, nc * sizeof *n); if (!n) return; g_msel = n; g_cmsel = nc; }
+    g_msel[g_nmsel++] = it;
+}
+static void TreeMselRemove(HTREEITEM it) { int i = TreeMselFind(it); if (i >= 0) g_msel[i] = g_msel[--g_nmsel]; }
+static void TreeMselClear(void) { if (g_nmsel) { g_nmsel = 0; InvalidateRect(g_tree, NULL, FALSE); } }
+static BOOL TreeItemIsDir(HTREEITEM it) { TVITEMW ti = { 0 }; ti.mask = TVIF_PARAM; ti.hItem = it; TreeView_GetItem(g_tree, &ti); return ti.lParam != 0; }
+// a Ctrl / Shift click on a tree row (seen in TVN_SELCHANGING / NM_CLICK - the tree itself isn't hooked)
+static void TreeMselClick(HWND h, HTREEITEM hit, HTREEITEM cur, BOOL ctl, BOOL sh) {
+    if (!g_nmsel && cur) TreeMselAdd(cur);                       // the item shown now is the first of the selection
+    if (!g_mselAnchor || TreeMselFind(g_mselAnchor) < 0) g_mselAnchor = cur ? cur : hit;
+    if (sh) {                                                    // a run of the visible rows from the last clicked one
+        if (!ctl) g_nmsel = 0;
+        RECT ra, rb; int ya = TreeView_GetItemRect(h, g_mselAnchor, &ra, FALSE) ? ra.top : 0, yb = TreeView_GetItemRect(h, hit, &rb, FALSE) ? rb.top : 0;
+        HTREEITEM x0 = ya <= yb ? g_mselAnchor : hit, x1 = ya <= yb ? hit : g_mselAnchor;
+        for (HTREEITEM x = x0; x; x = TreeView_GetNextVisible(h, x)) { TreeMselAdd(x); if (x == x1) break; }
+    } else {
+        if (TreeMselFind(hit) >= 0) TreeMselRemove(hit); else TreeMselAdd(hit);
+        g_mselAnchor = hit;
+    }
+    InvalidateRect(h, NULL, FALSE);
+    if (g_nmsel) { wchar_t t[96]; swprintf(t, 96, L"%d selected - right-click for batch export.", g_nmsel); SetStatus(t); }
+}
+
+static struct { int on, stop, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; } g_b3;
+static void Batch3DFinish(void) {
+    Vox3DBatchEnd();
+    for (int i = 0; i < g_b3.n; i++) free(g_b3.path[i]);
+    free(g_b3.path); free(g_b3.isDir); g_b3.path = NULL; g_b3.isDir = NULL;
+    int ok = g_b3.ok, fail = g_b3.fail, stopped = g_b3.i < g_b3.n; g_b3.on = 0;
+    wchar_t m[PATHBUF + 300], fl[64] = L"";
+    if (fail) swprintf(fl, 64, L" (%d couldn't be saved)", fail);
+    swprintf(m, PATHBUF + 300, L"%ls%d saved%ls in:\n%ls\n\nOpen the folder?", stopped ? L"Stopped. " : L"", ok, fl, g_b3.dir);
+    SetStatus(L"Batch export finished.");
+    if (MessageBoxW(g_wnd, m, L"Batch export", MB_YESNO | MB_ICONINFORMATION) == IDYES) ShellExecuteW(g_wnd, L"open", g_b3.dir, NULL, NULL, SW_SHOWNORMAL);
+}
+static void Batch3DNext(void) {
+    while (g_b3.on && !g_b3.stop && g_b3.i < g_b3.n) {
+        int k = g_b3.i++;
+        wchar_t t[160]; swprintf(t, 160, L"Batch export: %d of %d...", k + 1, g_b3.n); SetStatus(t);
+        int before = Vox3DBatchOpened();
+        Open3DFor(g_b3.path[k], g_b3.isDir[k], TRUE);
+        if (Vox3DBatchOpened() != before) return;                   // (its window says when it's done: WM_APP_BATCH3D)
+        g_b3.fail++;                                                 // couldn't open (no game dump folder for it, ...)
+    }
+    if (g_b3.on) Batch3DFinish();
+}
+// mode 1 = 3D file (fmt 1 OBJ, 2 PLY, 3 STL, 4 GLB), 2 = PNG (view), 3 = PNG (all)
+static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
+    if (g_b3.on || n < 1) return;
+    wchar_t **ps = (wchar_t **)calloc(n, sizeof *ps); BOOL *ds = (BOOL *)calloc(n, sizeof *ds); int m = 0;
+    if (!ps || !ds) { free(ps); free(ds); return; }
+    for (int i = 0; i < n; i++) {
+        wchar_t p[PATHBUF]; ItemPath(items[i], p, PATHBUF); BOOL d = TreeItemIsDir(items[i]);
+        if (Open3DFor(p, d, FALSE)) { ps[m] = xwcsdup(p); ds[m] = d; m++; }
+    }
+    if (!m) { free(ps); free(ds); return; }
+    static wchar_t last[PATHBUF];
+    wchar_t dir[PATHBUF] = L"";
+    static const wchar_t *what[4] = { L"", L"3D files", L"PNGs (view)", L"PNGs (all)" };
+    wchar_t title[200]; swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", what[mode], m, m == 1 ? L"" : L"s");
+    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { for (int i = 0; i < m; i++) free(ps[i]); free(ps); free(ds); return; }
+    wcscpy(last, dir);
+    { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
+    ZeroMemory(&g_b3, sizeof g_b3);
+    g_b3.on = 1; g_b3.mode = mode; g_b3.fmt = fmt; g_b3.n = m; g_b3.path = ps; g_b3.isDir = ds; wcscpy(g_b3.dir, dir);
+    Vox3DBatchBegin(mode, fmt, dir, g_wnd, WM_APP_BATCH3D);
+    Batch3DNext();
+}
+
 static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     HMENU m = CreatePopupMenu();
     wchar_t buf0[PATHBUF];
+    int b3n = 0, b3count = 0; HTREEITEM *b3items = NULL, b3one = NULL; (void)b3one;
     int nsel = isResult ? (int)SendMessageW(g_results, LB_GETSELCOUNT, 0, 0) : 0;
     wchar_t dumpPath[PATHBUF] = L"", dumpHead[PATHBUF + 64]; int dumpKind = 0;
     if (isResult) {
@@ -1068,6 +1151,25 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         if (IsLgtOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 19, L"View lighting"); }
         if (!isDir && IsEvtOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 20, L"View event script"); }
         if (IsLytOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 17, EndsWithI(path, L".bflan.json") ? L"Play animation in the layout viewer" : L"View layout"); }
+        {   // (.337) batch export of the selected items that have a 3D view (the others are left out; greyed if there are none)
+            HTREEITEM one = NULL; HTREEITEM *its = g_nmsel ? g_msel : &one; int nit = g_nmsel;
+            if (!nit) { TVHITTESTINFO ht = { 0 }; ht.pt = pt; ScreenToClient(g_tree, &ht.pt); one = TreeView_HitTest(g_tree, &ht); nit = one ? 1 : 0; }
+            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); if (Open3DFor(p, TreeItemIsDir(its[i]), FALSE)) b3n++; }
+            b3items = its; b3count = nit; b3one = one;
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            wchar_t hd[120]; swprintf(hd, 120, nit > 1 ? L"Batch export (%d of the %d selected have a 3D view)" : L"Export from the 3D view", b3n, nit);
+            AppendHeading(m, hd);
+            UINT gr = (b3n && !g_b3.on) ? 0 : MF_GRAYED;
+            HMENU sub = CreatePopupMenu();
+            AppendMenuW(sub, MF_STRING, 34, L"GLB - one file with textures/colours");
+            AppendMenuW(sub, MF_STRING, 31, L"OBJ - textures saved as PNG files beside it");
+            AppendMenuW(sub, MF_STRING, 32, L"PLY - colours per vertex");
+            AppendMenuW(sub, MF_STRING, 33, L"STL - for 3D printing, no colour");
+            AppendMenuW(m, MF_POPUP | gr, (UINT_PTR)sub, L"Export 3D files");
+            AppendMenuW(m, MF_STRING | gr, 36, L"Export PNG (view)...");
+            AppendMenuW(m, MF_STRING | gr, 37, L"Export PNG (all)...");
+            if (g_b3.on) AppendMenuW(m, MF_STRING, 38, L"Stop the batch export");
+        }
     }
     if (g_zipping) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING | (g_zipCancel ? MF_GRAYED : 0), 10, L"Stop making ZIP"); }
     UiMenuPrepare(m);
@@ -1081,6 +1183,9 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 4) CopyAllResults();
     else if (cmd == 5) { if (isResult) ZipSelectedResults(); else ZipTreePath(path, isDir); }
     else if (cmd == 10) StopZip();
+    else if (cmd >= 31 && cmd <= 34) { HTREEITEM one = b3one; Batch3DStart(1, cmd - 30, b3items == g_msel ? g_msel : &one, b3count); }
+    else if (cmd == 36 || cmd == 37) { HTREEITEM one = b3one; Batch3DStart(cmd == 36 ? 2 : 3, 0, b3items == g_msel ? g_msel : &one, b3count); }
+    else if (cmd == 38) { g_b3.stop = 1; SetStatus(L"Stopping the batch export after this one..."); }
     else if (cmd == 11) { CopyText(dumpPath); SetStatus(L"ROM path copied."); }
     else if (cmd == 12) ShowInExplorer(dumpPath, dumpKind == 2);
     else if (cmd == 13) ZipTreePath(dumpPath, dumpKind == 2);
@@ -4591,7 +4696,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         NMHDR *nh = (NMHDR *)lp;
         if (nh->hwndFrom == g_tree && nh->code == NM_CUSTOMDRAW) return UiTreeCustomDraw((NMTVCUSTOMDRAW *)lp);
         if (nh->hwndFrom == g_tree) {
-            if (nh->code == TVN_ITEMEXPANDINGW) {
+            if (nh->code == TVN_DELETEITEMW) {                 // (.337) gone from the tree: gone from the selection
+                HTREEITEM it = ((NMTREEVIEWW *)lp)->itemOld.hItem; TreeMselRemove(it); if (g_mselAnchor == it) g_mselAnchor = NULL;
+            } else if (nh->code == TVN_SELCHANGINGW) {           // (.337) Ctrl / Shift-click: several selected, the shown file kept
+                NMTREEVIEWW *tv = (NMTREEVIEWW *)lp;
+                if (tv->action == TVC_BYMOUSE) {
+                    BOOL ctl = GetKeyState(VK_CONTROL) < 0, sh = GetKeyState(VK_SHIFT) < 0;
+                    if (tv->itemNew.hItem && (ctl || sh)) { TreeMselClick(g_tree, tv->itemNew.hItem, tv->itemOld.hItem, ctl, sh); return TRUE; }
+                    TreeMselClear(); g_mselAnchor = tv->itemNew.hItem;   // a plain click: one item again
+                }
+            } else if (nh->code == TVN_ITEMEXPANDINGW) {
                 NMTREEVIEWW *tv = (NMTREEVIEWW *)lp;
                 if (tv->action & TVE_EXPAND) {
                     HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
@@ -4604,6 +4718,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (hit && (ht.flags & TVHT_ONITEM)) {
                     TVITEMW ti = { 0 }; ti.mask = TVIF_PARAM; ti.hItem = hit; TreeView_GetItem(g_tree, &ti);
                     wchar_t p[PATHBUF]; ItemPath(hit, p, PATHBUF);
+                    if (g_nmsel && TreeMselFind(hit) < 0) TreeMselClear();   // (right-click outside the selection: just that one)
                     TreeView_SelectDropTarget(g_tree, hit);          // highlight while the menu is open
                     PathMenu(p, ti.lParam != 0, scr, FALSE);
                     TreeView_SelectDropTarget(g_tree, NULL);
@@ -4625,6 +4740,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // clicking the item that is already selected doesn't fire TVN_SELCHANGED; handle it here
                 TVHITTESTINFO ht = { 0 }; GetCursorPos(&ht.pt); ScreenToClient(g_tree, &ht.pt);
                 HTREEITEM hit = TreeView_HitTest(g_tree, &ht);
+                if (hit && (ht.flags & TVHT_ONITEM) && hit == TreeView_GetSelection(g_tree)) {   // (the shown item: no TVN_SELCHANGING)
+                    BOOL ctl = GetKeyState(VK_CONTROL) < 0, sh = GetKeyState(VK_SHIFT) < 0;
+                    if (ctl || sh) { TreeMselClick(g_tree, hit, hit, ctl, sh); return TRUE; }
+                    TreeMselClear(); g_mselAnchor = hit;
+                }
                 if (hit && (ht.flags & TVHT_ONITEM) && hit == TreeView_GetSelection(g_tree)) {
                     TVITEMW ti = { 0 }; ti.mask = TVIF_PARAM; ti.hItem = hit; TreeView_GetItem(g_tree, &ti);
                     if (ti.lParam != 0) { if (g_dirItem != hit) ShowDirTree(hit); }
@@ -4795,6 +4915,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_APP_BATCH3D:                                   // (.337) a batch export's 3D view is done: the next
+        if (g_b3.on) { if (wp) g_b3.ok++; else g_b3.fail++; Batch3DNext(); }
+        return 0;
     case WM_TIMER:
         if (wp == TIMER_OPEN_VIEWER) {
             KillTimer(hwnd, TIMER_OPEN_VIEWER);

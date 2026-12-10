@@ -758,6 +758,13 @@ VOXEL TERRAIN
   long side). Only the angle counts - not where the camera is or how far you've zoomed - and it's drawn flat (no
   perspective, so far parts aren't smaller), cropped to what's drawn. Hidden entries and the top cut are left out,
   as in the view. Not while walking.
+  Batch export (from the file tree): Ctrl-click adds or removes an item, Shift-click selects a run of rows; then
+  right-click one of the selected items. "Export 3D files" (GLB / OBJ / PLY / STL), "Export PNG (view)" and "Export PNG
+  (all)" work on the selected items that have a 3D view; the rest are left out (the heading shows how many count), and
+  the three are greyed when none do. You choose one folder; each item is opened in a 3D view, saved there without
+  asking (named as the single export would name it - a file of the same name is replaced) and closed, one after
+  another. Each is saved as it first opens: default ticks, camera and resolution. Closing a window by hand skips that
+  one; "Stop the batch export" in the same menu stops after the current one.
   "Height map" (the world's terrain view only): the whole world's heights stitched from every .hght tile into one
   16-bit greyscale PNG - choose 4096, 8192, 16384 or full detail (the finest tiles' spacing, ~0.49 units a pixel;
   very large and slow). The game's own height values (0-65535 = 0 to 2000 units), column 0 = the smallest x, row 0
@@ -893,7 +900,8 @@ VOXEL TERRAIN
       the same controls - click the view, mouse to look, WASD, Space / Shift, Ctrl, the scroll wheel or "Walking
       speed" (1x at first here), "Player height", "Jump height", "Collisions (C)", Space twice to fly, the x / y / z
       boxes to warp, and the save point (a saved place comes first). Hilltop starts at x 132, y 80, z 352 (your choice,
-      .294); other layers start 20 m above where the game puts the player (the scenario's PlayerList,
+      .294), Ingot Isle (SL1) at x 0, y 6, z -89 facing south (your choice, .323 / .326), Ingot Isle Cave-In (SL10) at x -155, y 28, z 18 (your
+      choice, .325), Lagoon (SL100) at x -2, y 61, z 409 (your choice, .332); other layers start 20 m above where the game puts the player (the scenario's PlayerList,
       PlayerGorilla) and drop down. The game's sky model (e.g. HillLevelSky00) is ticked while you walk (unticked
       again after, if it was) and there is no blue sky or haze - the blue sky in Walk the world is our choice for
       Mario Kart World; the sky model isn't solid. There are no squares to load: the whole layer is already loaded.
@@ -928,7 +936,10 @@ VOXEL TERRAIN
       (our exposure). DK Island's sky (.306): IslandLevelSkySunny00 (a half sphere of radius 5000 m, blue with
       clouds - IslandLevelSkySunny00_Hdr) or IslandLevelSkySunset00 (orange sun glow - IslandLevelSkySunset00_Hdr),
       whichever the scenario pack names; any part drawn with an HDR texture is treated as the sky, and its small
-      sun plane is drawn as the model has it. The
+      sun plane is drawn as the model has it. Ingot Isle (GroundLevelSky00, radius 15000 m) and its Cave-In
+      (UnderLevelSky00, radius 4000 m) have only the HDR texture and no colour texture: that HDR texture is the
+      sky's colour too (.329; before, they drew untextured); a part like that keeps its opacity map, so the moon cards
+      (Mt_Moon00, GroundLevelMoon00_Opc) are cut out round the moon (.330). The
       files give it no position; it's drawn round the world's 0,0,0 like the distant view (our choice - the game may
       keep it centred on the camera). Only its inside is drawn, so from outside it's an open bowl round the layer.
     - Objects that are only inside another object's Links (.298): the stage file keeps a linked object whole inside
@@ -1186,6 +1197,14 @@ brighter). Wrinkly Kong's see-through tail (Mt_Clear) uses const_color2 (grey-bl
 All drawn solid. The colours are the game's.
 Walking DK Island: IslandLevelDistantView01 (the far backdrop) is ticked while you walk and unticked again afterwards if it
 was unticked before, like the sky. It isn't walked on.
+Walking Ingot Isle (SL1): its backdrop GroundLevelOnOffDistantView02 to 05 (far terrain, red trees, banana mine, moon) is
+ticked the same way (your choice, .331).
+Walking the Lagoon (SL100): LakeLevelDistantView10 (cloud sea) and LakeLevelOnOffDistantView00 (the monkey floating
+islands) are ticked the same way (your choice, .333).
+Ingot Isle's backdrop colours (.331): the far red trees (GroundLevelOnOffDistantView03, Mt_Leaves) are their grey leaf
+texture times the material's red (basecolor_const 0.39 0.05 0.05 - the game's), cut out by their opacity map; the far
+sea (DistantView02's Mt_Sea00, no colour texture - the game reflects the sky in it) is a deep night blue-purple (our
+colour); the fall-out floor (Mt_FallOutField) is its cloud pattern between its own two dark purples (the game's).
 Talking NPCs placed several times in one spot, one per point in the story (DK Island's Void: the sad Void for Level1,
 Void for Level2 and Level4, two of them turned round): only the latest is drawn - the highest Level number in its
 EventFileParamPath (here Level4, facing north). The game shows one at a time; which one we keep is our choice.
@@ -1229,3 +1248,65 @@ playing, its own visibility tracks decide which shows, as before.
 Single model view, bind pose: a model whose eyelids are moved by bones (Void: Eyelid_Upper / Lower) has them opened - just
 those bones, from the first frame of the open animation file's Wait clip; the rest stays in the bind pose. Our choice of
 clip and frame (checked: Void.anim's Wait and VoidNPC.anim's WaitVoidNPC both open them).
+Before / after pairs: an object that appears when a switch turns on (Links SwitchAppear / SwitchSaveAppear), in the
+same spot as one the switch removes (SwitchKill / SwitchSaveKill), is left out - the layer as it starts has the second.
+Hilltop's banana rock: the Void-covered HillLevelModel05 is drawn, not the plain bedrock HillLevelModel04 that replaces
+it later (and a voxel NPC's happy shape, Npc2VoxelTalkerHappy, for its random one). Objects that only appear later
+with nothing in their place (DK Island's zip lines, Void, Rambi) are still drawn.
+Void-covered terrain: a Void peg (VoidMaterialObj) links "void-ify area parts" (Links VoidMaterialAreaParts -
+Hilltop's LevelCommonParts34-38, 84 of them, IsCreateActor false). They are volumes, not drawn themselves: the
+terrain inside them is drawn in the game's Void material, Void000 (Voxel\VoxelMaterial\Void000.vmat.zs, texture
+Void000_Alb - the purple circles), listed as "Material: Void: Void000". The game makes this swap in its code until the
+peg is freed. Our reading: every voxel-material corner of the terrain inside one of the part's solid voxels, or within
+1 voxel of one, takes Void000 (the margin is ours).
+Lighting switches: GraphicsEnvChangeObj and DemoGraphicsEnvChangeObj (グラフィックス環境書き換えオブジェ - they change
+the lighting) are listed as "No model: Logic only" and not drawn. The model their pack names is an editor marker
+(an untextured prism at Ingot Isle's 0, 0, 0) - our reading.
+Clear crystal: a model part whose material bends light through it with a tint (transparent_eta above 0 and a
+transparent_color that is a pale tint, not white - Debrischan's shell, Outer__Mt_BodyOpc; untinted glass such as DK Island's pool
+under Void keeps its own texture) is drawn see-through in its transparent_color (pale lavender), 75% let through - the amount is our
+choice (the game works it out as it draws). Its colour texture's patch for it is black, which drew a black ball.
+The crystal's inner face (Inner__Mt_Body, just inside it) isn't drawn - solid, it hid the gold lump (our choice).
+Carried voxel lumps: an enemy whose pack has a VoxelPartsMap FragmentBody (Debrischan's gold lump, 体内破片) gets
+those voxels inside it, centred on the model's Voxel_Attach joint, in the material its placement names
+(MaterialParameterName MatName_Type - MoneyCheap on Ingot Isle, through the layer's preset). The RewardFragment
+(the piece left after it's beaten) isn't drawn.
+Placed Banandium chips (BananamondChip with PlacementType OnVoxel / InVoxel - Ingot Isle's): their point is the chip's
+middle, not its edge, and like the random ones each is moved onto the nearest surface within 3 m, so it sits half in
+it - our reading. Not moved if nothing is that close. InAir chips float in the game and are left where they're placed.
+Waterfalls run from the ground below to the rock above, passing through any chips in the water (Hilltop's).
+Placeholder material (Dummy000): a voxel part's Dummy layer is a placeholder the game fills from the placement. The
+actor's pack (VoxelPartsParam: IsOverwriteMaterialByPlacement, MaterialParameterName) says which placement setting -
+MaterialType, or MatName_Type (Zain: Rock), with its slot from "<setting>SlotId". Every Dummy layer of a placed part
+takes that material through the layer's preset; a model part that takes the placement's material (Mt_Replace / Mt_Body)
+uses the same setting when MaterialType isn't given. Left as Dummy only when the placement names nothing.
+On / off voxel grids: a voxel part whose layer holds only the values 0 and 127 (SL10's UnderLevelKeyMoveParts00-04,
+VolumeType Sdf - plain boxes) is read as filled (0) / empty (127); read as distances it sat exactly on the surface and
+nothing was drawn. Our reading of the format.
+Battle barriers (BarrierWall..., e.g. BarrierWallZain - put up by a switch when the fight starts): unticked at first.
+Objects whose ModelName in the stage file is Japanese text (SL10's one-way doors, DoorOneWay...) are listed by their
+ObjectName instead.
+Pause-screen 3D map floor partitions (a DisplayName with "3Dマップ" and "仕切り" - SL100's LakeLevelModel51 / 63 / 117):
+unticked at first. (Other "3D map" models, like LakeLevelModel116's rust, stay ticked.) A model or sub-model that is only a water sheet (SL100's LakeLevelModel52) is unticked at first - the layer's own water is there. Voxel-only actors (CrystalA: voxel parts, no model of its own - its model file only holds materials): their voxels
+are drawn, not the holder cube.
+The elder's stone statue (StoneStatue - its pack names no model): Elder Kong's model (the Lagoon's elder, your
+information) with his own textures, as the game shows him. The elders' banana hair and beards (Mt_HairMain / Mt_Hair / Mt_Hige,
+white textures) are their textures times the material's colour, as on the figures - the game's colour (an orange-
+brown, 0.31 0.14 0.02, brighter in the game's own lighting). A Mt_Replace part with no material from its placement (BossMimichi's arms)
+takes the first material of the actor's own voxel body - our reading.
+A model's material fitting is shared by every object on the layer that uses that model (SL100: LakeLevelModel38, the
+containers behind the elder, has none of its own; LakeLevelModel116, the same model, fits its Mt_Grass01 - the yellow
+moss dripping down them - to Grass021). A part its own pack doesn't fit takes that one, over the layer's default
+material for it - our reading.
+Long part names (.336): a part whose shape name is long (over 63 letters - LakeLevelModel38's
+"...GreenContainer016__Mt_Grass01") keeps its material name whole; it was cut off, so material rules (fitting,
+Mt_Replace, water, hair...) didn't reach those parts. The shape part of the name is shortened instead.
+Cracks that appear as something breaks (Mt_Break parts with no texture - KeyStand's): the game shows none until the key
+is turned. They fill gaps in the body, so they're drawn as the body round them (each point takes the nearest body
+point's place on the body's texture) - our choice.
+Void-covered models with nothing placed with them (a Mt_Void part, e.g. SL10's void-covered barrel cannon
+CannonBarrelVoid): drawn in the game's Void material, Void000 - our reading.
+Conveyors: a conveyor's voxel parts (VoxelConveyorMapParts - Ingot Isle's GroundLevelConveyorParts00, the gravel) are
+drawn standing still, one copy every PartsInterval (10 m) from the placement toward its next key (Links KeyMoveNext),
+filling the run. The game moves them, adds new ones at one end and takes them in at the other; showing the belt as if
+full is our reading.
