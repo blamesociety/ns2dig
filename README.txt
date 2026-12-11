@@ -765,6 +765,9 @@ VOXEL TERRAIN
   asking (named as the single export would name it - a file of the same name is replaced) and closed, one after
   another. Each is saved as it first opens: default ticks, camera and resolution. Closing a window by hand skips that
   one; "Stop the batch export" in the same menu stops after the current one.
+  The batch writes batch_log.txt into the folder: one line per item (saved or not, the memory the program is using
+  afterwards, the GDI and USER handles in use, the file, and why if it wasn't saved). It stops by itself when the
+  computer gets low on memory (under 1.5 GB free or 90% in use), or when 10 in a row couldn't be saved.
   "Height map" (the world's terrain view only): the whole world's heights stitched from every .hght tile into one
   16-bit greyscale PNG - choose 4096, 8192, 16384 or full detail (the finest tiles' spacing, ~0.49 units a pixel;
   very large and slow). The game's own height values (0-65535 = 0 to 2000 units), column 0 = the smallest x, row 0

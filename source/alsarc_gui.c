@@ -1023,6 +1023,7 @@ static void ResultsBlankMenu(POINT pt) {
 void Vox3DBatchBegin(int mode, int fmt, const wchar_t *dir, HWND notify, UINT msg);
 void Vox3DBatchEnd(void);
 int Vox3DBatchOpened(void);
+const wchar_t *Vox3DBatchWhy(void);
 BOOL UiPickFolder(HWND owner, const wchar_t *start, const wchar_t *title, wchar_t *out, size_t n);
 static HTREEITEM *g_msel; static int g_nmsel, g_cmsel; static HTREEITEM g_mselAnchor;
 static int TreeMselFind(HTREEITEM it) { for (int i = 0; i < g_nmsel; i++) if (g_msel[i] == it) return i; return -1; }
@@ -1051,15 +1052,24 @@ static void TreeMselClick(HWND h, HTREEITEM hit, HTREEITEM cur, BOOL ctl, BOOL s
     if (g_nmsel) { wchar_t t[96]; swprintf(t, 96, L"%d selected - right-click for batch export.", g_nmsel); SetStatus(t); }
 }
 
-static struct { int on, stop, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; } g_b3;
+static struct { int on, stop, lowMem, failRun, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; FILE *log; } g_b3;
+/* (.339) the batch's log (batch_log.txt in the chosen folder): one line per item - saved or not, and the memory this
+   program is using afterwards (so growth from item to item shows) - and a stop before memory runs out: under 1.5 GB of
+   physical memory free (or 90% in use), the batch stops after the item it's on */
+static double Batch3DMemMB(int *low) {
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms; if (!GlobalMemoryStatusEx(&ms)) { if (low) *low = 0; return 0; }
+    if (low) *low = ms.ullAvailPhys < 1536ull * 1024 * 1024 || ms.dwMemoryLoad >= 90;
+    return (double)(ms.ullTotalVirtual - ms.ullAvailVirtual) / (1024.0 * 1024.0);    // (this program's address space in use)
+}
 static void Batch3DFinish(void) {
     Vox3DBatchEnd();
+    if (g_b3.log) { fwprintf(g_b3.log, L"\nEnd: %d saved, %d not saved%ls.\n", g_b3.ok, g_b3.fail, g_b3.lowMem ? L" - stopped: memory low" : g_b3.i < g_b3.n ? L" - stopped" : L""); fclose(g_b3.log); g_b3.log = NULL; }
     for (int i = 0; i < g_b3.n; i++) free(g_b3.path[i]);
     free(g_b3.path); free(g_b3.isDir); g_b3.path = NULL; g_b3.isDir = NULL;
     int ok = g_b3.ok, fail = g_b3.fail, stopped = g_b3.i < g_b3.n; g_b3.on = 0;
     wchar_t m[PATHBUF + 300], fl[64] = L"";
     if (fail) swprintf(fl, 64, L" (%d couldn't be saved)", fail);
-    swprintf(m, PATHBUF + 300, L"%ls%d saved%ls in:\n%ls\n\nOpen the folder?", stopped ? L"Stopped. " : L"", ok, fl, g_b3.dir);
+    swprintf(m, PATHBUF + 300, L"%ls%d saved%ls in:\n%ls\n\nOpen the folder?", g_b3.lowMem ? L"Stopped - the computer is running low on memory. " : g_b3.failRun >= 10 ? L"Stopped - 10 in a row couldn't be saved (the reasons are in batch_log.txt). " : stopped ? L"Stopped. " : L"", ok, fl, g_b3.dir);
     SetStatus(L"Batch export finished.");
     if (MessageBoxW(g_wnd, m, L"Batch export", MB_YESNO | MB_ICONINFORMATION) == IDYES) ShellExecuteW(g_wnd, L"open", g_b3.dir, NULL, NULL, SW_SHOWNORMAL);
 }
@@ -1071,6 +1081,7 @@ static void Batch3DNext(void) {
         Open3DFor(g_b3.path[k], g_b3.isDir[k], TRUE);
         if (Vox3DBatchOpened() != before) return;                   // (its window says when it's done: WM_APP_BATCH3D)
         g_b3.fail++;                                                 // couldn't open (no game dump folder for it, ...)
+        if (g_b3.log) { wchar_t rel[PATHBUF]; ScanRelPath(g_b3.path[k], g_b3.isDir[k], rel, PATHBUF); fwprintf(g_b3.log, L"%d\tcouldn't open\t\t%ls\n", k + 1, rel); fflush(g_b3.log); }
     }
     if (g_b3.on) Batch3DFinish();
 }
@@ -1093,6 +1104,8 @@ static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
     { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
     ZeroMemory(&g_b3, sizeof g_b3);
     g_b3.on = 1; g_b3.mode = mode; g_b3.fmt = fmt; g_b3.n = m; g_b3.path = ps; g_b3.isDir = ds; wcscpy(g_b3.dir, dir);
+    { wchar_t lp[PATHBUF + 32]; swprintf(lp, PATHBUF + 32, L"%ls\\batch_log.txt", dir); g_b3.log = _wfopen(lp, L"w, ccs=UTF-8");
+      if (g_b3.log) fwprintf(g_b3.log, L"ns2dig batch export, %d items. Item, result, memory in use afterwards, GDI and USER handles in use, file (and why, if not saved):\n\t\t%.0f MB\tat the start\n", m, Batch3DMemMB(NULL)); }
     Vox3DBatchBegin(mode, fmt, dir, g_wnd, WM_APP_BATCH3D);
     Batch3DNext();
 }
@@ -4916,7 +4929,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP_BATCH3D:                                   // (.337) a batch export's 3D view is done: the next
-        if (g_b3.on) { if (wp) g_b3.ok++; else g_b3.fail++; Batch3DNext(); }
+        if (g_b3.on) {
+            if (wp) g_b3.ok++; else g_b3.fail++;
+            int low = 0; double mb = Batch3DMemMB(&low);
+            if (g_b3.log && g_b3.i > 0) { wchar_t rel[PATHBUF]; ScanRelPath(g_b3.path[g_b3.i - 1], g_b3.isDir[g_b3.i - 1], rel, PATHBUF);
+                fwprintf(g_b3.log, L"%d\t%ls\t%.0f MB\t%lu GDI\t%lu USER\t%ls%ls%ls\n", g_b3.i, wp ? L"saved" : L"not saved", mb,
+                         GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS), rel,
+                         wp ? L"" : L"\t- ", wp ? L"" : Vox3DBatchWhy()); fflush(g_b3.log); }
+            if (low) { g_b3.lowMem = 1; g_b3.stop = 1; }
+            g_b3.failRun = wp ? 0 : g_b3.failRun + 1;
+            if (g_b3.failRun >= 10) { g_b3.stop = 1; if (g_b3.log) fwprintf(g_b3.log, L"\n10 in a row couldn't be saved - stopped (something's gone wrong; see the reasons above).\n"); }   // (.340)
+            Batch3DNext();
+        }
         return 0;
     case WM_TIMER:
         if (wp == TIMER_OPEN_VIEWER) {

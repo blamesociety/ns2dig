@@ -734,8 +734,8 @@ void UiSkinWindow(HWND top) {
     if (af) af(top, TRUE);
     SetClassLongPtrW(top, GCLP_HBRBACKGROUND, (LONG_PTR)sBg);
     HINSTANCE inst = GetModuleHandleW(NULL);
-    HICON big = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
-    HICON sm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    HICON big = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);   // (.340: shared - one copy, never freed; unshared, each window kept two icons forever)
+    HICON sm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     if (big) SendMessageW(top, WM_SETICON, ICON_BIG, (LPARAM)big);
     if (sm) SendMessageW(top, WM_SETICON, ICON_SMALL, (LPARAM)sm);
     if (!(GetWindowLongPtrW(top, GWL_STYLE) & WS_VISIBLE)) {

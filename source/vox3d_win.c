@@ -77,11 +77,12 @@ typedef void (APIENTRY *PFNDeleteBuffers)(GLsizei, const GLuint *);
 /* (.337) batch export from the main window's file tree (several files selected, right-click): each file is opened in a 3D
    view of its own, saved without asking (into one folder, named as the single exports name them) and closed again; the
    main window is told when each one is done (g_v3b.msg, wp = 1 saved / 0 not) and opens the next */
-static struct { int on, mode, fmt, opened; wchar_t dir[2048]; HWND notify; UINT msg; } g_v3b;   // mode 1 3D file, 2 PNG (view), 3 PNG (all)
+static struct { int on, mode, fmt, opened; wchar_t dir[2048]; HWND notify; UINT msg; wchar_t why[300]; } g_v3b;   // mode 1 3D file, 2 PNG (view), 3 PNG (all)
 void Vox3DBatchBegin(int mode, int fmt, const wchar_t *dir, HWND notify, UINT msg) {
     g_v3b.on = 1; g_v3b.mode = mode; g_v3b.fmt = fmt; swprintf(g_v3b.dir, 2048, L"%ls", dir); g_v3b.notify = notify; g_v3b.msg = msg; }
 void Vox3DBatchEnd(void) { g_v3b.on = 0; }
-int Vox3DBatchOpened(void) { return g_v3b.opened; }   // (how many batch windows were made: the main window sees whether an open worked)
+int Vox3DBatchOpened(void) { return g_v3b.opened; }
+const wchar_t *Vox3DBatchWhy(void) { return g_v3b.why; }   // (.340) why the last item wasn't saved (for the batch log)   // (how many batch windows were made: the main window sees whether an open worked)
 #define V3_TIMER_REBUILD 1
 #define V3_TIMER_PROGRESS 2
 #define V3_TIMER_ANIM 3
@@ -221,6 +222,7 @@ typedef struct {
 } V3;
 static void V3BatchFinish(V3 *v, int ok) {
     if (v->batchDone) return; v->batchDone = 1;
+    if (ok) g_v3b.why[0] = 0; else if (!g_v3b.why[0]) swprintf(g_v3b.why, 300, L"%ls", v->status[0] ? v->status : L"(no reason given)");
     PostMessageW(v->wnd, WM_CLOSE, 0, 0);                  // (closed first: the main window then opens the next)
     if (g_v3b.notify) PostMessageW(g_v3b.notify, g_v3b.msg, ok ? 1 : 0, 0);
 }
@@ -8594,7 +8596,7 @@ static void V3SavePng(V3 *v) {
     }
     if (v->batch) {                                       // (.337) batch: no dialog - into the chosen folder
         wchar_t bp[2048]; swprintf(bp, 2048, L"%ls\\%ls.png", g_v3b.dir, path);
-        int ok = UiWritePngFile(bp, flip, w, h); free(flip); V3BatchFinish(v, ok); return;
+        int ok = UiWritePngFile(bp, flip, w, h); free(flip); if (!ok) swprintf(g_v3b.why, 300, L"couldn't write the PNG"); V3BatchFinish(v, ok); return;
     }
     OPENFILENAMEW of; ZeroMemory(&of, sizeof of);
     of.lStructSize = sizeof of; of.hwndOwner = v->wnd; of.lpstrFilter = L"PNG image (*.png)\0*.png\0"; of.lpstrFile = path; of.nMaxFile = 2048;
@@ -8678,7 +8680,7 @@ static void V3SavePngAll(V3 *v) {
     if (v->batch) {                                       // (.337) batch: no dialog - into the chosen folder
         wchar_t bp[2048]; swprintf(bp, 2048, L"%ls\\%ls.png", g_v3b.dir, path);
         oc = SetCursor(LoadCursor(NULL, IDC_WAIT)); int ok = UiWritePngFile(bp, big, W, H); SetCursor(oc);
-        free(big); V3BatchFinish(v, ok); return;
+        free(big); if (!ok) swprintf(g_v3b.why, 300, L"couldn't write the PNG"); V3BatchFinish(v, ok); return;
     }
     OPENFILENAMEW of; ZeroMemory(&of, sizeof of);
     of.lStructSize = sizeof of; of.hwndOwner = v->wnd; of.lpstrFilter = L"PNG image (*.png)\0*.png\0"; of.lpstrFile = path; of.nMaxFile = 2048;
@@ -11174,7 +11176,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd, V3_TIMER_PROGRESS); V3BusyOff(v);
             swprintf(v->status, 256, L"Couldn't load this part:\r\n%hs", v->part.err);
             V3SetInfo(v, v->status);
-            if (v->batch) V3BatchFinish(v, 0);
+            if (v->batch) { swprintf(g_v3b.why, 300, L"couldn't load: %hs", v->part.err); V3BatchFinish(v, 0); }
             return 0;
         }
         v->partOk = 1;
@@ -11306,14 +11308,14 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         V3UpdateInfo(v);
         InvalidateRect(v->gl, NULL, FALSE);
         if (m && v->restoreTxt) V3RestorePass(v);            // a saved view being put back
-        if (v->batch && !v->batchDone) { if (m) { UpdateWindow(v->gl); PostMessageW(hwnd, WM_V3_BATCH, 0, 0); } else V3BatchFinish(v, 0); }   // (.337)
+        if (v->batch && !v->batchDone) { if (m) { UpdateWindow(v->gl); PostMessageW(hwnd, WM_V3_BATCH, 0, 0); } else { swprintf(g_v3b.why, 300, L"the surface couldn't be built (out of memory?)"); V3BatchFinish(v, 0); } }   // (.337)
         return 0;
     }
     case WM_V3_EXPORTED: {
         V3Export *e = (V3Export *)lp;
         if (v->exportThread) { WaitForSingleObject(v->exportThread, INFINITE); CloseHandle(v->exportThread); v->exportThread = NULL; }
         v->exporting = 0;
-        if (v->batch) { V3BatchFinish(v, e->ok); free(e); return 0; }   // (.337) batch: no message - on to the next
+        if (v->batch) { if (!e->ok) swprintf(g_v3b.why, 300, L"export: %ls", e->err); V3BatchFinish(v, e->ok); free(e); return 0; }   // (.337) batch: no message - on to the next
         EnableWindow(v->exportb, TRUE); EnableWindow(v->lod, !v->walk); EnableWindow(v->list, TRUE);
         EnableWindow(v->all, TRUE); EnableWindow(v->none, TRUE);
         if (e->ok) {
@@ -11602,8 +11604,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_V3_BATCH:                                  // (.337) batch export: the model is built - save it as asked
         if (!v->batch || v->batchDone) return 0;
         if (v->thread || v->loading || v->rebuildPending || v->reloadPending) return 0;   // (another build coming: its WM_V3_MESHED asks again)
-        if (!v->haveMesh) { V3BatchFinish(v, 0); return 0; }
-        if (g_v3b.mode == 1) { V3StartExport(v); if (!v->exporting) V3BatchFinish(v, 0); }
+        if (!v->haveMesh) { swprintf(g_v3b.why, 300, L"nothing drawn%ls", v->rc ? L"" : L" - the 3D view couldn't start OpenGL (graphics resources used up?)"); V3BatchFinish(v, 0); return 0; }
+        if (g_v3b.mode == 1) { V3StartExport(v); if (!v->exporting) { swprintf(g_v3b.why, 300, L"the export didn't start"); V3BatchFinish(v, 0); } }
         else if (g_v3b.mode == 2) { V3SavePng(v); V3BatchFinish(v, 0); }        // (each saves and finishes itself; these only catch the early returns)
         else { if (v->walk) { V3BatchFinish(v, 0); return 0; } V3SavePngAll(v); V3BatchFinish(v, 0); }
         return 0;
@@ -11624,6 +11626,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_wsh.rc == v->rc) memset(&g_wsh, 0, sizeof g_wsh);
             wglMakeCurrent(NULL, NULL); wglDeleteContext(v->rc); v->rc = NULL;
         }
+        for (int t = 0; t < v->ntex; t++) { free(v->tex[t].rgba); v->tex[t].rgba = NULL; }   // (.340: also when OpenGL never started - they were kept then)
         v->haveMesh = 0;
         return 0;
     case WM_NCDESTROY: {
@@ -11638,6 +11641,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (int a = 0; a < v->nAtt; a++) BfSkelAnimFree(&v->att[a].anim);
         for (int i = 0; i < v->nAttFile; i++) BfAnimFileFree(&v->attFile[i]);
         // (the GL child's DC and the list's image list go away with those windows)
+        free(v->mtexName); free(v->mtexTex); free(v->mtexBig); free(v->dkbSrc); free(v->dkbPreArc); free(v->dkbNatArc);   // (.339: these were left behind at close)
         VoxFreePart(&v->part);
         free(v);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -11686,6 +11690,7 @@ void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, cons
     v->owner = owner;
     swprintf(v->title, 512, L"3D view - %ls", title);
     v->batch = g_v3b.on;                         // (.337) opened for a batch export: saves itself and closes
+    if (v->batch) g_v3b.why[0] = 0;
     RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int w = MulDiv(1280, v->dpi, 96), h = MulDiv(820, v->dpi, 96);
     if (w > wa.right - wa.left) w = wa.right - wa.left;
