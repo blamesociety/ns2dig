@@ -16,6 +16,7 @@ void UiSkinWindow(HWND top);
 #include <shellapi.h>
 #include <wchar.h>
 #include <stdio.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 #include "zstd.h"
 #include "snd_core.h"
 
@@ -45,8 +46,9 @@ typedef struct {
 
 static unsigned char *SPRead(const wchar_t *path, size_t *size, char *err, size_t errn);
 // first existing stream file for a prefetch-only entry (Stream\<name>.bwav(.zs) beside the .bars or one folder up); 0 if none
-static int SPFindStream(const SP *s, const char *name, int from, wchar_t *cand, int candN, int *idx) {
-    wchar_t dir[2048]; swprintf(dir, 2048, L"%ls", s->path);
+static int SPFindStream(const SP *s, const char *name, int from, wchar_t *cand, int candN, int *idx);
+static int SPFindStreamAt(const wchar_t *path, const char *name, int from, wchar_t *cand, int candN, int *idx) {
+    wchar_t dir[2048]; swprintf(dir, 2048, L"%ls", path);
     wchar_t *sl = wcsrchr(dir, L'\\'); if (sl) *sl = 0;
     static const wchar_t *sub[] = { L"%ls\\Stream\\%hs.bwav", L"%ls\\Stream\\%hs.bwav.zs", L"%ls\\..\\Stream\\%hs.bwav", L"%ls\\..\\Stream\\%hs.bwav.zs",
                                     L"%ls\\%hs.bwav", L"%ls\\%hs.bwav.zs" };
@@ -56,6 +58,8 @@ static int SPFindStream(const SP *s, const char *name, int from, wchar_t *cand, 
     }
     return 0;
 }
+
+static int SPFindStream(const SP *s, const char *name, int from, wchar_t *cand, int candN, int *idx) { return SPFindStreamAt(s->path, name, from, cand, candN, idx); }
 
 static int SPS(SP *s, int x) { return MulDiv(x, s->dpi, 96); }
 
@@ -456,6 +460,64 @@ void SndPlayerOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HF
     if (wnd) UiSkinWindow(wnd);                 // the main window's dark look
     if (wnd) { ShowWindow(wnd, SW_SHOWNORMAL); UpdateWindow(wnd); }
     else { SndClose(&s->file); free(s); }
+}
+
+/* ------------------------------------------------------------------ batch export (.346) */
+// a WAV file (16-bit PCM); 0 if it couldn't be written
+static int SPWriteWav(const wchar_t *out, const int16_t *pcm, int pch, int rate, size_t frames) {
+    FILE *f = _wfopen(out, L"wb"); if (!f) return 0;
+    uint32_t dataBytes = (uint32_t)(frames * pch * 2), v; uint16_t w;
+    unsigned char hb[44]; memcpy(hb, "RIFF", 4); v = 36 + dataBytes; memcpy(hb + 4, &v, 4); memcpy(hb + 8, "WAVEfmt ", 8);
+    v = 16; memcpy(hb + 16, &v, 4); w = 1; memcpy(hb + 20, &w, 2); w = (uint16_t)pch; memcpy(hb + 22, &w, 2);
+    v = (uint32_t)rate; memcpy(hb + 24, &v, 4); v = (uint32_t)(rate * pch * 2); memcpy(hb + 28, &v, 4);
+    w = (uint16_t)(pch * 2); memcpy(hb + 32, &w, 2); w = 16; memcpy(hb + 34, &w, 2); memcpy(hb + 36, "data", 4); memcpy(hb + 40, &dataBytes, 4);
+    int ok = fwrite(hb, 1, 44, f) == 44 && fwrite(pcm, 1, dataBytes, f) == dataBytes;
+    if (fclose(f)) ok = 0;
+    return ok;
+}
+/* every sound in a BWAV / BARS saved as WAV in dir, named as "Save as WAV" names it (a BARS: <sound>.wav, a BWAV:
+   <file>.wav; a file of the same name is replaced); a BARS sound that holds only the start: the full sound from its
+   Stream file, as the player plays it (else the start, noted in why). Returns how many were saved; *total = how many
+   sounds the file has; why = the reason when not all were saved (or a note). */
+int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar_t *why, int whyN) {
+    why[0] = 0; *total = 0;
+    size_t n = 0; char err[200];
+    unsigned char *d = SPRead(dumpFile, &n, err, sizeof err);
+    if (!d) { swprintf(why, whyN, L"%hs", err); return 0; }
+    SndFile f; memset(&f, 0, sizeof f);
+    if (!SndOpenData(&f, d, n)) { swprintf(why, whyN, L"%hs", f.err[0] ? f.err : "not a sound file this version reads"); SndClose(&f); return 0; }
+    const wchar_t *leaf = wcsrchr(dumpFile, L'\\'); leaf = leaf ? leaf + 1 : dumpFile;
+    int saved = 0, partial = 0, bad = 0; *total = f.n;
+    for (int i = 0; i < f.n; i++) {
+        SndEntry *e = &f.e[i];
+        if (!e->ok) { bad++; continue; }
+        SndEntry use = *e; int pch = 0; int16_t *pcm = NULL;
+        if (e->prefetch) {
+            wchar_t cand[2300]; int k = 0, rel;
+            while (!pcm && (rel = SPFindStreamAt(dumpFile, e->name, k, cand, 2300, &k)) > 0) {
+                k++;
+                size_t sn = 0; char se[200]; unsigned char *sd = SPRead(cand, &sn, se, sizeof se);
+                if (!sd) continue;
+                SndFile sf; memset(&sf, 0, sizeof sf);
+                if (SndOpenData(&sf, sd, sn) && sf.n >= 1 && sf.e[0].ok && !sf.e[0].prefetch) { pcm = SndDecode(&sf, &sf.e[0], &pch); if (pcm) use = sf.e[0]; }
+                SndClose(&sf);
+            }
+            if (!pcm) { use.samples = e->stored; if (use.loopEnd > use.samples) { use.loopEnd = 0; use.loopStart = 0; } partial++; }
+        }
+        if (!pcm) pcm = SndDecode(&f, &use, &pch);
+        if (!pcm) { bad++; continue; }
+        wchar_t name[700], out[2600];
+        if (f.isBars) swprintf(name, 700, L"%hs.wav", e->name);
+        else { swprintf(name, 700, L"%ls", leaf); wchar_t *dt = wcsstr(name, L".bwav"); if (dt) *dt = 0; wcscat(name, L".wav"); }
+        for (wchar_t *q = name; *q; q++) if (wcschr(L"\\/:*?\"<>|", *q)) *q = L'_';
+        swprintf(out, 2600, L"%ls\\%ls", dir, name);
+        if (SPWriteWav(out, pcm, pch, use.rate, use.samples)) saved++; else bad++;
+        free(pcm);
+    }
+    SndClose(&f);
+    if (bad || partial) swprintf(why, whyN, L"%d of %d sounds saved%ls%ls", saved, *total, bad ? L"; some couldn't be decoded or written" : L"",
+                                 partial ? L"; full sound not found in a Stream folder for some - only their start was saved" : L"");
+    return saved;
 }
 
 /* ------------------------------------------------------------------ preview for the main window */

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 
 #define PATHBUF 2048
 
@@ -432,6 +433,7 @@ static void SuggestScanName(const wchar_t *path) {
         *last = 0; wchar_t *prev = wcsrchr(tmp, L'\\');
         swprintf(sug, PATHBUF, L"%ls", prev ? prev + 1 : tmp);
     } else swprintf(sug, PATHBUF, L"%ls", name);
+    { size_t sl = wcslen(sug); if (sl > 4 && !_wcsicmp(sug + sl - 4, L".nup")) sug[sl - 4] = 0; }   // (.341) a NUP: its name
     for (wchar_t *q = sug; *q; q++) if (wcschr(L"\\/:*?\"<>|", *q)) *q = L'_';
     if (sug[0]) SetWindowTextW(g_out, sug);
 }
@@ -1053,6 +1055,7 @@ static void TreeMselClick(HWND h, HTREEITEM hit, HTREEITEM cur, BOOL ctl, BOOL s
 }
 
 static struct { int on, stop, lowMem, failRun, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; FILE *log; } g_b3;
+static struct /* (.346) the sound / video batch, below */ { int on, stop, lowMem, failRun, video, i, n, ok, fail, files; wchar_t dir[PATHBUF]; wchar_t **path; FILE *log; } g_bav;
 /* (.339) the batch's log (batch_log.txt in the chosen folder): one line per item - saved or not, and the memory this
    program is using afterwards (so growth from item to item shows) - and a stop before memory runs out: under 1.5 GB of
    physical memory free (or 90% in use), the batch stops after the item it's on */
@@ -1087,7 +1090,7 @@ static void Batch3DNext(void) {
 }
 // mode 1 = 3D file (fmt 1 OBJ, 2 PLY, 3 STL, 4 GLB), 2 = PNG (view), 3 = PNG (all)
 static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
-    if (g_b3.on || n < 1) return;
+    if (g_b3.on || g_bav.on || n < 1) return;
     wchar_t **ps = (wchar_t **)calloc(n, sizeof *ps); BOOL *ds = (BOOL *)calloc(n, sizeof *ds); int m = 0;
     if (!ps || !ds) { free(ps); free(ds); return; }
     for (int i = 0; i < n; i++) {
@@ -1110,10 +1113,81 @@ static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
     Batch3DNext();
 }
 
+/* (.346) batch export of the selected sounds (each sound as WAV, as the player's "Save as WAV..." saves it) or videos
+   (each as the game's WebM, as the video player's "Export video..." saves it), into one folder without asking. No
+   window is opened: one file each time round the message loop (WM_APP_BATCHAV), so the app stays usable and Stop works.
+   Like the 3D batch: batch_log.txt in the folder, stops when memory runs low or after 10 in a row fail. Files inside an
+   archive are left out (the players read loose files). */
+#define WM_APP_BATCHAV (WM_APP + 15)
+int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar_t *why, int whyN);
+int VidExportWebm(const wchar_t *dumpFile, const wchar_t *dir, const wchar_t *name, wchar_t *why, int whyN);
+static BOOL BatchAvFits(const wchar_t *p, BOOL isDir, int video) {
+    if (isDir || !IsSoundOut(p)) return FALSE;
+    return video ? EndsWithI(p, L".webm.json") : !EndsWithI(p, L".webm.json");
+}
+static void BatchAvFinish(void) {
+    if (g_bav.log) { fwprintf(g_bav.log, L"\nEnd: %d saved (%d files written), %d not saved%ls.\n", g_bav.ok, g_bav.files, g_bav.fail, g_bav.lowMem ? L" - stopped: memory low" : g_bav.i < g_bav.n ? L" - stopped" : L""); fclose(g_bav.log); g_bav.log = NULL; }
+    for (int i = 0; i < g_bav.n; i++) free(g_bav.path[i]);
+    free(g_bav.path); g_bav.path = NULL;
+    int stopped = g_bav.i < g_bav.n; g_bav.on = 0;
+    wchar_t m[PATHBUF + 400], fl[64] = L"", wr[80] = L"";
+    if (g_bav.fail) swprintf(fl, 64, L" (%d couldn't be saved)", g_bav.fail);
+    if (!g_bav.video) swprintf(wr, 80, L" - %d WAV file%ls", g_bav.files, g_bav.files == 1 ? L"" : L"s");
+    swprintf(m, PATHBUF + 400, L"%ls%d %ls saved%ls%ls in:\n%ls\n\nOpen the folder?",
+             g_bav.lowMem ? L"Stopped - the computer is running low on memory. " : g_bav.failRun >= 10 ? L"Stopped - 10 in a row couldn't be saved (the reasons are in batch_log.txt). " : stopped ? L"Stopped. " : L"",
+             g_bav.ok, g_bav.video ? L"videos" : L"sound files", wr, fl, g_bav.dir);
+    SetStatus(L"Batch export finished.");
+    if (MessageBoxW(g_wnd, m, L"Batch export", MB_YESNO | MB_ICONINFORMATION) == IDYES) ShellExecuteW(g_wnd, L"open", g_bav.dir, NULL, NULL, SW_SHOWNORMAL);
+}
+static void BatchAvStep(void) {
+    if (!g_bav.on) return;
+    if (g_bav.stop || g_bav.i >= g_bav.n) { BatchAvFinish(); return; }
+    int k = g_bav.i++;
+    wchar_t t[160]; swprintf(t, 160, L"Batch export: %d of %d...", k + 1, g_bav.n); SetStatus(t);
+    wchar_t dump[PATHBUF], why[600] = L"", rel[PATHBUF]; BOOL known; int ok = 0, total = 0;
+    ScanRelPath(g_bav.path[k], FALSE, rel, PATHBUF);
+    int w = DumpOrigNoAsk(g_bav.path[k], FALSE, dump, &known);
+    if (w == 3) swprintf(why, 600, L"inside an archive (the players read loose files)");
+    else if (w != 1) swprintf(why, 600, known ? L"not found in the game dump" : L"the game dump folder for this scan isn't known");
+    else if (g_bav.video) {
+        const wchar_t *bs = wcsrchr(dump, L'\\'); wchar_t nm[300]; swprintf(nm, 300, L"%ls", bs ? bs + 1 : dump);
+        wchar_t *dot = wcsstr(nm, L".webm"); if (dot) *dot = 0;
+        ok = VidExportWebm(dump, g_bav.dir, nm, why, 600); if (ok) g_bav.files++;
+    } else { int got = SndExportWavs(dump, g_bav.dir, &total, why, 600); g_bav.files += got; ok = got > 0; }
+    if (ok) g_bav.ok++; else g_bav.fail++;
+    int low = 0; double mb = Batch3DMemMB(&low);
+    if (g_bav.log) { fwprintf(g_bav.log, L"%d\t%ls\t%.0f MB\t%ls%ls%ls\n", k + 1, ok ? L"saved" : L"not saved", mb, rel, why[0] ? L"\t- " : L"", why); fflush(g_bav.log); }
+    if (low) { g_bav.lowMem = 1; g_bav.stop = 1; }
+    g_bav.failRun = ok ? 0 : g_bav.failRun + 1;
+    if (g_bav.failRun >= 10) { g_bav.stop = 1; if (g_bav.log) fwprintf(g_bav.log, L"\n10 in a row couldn't be saved - stopped (see the reasons above).\n"); }
+    PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
+}
+static void BatchAvStart(int video, HTREEITEM *items, int n) {
+    if (g_bav.on || g_b3.on || n < 1) return;
+    wchar_t **ps = (wchar_t **)calloc(n, sizeof *ps); int m = 0;
+    if (!ps) return;
+    for (int i = 0; i < n; i++) { wchar_t p[PATHBUF]; ItemPath(items[i], p, PATHBUF); if (BatchAvFits(p, TreeItemIsDir(items[i]), video)) ps[m++] = xwcsdup(p); }
+    if (!m) { free(ps); return; }
+    {   BOOL known; wchar_t d[PATHBUF];                  // the game dump: asked for once here, if this scan's isn't known
+        if (!DumpOrigNoAsk(ps[0], FALSE, d, &known) && !known) AskDumpFolder(); }
+    static wchar_t last[PATHBUF];
+    wchar_t dir[PATHBUF] = L"", title[200];
+    swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", video ? L"videos (WebM)" : L"sounds (WAV)", m, m == 1 ? L"" : L"s");
+    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { for (int i = 0; i < m; i++) free(ps[i]); free(ps); return; }
+    wcscpy(last, dir);
+    { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
+    ZeroMemory(&g_bav, sizeof g_bav);
+    g_bav.on = 1; g_bav.video = video; g_bav.n = m; g_bav.path = ps; wcscpy(g_bav.dir, dir);
+    { wchar_t lp[PATHBUF + 32]; swprintf(lp, PATHBUF + 32, L"%ls\\batch_log.txt", dir); g_bav.log = _wfopen(lp, L"w, ccs=UTF-8");
+      if (g_bav.log) fwprintf(g_bav.log, L"ns2dig batch export (%ls), %d items. Item, result, memory in use afterwards, file (and why / a note):\n\t\t%.0f MB\tat the start\n", video ? L"videos as WebM" : L"sounds as WAV", m, Batch3DMemMB(NULL)); }
+    PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
+}
+
 static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     HMENU m = CreatePopupMenu();
     wchar_t buf0[PATHBUF];
     int b3n = 0, b3count = 0; HTREEITEM *b3items = NULL, b3one = NULL; (void)b3one;
+    int avCount = 0; HTREEITEM *avItems = NULL, avOne = NULL; (void)avOne;
     int nsel = isResult ? (int)SendMessageW(g_results, LB_GETSELCOUNT, 0, 0) : 0;
     wchar_t dumpPath[PATHBUF] = L"", dumpHead[PATHBUF + 64]; int dumpKind = 0;
     if (isResult) {
@@ -1172,7 +1246,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
             wchar_t hd[120]; swprintf(hd, 120, nit > 1 ? L"Batch export (%d of the %d selected have a 3D view)" : L"Export from the 3D view", b3n, nit);
             AppendHeading(m, hd);
-            UINT gr = (b3n && !g_b3.on) ? 0 : MF_GRAYED;
+            UINT gr = (b3n && !g_b3.on && !g_bav.on) ? 0 : MF_GRAYED;
             HMENU sub = CreatePopupMenu();
             AppendMenuW(sub, MF_STRING, 34, L"GLB - one file with textures/colours");
             AppendMenuW(sub, MF_STRING, 31, L"OBJ - textures saved as PNG files beside it");
@@ -1182,6 +1256,19 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
             AppendMenuW(m, MF_STRING | gr, 36, L"Export PNG (view)...");
             AppendMenuW(m, MF_STRING | gr, 37, L"Export PNG (all)...");
             if (g_b3.on) AppendMenuW(m, MF_STRING, 38, L"Stop the batch export");
+        }
+        {   // (.346) the same for the selected sounds and videos
+            HTREEITEM one = NULL; HTREEITEM *its = g_nmsel ? g_msel : &one; int nit = g_nmsel, ns = 0, nv = 0;
+            if (!nit) { TVHITTESTINFO ht = { 0 }; ht.pt = pt; ScreenToClient(g_tree, &ht.pt); one = TreeView_HitTest(g_tree, &ht); nit = one ? 1 : 0; }
+            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); BOOL d = TreeItemIsDir(its[i]); ns += BatchAvFits(p, d, 0); nv += BatchAvFits(p, d, 1); }
+            avItems = its; avCount = nit; avOne = one;
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            wchar_t hd[160]; swprintf(hd, 160, nit > 1 ? L"Batch export (%d sound files, %d videos of the %d selected)" : L"Export sound / video", ns, nv, nit);
+            AppendHeading(m, hd);
+            BOOL busy = g_b3.on || g_bav.on;
+            AppendMenuW(m, MF_STRING | ((ns && !busy) ? 0 : MF_GRAYED), 40, L"Export sounds as WAV...");
+            AppendMenuW(m, MF_STRING | ((nv && !busy) ? 0 : MF_GRAYED), 41, L"Export videos as WebM...");
+            if (g_bav.on) AppendMenuW(m, MF_STRING, 42, L"Stop the batch export");
         }
     }
     if (g_zipping) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING | (g_zipCancel ? MF_GRAYED : 0), 10, L"Stop making ZIP"); }
@@ -1199,6 +1286,8 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd >= 31 && cmd <= 34) { HTREEITEM one = b3one; Batch3DStart(1, cmd - 30, b3items == g_msel ? g_msel : &one, b3count); }
     else if (cmd == 36 || cmd == 37) { HTREEITEM one = b3one; Batch3DStart(cmd == 36 ? 2 : 3, 0, b3items == g_msel ? g_msel : &one, b3count); }
     else if (cmd == 38) { g_b3.stop = 1; SetStatus(L"Stopping the batch export after this one..."); }
+    else if (cmd == 40 || cmd == 41) { HTREEITEM one = avOne; BatchAvStart(cmd == 41, avItems == g_msel ? g_msel : &one, avCount); }
+    else if (cmd == 42) { g_bav.stop = 1; SetStatus(L"Stopping the batch export after this one..."); }
     else if (cmd == 11) { CopyText(dumpPath); SetStatus(L"ROM path copied."); }
     else if (cmd == 12) ShowInExplorer(dumpPath, dumpKind == 2);
     else if (cmd == 13) ZipTreePath(dumpPath, dumpKind == 2);
@@ -1216,6 +1305,87 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 7) { SetWindowTextW(g_sedit, g_lastTerm); g_ovrOn = TRUE; g_ovrMc = g_lastMatchCase; swprintf(g_ovrScope, PATHBUF, L"%ls", g_lastScope); StartSearch(TRUE); }
 }
 
+/* (.343) "Open ROM" on a game read from a .nup: the file (or folder) is unpacked into a temporary folder that mirrors
+   its place in the archive - %TEMP%\ns2dig_nup\open\<archive name>\<path inside> - and shown there. The folder is
+   emptied when ns2dig closes */
+static void NupOpenTempRoot(wchar_t *out, size_t n) {
+    wchar_t tp[MAX_PATH]; GetTempPathW(MAX_PATH, tp); swprintf(out, n, L"%lsns2dig_nup\\open", tp);
+}
+static void NupDelTree(const wchar_t *dir) {
+    wchar_t pat[PATHBUF + 8]; swprintf(pat, PATHBUF + 8, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"%ls\\%ls", dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) NupDelTree(p);
+            else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir);
+}
+static void NupCleanOpenTemp(void) { wchar_t r[PATHBUF]; NupOpenTempRoot(r, PATHBUF); NupDelTree(r); }
+static void NupMakeDirs(const wchar_t *dir) {
+    wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"%ls", dir);
+    for (wchar_t *q = p + 3; *q; q++) if (*q == L'\\') { *q = 0; CreateDirectoryW(p, NULL); *q = L'\\'; }
+    CreateDirectoryW(p, NULL);
+}
+// total size and count of the files under a folder inside an archive
+static void NupTreeSize(const wchar_t *dir, unsigned long long *bytes, int *files) {
+    wchar_t pat[PATHBUF + 8]; swprintf(pat, PATHBUF + 8, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"%ls\\%ls", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) NupTreeSize(p, bytes, files);
+        else { *bytes += ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow; (*files)++; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+static int NupCopyTree(const wchar_t *src, const wchar_t *dst) {
+    NupMakeDirs(dst);
+    wchar_t pat[PATHBUF + 8]; swprintf(pat, PATHBUF + 8, L"%ls\\*", src);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int bad = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        wchar_t a[PATHBUF], b[PATHBUF]; swprintf(a, PATHBUF, L"%ls\\%ls", src, fd.cFileName); swprintf(b, PATHBUF, L"%ls\\%ls", dst, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) bad += NupCopyTree(a, b);
+        else if (GetFileAttributesW(b) == INVALID_FILE_ATTRIBUTES && !CopyFileW(a, b, TRUE)) bad++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return bad;
+}
+// a dump path inside a .nup -> its temporary copy (unpacked if needed). FALSE if cancelled or it failed
+static BOOL NupUnpackForOpen(const wchar_t *dump, BOOL isDir, wchar_t *out, size_t n) {
+    const wchar_t *q = dump, *cut = NULL;
+    for (; *q; q++) if (!_wcsnicmp(q, L".nup", 4) && (q[4] == L'\\' || !q[4])) { cut = q + 4; break; }
+    if (!cut) return FALSE;
+    const wchar_t *arcStart = cut - 4; while (arcStart > dump && arcStart[-1] != L'\\') arcStart--;
+    wchar_t root[PATHBUF]; NupOpenTempRoot(root, PATHBUF);
+    swprintf(out, n, L"%ls\\%.*ls%ls", root, (int)(cut - 4 - arcStart), arcStart, cut);
+    SetCursor(LoadCursor(NULL, IDC_WAIT));
+    if (isDir) {
+        unsigned long long bytes = 0; int files = 0; NupTreeSize(dump, &bytes, &files);
+        if (bytes > 200ull * 1024 * 1024) {
+            wchar_t m[300]; swprintf(m, 300, L"This folder holds %d files (%.1f GB) inside the NUP file. Unpack them into a temporary folder to show them?\n\n(They're deleted when ns2dig closes.)", files, bytes / 1073741824.0);
+            if (MessageBoxW(g_wnd, m, L"Open ROM", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return FALSE;
+            SetCursor(LoadCursor(NULL, IDC_WAIT));
+        }
+        SetStatus(L"Unpacking from the NUP file...");
+        int bad = NupCopyTree(dump, out);
+        if (bad) { wchar_t m[200]; swprintf(m, 200, L"%d file(s) couldn't be unpacked from the NUP file.", bad); MessageBoxW(g_wnd, m, L"Open ROM", MB_ICONWARNING); }
+    } else {
+        wchar_t d[PATHBUF]; swprintf(d, PATHBUF, L"%ls", out); wchar_t *sl = wcsrchr(d, L'\\'); if (sl) *sl = 0;
+        NupMakeDirs(d);
+        if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES && !CopyFileW(dump, out, TRUE)) {
+            MessageBoxW(g_wnd, L"This file couldn't be unpacked from the NUP file.", L"Open ROM", MB_ICONWARNING); return FALSE;
+        }
+    }
+    SetStatus(L"Unpacked from the NUP file into a temporary folder (emptied when ns2dig closes).");
+    return TRUE;
+}
+
 // "Open ROM": the original of what's shown, in the game dump, selected in Explorer
 static void OpenRomFolder(void) {
     const wchar_t *p = g_cur[0] ? g_cur : g_curDir[0] ? g_curDir : g_root; BOOL isDir = !g_cur[0];
@@ -1224,7 +1394,12 @@ static void OpenRomFolder(void) {
     int k = DumpOrigNoAsk(p, isDir, dump, &known);
     if (!k && !known) { AskDumpFolder(); k = DumpOrigNoAsk(p, isDir, dump, &known); }
     if (!k) { MessageBoxW(g_wnd, known ? L"This wasn't found in the game dump." : L"The game dump folder for this scan isn't known.", L"ns2dig", MB_ICONINFORMATION); return; }
-    ShowInExplorer(dump, k == 2);
+    if (NupInside(dump) && !NupIsArchive(dump)) {   // (.343) inside a .nup: Explorer can't look in - unpack it first
+        wchar_t tmp[PATHBUF];
+        if (!NupUnpackForOpen(dump, k == 2, tmp, PATHBUF)) return;
+        ShowInExplorer(tmp, k == 2); return;
+    }
+    ShowInExplorer(dump, k == 2 && !NupIsArchive(dump));   // (the .nup itself: selected, not opened)
 }
 static void OpenCurrentFolder(void) {
     if (g_cur[0]) ShowInExplorer(g_cur, FALSE);
@@ -2054,7 +2229,8 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"dat", L"Mii character (NSSR Mii\\*.dat: name and every face / body setting); NSSR Lib\\NintendoSDK\\IconBody.dat = Mii icon bodies; control\\icon_<language>.dat = the game's HOME Menu icon for each language (JPEG picture) - Textures button" },
         { L"nacp", L"Game details (control.nacp): name and publisher in each language, version, supported languages, game / save / add-on ID numbers" },
         { L"json", L"JSON text (in Mario Kart World: *.changelist.json = build notes from Nintendo's tools - the shader database a shader archive was built from, and its change number)" },
-        { L"jpg", L"JPEG picture - Textures button" }, { L"jpeg", L"JPEG picture - Textures button" }, { L"png", L"PNG picture - Textures button" },
+        { L"jpg", L"JPEG picture - Textures button" }, { L"jpeg", L"JPEG picture - Textures button" }, { L"png", L"PNG picture - Textures button" }, { L"gif", L"GIF picture (the startup animation in a NUP's logo folder) - Textures button shows its first frame" },
+        { L"cnmt", L"Content list: what a package is (game / update / DLC), its title ID and version, and the content archives it was made of (meta\\*.cnmt)" },
         { L"(no extension)", L"No extension: in NSSR, VoiceText speech-engine data (dictionaries, word lists, hash tables)" },
         { L"rs", L"VoiceText speech engine: compiled pronunciation dictionary (identified, not decoded)" },
         { L"tree3", L"VoiceText speech engine: decision tree (identified, not decoded)" },
@@ -2386,11 +2562,37 @@ static void LockUi(BOOL lock) {
     if (lock) { g_nLock = 0; EnumChildWindows(g_wnd, LockOne, 0); }
     else { for (int i = 0; i < g_nLock; i++) if (IsWindow(g_lockWnd[i])) EnableWindow(g_lockWnd[i], g_lockOn[i]); g_nLock = 0; }
 }
+/* (.341) the game to read: a dump folder, or a .nup archive (read in place - nupfs.c). A small menu at the cursor
+   asks which; returns FALSE if cancelled */
+static BOOL PickGameSource(const wchar_t *start, const wchar_t *title, wchar_t *out, size_t n) {
+    out[0] = 0;
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, L"A folder (an unpacked dump, or a RomFS folder)...");
+    AppendMenuW(m, MF_STRING, 2, L"A NUP file (.nup)...");
+    POINT pt; GetCursorPos(&pt); SetForegroundWindow(g_wnd);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_wnd, NULL);
+    DestroyMenu(m);
+    if (cmd == 1) return UiPickFolder(g_wnd, start, title, out, n);
+    if (cmd != 2) return FALSE;
+    wchar_t file[PATHBUF] = L"", dir[PATHBUF] = L"";
+    if (start && start[0]) { swprintf(dir, PATHBUF, L"%ls", start); if (NupIsArchive(dir)) { swprintf(file, PATHBUF, L"%ls", dir); wchar_t *b = wcsrchr(dir, L'\\'); if (b) *b = 0; } }
+    OPENFILENAMEW of; ZeroMemory(&of, sizeof of);
+    of.lStructSize = sizeof of; of.hwndOwner = g_wnd; of.lpstrFilter = L"NUP archives (*.nup)\0*.nup\0All files (*.*)\0*.*\0";
+    of.lpstrFile = file; of.nMaxFile = PATHBUF; of.lpstrInitialDir = dir[0] ? dir : NULL; of.lpstrTitle = title;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return FALSE;
+    if (!NupIsArchive(file)) {
+        wchar_t m[400]; swprintf(m, 400, L"This file isn't a NUP archive this version can read (NUP format version 1).\n\nWhy: %ls", NupWhy()[0] ? NupWhy() : L"(no reason recorded)"); MessageBoxW(g_wnd, m, L"ns2dig", MB_ICONWARNING);
+        return FALSE;
+    }
+    swprintf(out, n, L"%ls", file);
+    return TRUE;
+}
 static void AskDumpFolder(void) {
     wchar_t scan[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF);
     wchar_t start[PATHBUF] = L""; ScanSource(scan, start);
     wchar_t chosen[PATHBUF];
-    if (UiPickFolder(g_wnd, start, L"Choose the folder this scan was extracted from (the Game folder you picked)", chosen, PATHBUF)) { WritePrivateProfileStringW(L"sources", scan, chosen, g_ini); SetStatus(L"Game dump folder saved for this scan."); }
+    if (PickGameSource(start, L"Choose the folder or NUP file this scan was extracted from (the Game folder you picked)", chosen, PATHBUF)) { WritePrivateProfileStringW(L"sources", scan, chosen, g_ini); SetStatus(L"Game dump folder saved for this scan."); }
 }
 
 // map something in the output (a folder, or a .json file) back to the game dump.
@@ -2414,12 +2616,12 @@ static BOOL DumpPathFor(const wchar_t *outPath, BOOL isDir, const wchar_t *mustE
         wchar_t m[PATHBUF * 2 + 500];
         swprintf(m, PATHBUF * 2 + 500,
                  L"The %ls reads from your game dump, but it couldn't find this there:\n\n%ls%ls%ls\n\n"
-                 L"Click OK and choose the folder you extracted for the scan \"%ls\" (the one you chose as Game folder - "
-                 L"e.g. the dump's top folder or its romfs folder).",
+                 L"Click OK and choose the folder or NUP file you extracted for the scan \"%ls\" (the one you chose as Game folder - "
+                 L"e.g. the dump's top folder, its romfs folder, or the .nup).",
                  what, have ? src : L"(the scan log doesn't say where it came from)", have ? L"\\" : L"", have ? rel : L"", scan);
         if (MessageBoxW(g_wnd, m, L"ns2dig", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return FALSE;
         wchar_t chosen[PATHBUF];
-        if (!UiPickFolder(g_wnd, have ? src : L"", L"Choose the folder this scan was extracted from", chosen, PATHBUF)) return FALSE;
+        if (!PickGameSource(have ? src : L"", L"Choose the folder or NUP file this scan was extracted from", chosen, PATHBUF)) return FALSE;
         WritePrivateProfileStringW(L"sources", scan, chosen, g_ini);
     }
     return FALSE;
@@ -2567,7 +2769,7 @@ static BOOL IsTexOut(const wchar_t *path, BOOL isDir) {
                                           EndsWithI(path, L".genvres.json") ||     // environment textures (a BFRES holding a BNTX)
                                           EndsWithI(path, L"arrow.raw.json") ||    // agl's mouse pointer image (raw 32x32 RGBA)
                                           EndsWithI(path, L".xtx.json") ||          // plain NVN texture (sead debug font)
-                                          EndsWithI(path, L".jpg.json") || EndsWithI(path, L".jpeg.json") || EndsWithI(path, L".png.json") ||
+                                          EndsWithI(path, L".jpg.json") || EndsWithI(path, L".jpeg.json") || EndsWithI(path, L".png.json") || EndsWithI(path, L".gif.json") ||
                                           IsIconDatOut(path) ||                     // control\icon_<language>.dat (JPEG HOME Menu icons)
                                           IsTerrainLayerOut(path));                 // Mario Kart World terrain tile layers
 }
@@ -2698,8 +2900,7 @@ static BOOL DkbStageOut(const wchar_t *path, BOOL isDir, wchar_t *out) {
     if (!EndsWithI(d, L".alsarc.zs")) return FALSE;
     const wchar_t *bs = wcsrchr(d, L'\\'); if (!bs) return FALSE;
     if ((size_t)(bs - d) < 16 || _wcsnicmp(bs - 16, L"\\romfs\\StageData", 16)) return FALSE;
-    const wchar_t *nm = bs + 1; size_t nl = wcslen(nm);
-    if (nl < 16 || _wcsnicmp(nm + nl - 15, L"Stage.alsarc.zs", 15)) return FALSE;
+    // (.347: any stage file in StageData - cutscenes (Demo...), prefabs and the rest too, not only ...Stage; user)
     swprintf(out, PATHBUF, L"%ls", d); return TRUE;
 }
 static void OpenDkbLayer(const wchar_t *outDir) {
@@ -4215,7 +4416,7 @@ static void StartExtract(void) {
     const wchar_t *err = NULL;
     DWORD at = GetFileAttributesW(a->input);
     if (GetFileAttributesW(a->script) == INVALID_FILE_ATTRIBUTES) err = L"ns2dig.py was not found. Put it in the same folder as ns2dig.exe.";
-    else if (!a->input[0] || at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) err = L"Choose an existing RomFS folder.";
+    else if (!a->input[0] || at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) err = L"Choose an existing RomFS folder, dump folder or NUP file.";
     else err = CheckScanName(name);
     if (err) { MessageBoxW(g_wnd, err, L"ns2dig", MB_ICONWARNING); xfree(a); return; }
     SetWindowTextW(g_out, name);
@@ -4348,13 +4549,6 @@ BOOL UiPickFolder(HWND owner, const wchar_t *start, const wchar_t *title, wchar_
         CoTaskMemFree(pidl);
     }
     return out[0] != 0;
-}
-static void PickFolder(HWND target, const wchar_t *title) {
-    wchar_t cur[PATHBUF]; GetWindowTextW(target, cur, PATHBUF);
-    wchar_t path[PATHBUF] = L"";
-    if (!UiPickFolder(g_wnd, cur, title, path, PATHBUF)) return;
-    SetWindowTextW(target, path);
-    if (target == g_romfs) SuggestScanName(path);
 }
 
 #include "ui_main.inc"
@@ -4635,7 +4829,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(g_viewlbl, L"");
         HdrSet(NULL, FALSE, L"Welcome to ns2dig", L"Getting started");
         SetWindowTextW(g_view,
-            L"1. Extract: choose a RomFS folder - or the top folder of a dump with base, updates and dlc -\r\n"
+            L"1. Extract: choose a RomFS folder, the top folder of a dump with base, updates and dlc, or a NUP file -\r\n"
             L"   type a scan name, then click Extract.\r\n"
             L"   Each scan is saved in its own subfolder of the \"output\" folder next to this program.\r\n"
             L"   (Needs Python 3.14 or newer, or an older Python 3 with:  pip install zstandard)\r\n"
@@ -4834,7 +5028,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case ID_ROMFS_BTN: {
             wchar_t before[PATHBUF]; GetText(g_romfs, before, PATHBUF);
-            PickFolder(g_romfs, L"Choose the folder to extract: a RomFS folder, or the top folder of a dump (base, updates and dlc are all included)");
+            {   wchar_t got[PATHBUF];   // (.341) a folder or a .nup
+                if (PickGameSource(before, L"Choose what to extract: a RomFS folder, the top folder of a dump, or a NUP file (base, updates and dlc are all included)", got, PATHBUF)) {
+                    SetWindowTextW(g_romfs, got); SuggestScanName(got); } }
             wchar_t now[PATHBUF]; GetText(g_romfs, now, PATHBUF);
             if (now[0] && _wcsicmp(now, before)) OpenScanForFolder(now);   // (its scan: the most recent extraction of this folder)
             break;
@@ -4928,6 +5124,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_APP_BATCHAV: BatchAvStep(); return 0;   // (.346) the next sound / video of a batch
     case WM_APP_BATCH3D:                                   // (.337) a batch export's 3D view is done: the next
         if (g_b3.on) {
             if (wp) g_b3.ok++; else g_b3.fail++;
@@ -5154,7 +5351,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_idxCancel = 1; g_delStop = 1;
         SaveSettings();
         DestroyWindow(hwnd); return 0;
-    case WM_DESTROY: ClearResults(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: ClearResults(); NupCleanOpenTemp(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }

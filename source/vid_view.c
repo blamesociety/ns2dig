@@ -10,6 +10,7 @@ void UiSkinWindow(HWND top);
 #include <stdio.h>
 #include <stdint.h>
 #include <wchar.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 #include "arc_util.h"
 #include "webm_core.h"
 #include "vpx/vpx_decoder.h"
@@ -336,6 +337,24 @@ static LRESULT CALLBACK VvProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // dumpFile: the .webm in the game dump
+/* (.346) batch export: the video as the game stores it (a WebM file, as "Export video..." saves it) into dir as
+   <name>.webm (a file of the same name is replaced). 1 = saved; why = the reason if not. */
+int VidExportWebm(const wchar_t *dumpFile, const wchar_t *dir, const wchar_t *name, wchar_t *why, int whyN) {
+    why[0] = 0;
+    size_t n; unsigned char *b = ArcReadAll(dumpFile, &n);
+    if (b) b = ArcUnzstd(b, n, &n);
+    if (!b) { swprintf(why, whyN, L"the file couldn't be read from the game dump"); return 0; }
+    wchar_t leaf[300]; swprintf(leaf, 300, L"%ls", name);
+    for (wchar_t *q = leaf; *q; q++) if (wcschr(L"\\/:*?\"<>|", *q)) *q = L'_';
+    { size_t l = wcslen(leaf); if (l < 5 || _wcsicmp(leaf + l - 5, L".webm")) wcsncat(leaf, L".webm", 300 - l - 1); }
+    wchar_t out[2600]; swprintf(out, 2600, L"%ls\\%ls", dir, leaf);
+    FILE *f = _wfopen(out, L"wb"); int ok = 0;
+    if (f) { ok = fwrite(b, 1, n, f) == n; if (fclose(f)) ok = 0; }
+    free(b);
+    if (!ok) swprintf(why, whyN, L"the file couldn't be written");
+    return ok;
+}
+
 void VidViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFONT font, int dpi) {
     static int reg = 0;
     HINSTANCE in = GetModuleHandleW(NULL);

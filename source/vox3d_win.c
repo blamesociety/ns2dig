@@ -18,6 +18,8 @@ void UiSkinWindow(HWND top);
 #include <stdio.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
+#include "dkb_jp.h"    // (.344) voxel material labels in English
 
 #define V3_MAXTEX 16384             // (was 4096: walking with a big full-detail area (6000 x 6000) and all the foliage met more
                                    // textures than that, and everything past it was drawn untextured)
@@ -139,11 +141,11 @@ typedef struct {
     HWND prbCb; int prbSel; float *prb; int nprb; float prbLo[3], prbHi[3]; char prbFile[96]; float *prbLoad; int nprbLoad; char prbFileLoad[96]; int nprbFine, nprbFineLoad;   // (fine: the .dlpg probes at the end of the list, full-detail areas)
     HWND sndCb; int sndSel, sndHot; float *snd; int nsnd; float sndLo, sndHi; float *sndLoad; int nsndLoad, sndOrient, sndOrientLoad;   // sound (acoustic) probes, full-detail areas
     HWND ctlBtn, coord, ctlWnd, prbTip; int prbHot; wchar_t prbTipText[400]; int arrowHot; POINT hoverPt; int tracking;          // Controls button + window, cursor position read-out, area arrows   // (loaded by the worker, taken over when it's done)   // MKW terrain: baked light probes (Env\World_<scene>.dlpr) as dots
-    HWND scnCb; int scnN; char scnLbl[12][96]; int dkbNF, dkbBan, dkbBanW, dkbFos; char dkbVox[128], dkbErr[300]; char (*dkbTip)[200]; int dkbObj, dkbObjModels, dkbNoModel, dkbNoModelKinds; char dkbNoModelEx[200]; struct V3DkbNm { float T[3]; char nm[64]; } *dkbNmPt; int dkbNm, dkbNmCap; int dkbSurf, dkbSurfSkip, dkbSurfKinds, dkbSurfFile; float dkbFieldLo[3], dkbFieldHi[3];
+    HWND scnCb; int scnN; char scnLbl[12][96]; int dkbNF, dkbBan, dkbBanW, dkbFos; char dkbVox[128], dkbErr[300]; char (*dkbTip)[200]; int dkbObj, dkbObjModels, dkbNoModel, dkbNoModelKinds, dkbVoxEd; char dkbNoModelEx[200]; struct V3DkbNm { float T[3]; char nm[64]; } *dkbNmPt; int dkbNm, dkbNmCap; int dkbSurf, dkbSurfSkip, dkbSurfKinds, dkbSurfFile; float dkbFieldLo[3], dkbFieldHi[3];
     int dkbRained, dkbRainN, dkbGameCol; struct { int e; char m[48]; } dkbBoxMat[16]; int dkbNBoxMat; struct { int e, sl; } dkbVt[256]; int dkbNVt, dkbTexMats; struct { char nm[48]; uint16_t sl; } dkbFitC[64]; int dkbNFitC, dkbFitParts; int dkbWaterE[64], dkbNWaterE, dkbFallE, dkbFalls, dkbCollMdl; float dkbStart[3]; int dkbHaveStart;
     struct V3Src { size_t v0, v1; char nm[72]; float T[3]; } *dkbSrc; int dkbNSrc, dkbSrcCap;   /* what made each run of vertices (Objects near here: the surface clicked) */
-    HWND slCb; int dkbLinkedObj; int dkbWantFloor; struct { int f; float T[3], S[3]; } dkbFlr[32]; int dkbNFlr; struct V3DkbArea { float T[3], R[3], S[3]; } dkbWorldEnd[4]; int dkbNWorldEnd; struct { float a[3], b[3]; } dkbZip[32]; int dkbNZip;   /* zip line cables: post to post */   /* the sublayer box (user 10:44); the stage's map boxes per sublayer */ char dkbUntex[3200]; int dkbNUntex; char dkbReplMiss[1200]; int dkbNReplMiss; struct { char o[40], pt[48]; uint16_t sl; unsigned char fit; } dkbFigP[1024]; int dkbNFigP; char dkbFigTxt[2400]; char dkbPreK[8][24], dkbPreV[8][64]; int dkbNPre;   // (stage pack: material preset per key)
-    unsigned char *dkbPreArc, *dkbNatArc; size_t dkbPreArcN, dkbNatArcN; int dkbArcTried; char dkbSky[64]; char dkbStg[48]; char dkbDummyMat[48]; int batch, batchDone, batchOk; int dkbSkyE; float dkbSkyR, dkbSkyC[3]; struct V3DkbSlotC { char k[64]; char nm[48]; } dkbSlotC[128]; int dkbNSlotC;   // dkbTip: per marker (cinst), its hover text                      // DKB layer maps: the scenario list (geom "dkblayer:<n>", n from 1)
+    HWND slCb; int dkbLinkedObj; int dkbWantFloor; struct { int f; float T[3], S[3]; } dkbFlr[32]; int dkbNFlr; VoxMatVol *dkbMv; struct V3MatLab { char nm[48]; char jp[160]; char en[240]; char type[40]; } *matLab; int nMatLab, capMatLab; struct V3DkbArea { float T[3], R[3], S[3]; } dkbWorldEnd[4]; int dkbNWorldEnd; struct { float a[3], b[3]; } dkbZip[32]; int dkbNZip;   /* zip line cables: post to post */   /* the sublayer box (user 10:44); the stage's map boxes per sublayer */ char dkbUntex[3200]; int dkbNUntex; char dkbReplMiss[1200]; int dkbNReplMiss; struct { char o[40], pt[48]; uint16_t sl; unsigned char fit; } dkbFigP[1024]; int dkbNFigP; char dkbFigTxt[2400]; char dkbPreK[8][24], dkbPreV[8][64]; int dkbNPre;   // (stage pack: material preset per key)
+    unsigned char *dkbPreArc, *dkbNatArc; size_t dkbPreArcN, dkbNatArcN; int dkbArcTried; char dkbSky[64]; char dkbStg[48]; char dkbDummyMat[48]; int batch, batchDone, batchOk; int dkbSkyE; float dkbSkyR, dkbSkyC[3]; float dkbFarR; struct V3DkbSlotC { char k[64]; char nm[48]; } dkbSlotC[128]; int dkbNSlotC;   // dkbTip: per marker (cinst), its hover text                      // DKB layer maps: the scenario list (geom "dkblayer:<n>", n from 1)
     HWND ovlCb; int ovlSel, ovlFromParent, viewPending;          // MKW terrain: "Ground: ..." - colour the ground by another layer (VOV_...)
     int hasWater, waterOff;          // MKW terrain with water / lava surfaces: the cloth check box becomes "Show water and lava"
     ClothSim sim[16]; int nsim; HWND simCb; float simLast; int simReset;   // cloth simulation (tie, hair)
@@ -481,6 +483,20 @@ static unsigned char *V3ReadTex(const wchar_t *modelPath, const char *name, int 
             TexFile tf; float *fl = NULL; int W = 0, H = 0;
             if (TexOpen(&tf, b, bn) && tf.n > 0) { fl = TexDecodeHdr(b, bn, &tf.t[0], tf.ounce); W = tf.t[0].w; H = tf.t[0].h; TexClose(&tf); }
             free(b); if (!fl || W < 1 || H < 1) { free(fl); continue; }
+            /* (.358) the Canyon's sky, WildLevelSkySunset01_Hdr: its rows below the horizon glow (the sphere's lower part, from
+               25 m below the horizon down to its bottom 3 km down) are near-black (0.006) - the game hides them with its
+               cloud seas and fog. Seen under the layer as a large black floor (user .357). Filled down from each column's last
+               lit row, dimmed to 60% - a red-brown cloud floor, OUR colours from the sky's own */
+            /* (.359) the Tempest's sky, StormLevelSky00Sky00_Hdr (a whole sphere, 6 km): from the horizon down (v 0.948 - row 971 of
+               1024 - to the bottom) it is a flat white 0.55 - drawn as a white floor under the layer; in the game it's dark purple
+               storm cloud (user 22:28, screenshot). Those rows are filled with a dark purple - OUR colour, from the screenshot */
+            if (strstr(name + 5, "StormLevelSky0")) for (int yy = (int)(H * 0.952f); yy < H; yy++) for (int x = 0; x < W; x++) {
+                float *c = fl + ((size_t)yy * W + x) * 3; c[0] = 0.016f; c[1] = 0.008f; c[2] = 0.045f; }
+            if (strstr(name + 5, "WildLevelSkySunset01")) for (int x = 0; x < W; x++) {
+                int last = -1; for (int yy = H - 1; yy >= 0; yy--) { const float *c = fl + ((size_t)yy * W + x) * 3; float m = c[0] > c[1] ? c[0] : c[1]; if (c[2] > m) m = c[2]; if (m >= 0.05f) { last = yy; break; } }
+                if (last < 0) continue;
+                for (int yy = last + 1; yy < H; yy++) for (int c = 0; c < 3; c++) fl[((size_t)yy * W + x) * 3 + c] = fl[((size_t)last * W + x) * 3 + c] * 0.6f;
+            }
             size_t nn = (size_t)W * H; unsigned hist[1024] = { 0 }; float mx = 0;
             for (size_t k = 0; k < nn; k++) { float m = fl[k * 3]; if (fl[k * 3 + 1] > m) m = fl[k * 3 + 1]; if (fl[k * 3 + 2] > m) m = fl[k * 3 + 2]; if (m > mx) mx = m; }
             if (mx <= 0) mx = 1;
@@ -3531,28 +3547,46 @@ static int V3IsDkbLayer(const V3 *v) { return !wcsncmp(v->geom, L"dkblayer:", 9)
 /* The sublayer box (user 10:44): every sublayer in the game's order. The numbers: each layer's BananamondInfoList
    (InfoType Floor, FloorNum) and the game's English text (Mals USen: LayoutMsg/MapElevator "SL100 Lagoon Layer",
    HudEmerush "SL903 Sinkhole", Glossary/Level "Level_Name_Tower" ...); the order and the "DLC: " / "Boss: " labels are
-   the user's. Each sublayer's file: its layer's stage, StageData\<stage>.alsarc.zs (one stage holds all its sublayers);
+   the user's. (.346) "> Interval<From><To>Stage": the sinkhole stage between two layers, placed (user) between
+   the sublayers it goes from and to - which pair it joins is read from its name (OUR reading); floor 0 = its whole map. Each sublayer's file: its layer's stage, StageData\<stage>.alsarc.zs (one stage holds all its sublayers);
    the camera goes to the sublayer's own map box (the stage's MapCameraBorderArea with Floor = the number). */
 static const struct V3Subl { const char *lbl; const char *stage; int floor; } g_subl[] = {
     { "DLC: DK Island", "IslandLevelStage", 0 },
     { "SL1: Ingot Isle", "GroundLevelStage", 1 },
     { "SL10: Ingot Isle Cave-In", "UnderLevelStage", 10 },
+    { "> DemoSinkholeFirst", "DemoSinkholeFirst", 0 }, { "> DemoUnderground", "DemoUnderground", 0 },   // (.351: the first sinkhole, SL10 -> these two cutscenes -> SL100 - checked in game by the user)
     { "SL100: Lagoon Layer", "LakeLevelStage", 100 }, { "SL101: Lagoon Layer", "LakeLevelStage", 101 }, { "SL102: Lagoon Layer", "LakeLevelStage", 102 },
+    { "> IntervalLakeHillStage", "IntervalLakeHillStage", 0 },
     { "SL200: Hilltop Layer", "HillLevelStage", 200 },
+    { "> IntervalHillWildStage", "IntervalHillWildStage", 0 },
     { "SL300: Canyon Layer", "WildLevelStage", 300 }, { "SL301: Canyon Layer", "WildLevelStage", 301 }, { "SL302: Canyon Layer", "WildLevelStage", 302 },
+    { "> IntervalWildBranchStage", "IntervalWildBranchStage", 0 },
     { "SL400: The Divide", "BranchLevelStage", 400 },
+    { "> IntervalBranchForestStage", "IntervalBranchForestStage", 0 }, { "> IntervalBranchIceStage", "IntervalBranchIceStage", 0 },   // (.351: both start at SL400 - Forest to SL600, Ice to SL500; user)
     { "SL500: Freezer Layer", "IceLevelStage", 500 }, { "SL501: Freezer Layer", "IceLevelStage", 501 }, { "SL502: Freezer Layer", "IceLevelStage", 502 }, { "SL503: Freezer Layer", "IceLevelStage", 503 },
+    { "> IntervalIceFortStage", "IntervalIceFortStage", 0 },
     { "SL600: Forest Layer", "ForestLevelStage", 600 }, { "SL601: Forest Layer", "ForestLevelStage", 601 }, { "SL602: Forest Layer", "ForestLevelStage", 602 },
+    { "> IntervalForestFortStage", "IntervalForestFortStage", 0 },
     { "SL700: The Junction", "FortLevelStage", 700 },
+    { "> IntervalFortResortStage", "IntervalFortResortStage", 0 },
     { "SL800: Resort Layer", "ResortLevelStage", 800 },
+    { "> IntervalResortStormStage", "IntervalResortStormStage", 0 },
     { "SL900: Tempest Layer", "StormLevelStage", 900 }, { "SL901: Tempest Layer", "StormLevelStage", 901 }, { "SL902: Tempest Layer", "StormLevelStage", 902 }, { "SL903: Tempest Layer", "StormLevelStage", 903 },
+    { "> IntervalStormArenaStage", "IntervalStormArenaStage", 0 },
     { "SL1000: Landfill Layer", "ArenaLevelStage", 1000 }, { "SL1001: Landfill Layer", "ArenaLevelStage", 1001 },
+    { "> IntervalArenaRaceStage", "IntervalArenaRaceStage", 0 },
     { "SL1100: Racing Layer", "RaceLevelStage", 1100 },
+    { "> IntervalRaceDesertStage", "IntervalRaceDesertStage", 0 },
     { "SL1200: Radiance Layer", "DesertLevelStage", 1200 }, { "SL1201: Radiance Layer", "DesertLevelStage", 1201 }, { "SL1202: Radiance Layer", "DesertLevelStage", 1202 },
     { "SL1203: Radiance Layer", "DesertLevelStage", 1203 }, { "SL1204: Radiance Layer", "DesertLevelStage", 1204 },
+    { "> DemoPaulineTakeAway", "DemoPaulineTakeAway", 0 },   // (.351: on SL1204 - the eel takes Pauline to SL1300; user)
+    { "> IntervalSkyDivingBossStage", "IntervalSkyDivingBossStage", 0 },   // (.351: carries on from DemoPaulineTakeAway, inside the eel's stomach; user)
+    { "> IntervalDesertSoundStage", "IntervalDesertSoundStage", 0 }, { "> IntervalDesertMeltStage", "IntervalDesertMeltStage", 0 },   // (.351: both start at SL1204 - Sound from the beast's hole in the boss room, Melt from the floor 5 peg; user)
     { "SL1300: Groove Layer", "SoundLevelStage", 1300 },
     { "SL1400: Feast Layer", "MeltLevelStage", 1400 }, { "SL1401: Feast Layer", "MeltLevelStage", 1401 },
+    { "> IntervalMeltKeepOutStage", "IntervalMeltKeepOutStage", 0 },
     { "SL1500: Forbidden Layer", "KeepOutLevelStage", 1500 },
+    { "> IntervalKeepOutCoreStage", "IntervalKeepOutCoreStage", 0 },
     { "SL1600: Planet Core", "CoreLevelStage", 1600 }, { "SL1601: Planet Core", "CoreLevelStage", 1601 }, { "SL1602: Planet Core", "CoreLevelStage", 1602 },
     { "SL1603: Planet Core", "CoreLevelStage", 1603 }, { "SL1604: Planet Core", "CoreLevelStage", 1604 }, { "SL1605: Planet Core", "CoreLevelStage", 1605 },
     { "SL1606: Planet Core", "CoreLevelStage", 1606 }, { "SL1607: Planet Core", "CoreLevelStage", 1607 }, { "SL1609: Planet Core", "CoreLevelStage", 1609 },
@@ -3878,7 +3912,11 @@ static int V3ActorSubModels(V3 *v, const char *actor, char out[4][64]) {
             BymlNode e = BymlAt(&y, l, i); const char *an = BymlStr(&y, BymlGet(&y, e, "ArchiveName")), *cn = BymlStr(&y, BymlGet(&y, e, "ClassName"));
             /* (.319: also a sub-actor that moves with it - IsSyncMovement: Void's rocket-banana pod, Npc2KongTalkerVoidPod
                (TalkerNpcVoidPod, ポッド), model VoidPod; user 23:58: missing. Drawn at the same place - our reading) */
-            if (an && cn && (!strcmp(cn, "MapModel") || BymlBool(BymlGet(&y, e, "IsSyncMovement"), 0))) snprintf(out[k++], 64, "%s", an);
+            /* (.358: and the fruit's stem - FruitSwitch / FruitSwitchExtraLarge, IsUseHostPlacementInfo: put where the fruit is;
+               the stem you pull to break it, user .357: none showing. FruitSwitch's model stands 5 m below to 4.1 m above its
+               origin, so it pokes out of the fruit's top - the game's numbers, the same place is OUR reading of the flag) */
+            if (an && cn && (!strcmp(cn, "MapModel") || BymlBool(BymlGet(&y, e, "IsSyncMovement"), 0)
+                             || (!strncmp(an, "FruitSwitch", 11) && BymlBool(BymlGet(&y, e, "IsUseHostPlacementInfo"), 0)))) snprintf(out[k++], 64, "%s", an);
         }
         free(b);
     }
@@ -4099,11 +4137,25 @@ static void V3DkbSkyPut(V3 *v, VoxPart *p) {
     int had = p->nmat, e = VoxEntryNamed(p, en);
     if (e < 0) { V3DkbMdlFree(&d); return; }
     if (e >= had) p->startHidden[e] = 1;
+    /* (.357) the sky's sun glow parts - the Resort's ResortLevelSky00: pSphere570__Mt_ResortLevelSky00Sun01, a 3.5 km ball
+       with no colour texture (only a see-through map and a glow texture, ResortLevelSky00Sun01_Opc / _Emm), and the
+       pPlane3__Mt_ResortLevelSky00Sun00 card (CommonDummyTexture_Alb, the same pair): the game blends them in as a soft
+       glow; drawn solid they were a giant grey disc (user 21:09). Sky parts with no colour texture of their own, or only
+       the dummy one, are left out - OUR choice */
+    for (int k = 0; k < 256 && k < d.m->nmat; k++)
+        if (!d.m->texAlb[k][0] || !strncmp(d.m->texAlb[k], "CommonDummyTexture", 18)) d.m->startHidden[k] = 1;
     for (int k = 0; k < 256 && k < d.m->nmat; k++) if (d.slot[k] != 0xFFFF && v->mtexBig) {
         // the sky texture (2048 wide, not 256; unlit, inside only): Hilltop's Mt_Sky00, or any part drawn with an HDR sky
         // texture - DK Island's Mt_IslandLevelSkySunny00 / Sunset00 (user .305: it was missed, small and lit)
         if (strstr(d.m->matName[k], "Mt_Sky") || !strncmp(d.m->texAlb[k], "*Hdr:", 5)) v->mtexBig[d.slot[k]] = 2;
     }
+    /* (.356) The Divide (BranchLevelStage) has the shared black sky, LevelCommonSkyBlack00: in the game it's hidden by the
+       layer's blue-teal haze, the same colour as its cloud-sea floor (user .355 screenshots: black high up, grey at the
+       horizon). Drawn in the floor's blue-teal there - OUR colours; other layers keep their black sky */
+    /* (.357: a plain blue-teal of its own, unlit and seen from inside like the other skies - the .356 floor texture was lit
+       and tiled, a grey textured band at the horizon, user .356) */
+    if (!strcmp(v->dkbSky, "LevelCommonSkyBlack00") && !strcmp(v->dkbStg, "BranchLevelStage"))
+        for (int k = 0; k < 256 && k < d.m->nmat; k++) { uint16_t cs = V3TexSlotName(v, "*Col:6FC7CF"); if (cs != 0xFFFF) { d.slot[k] = cs; if (v->mtexBig) v->mtexBig[cs] = 2; } }
     float M[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, S[3] = { 1, 1, 1 }, T[3] = { 0, 0, 0 };
     V3DkbMdlPut(p, &d, e, M, S, T);
     float R2 = 0; for (size_t q = 0; q < d.m->ntv; q++) { const float *x = d.m->tv + q * 3; float r = x[0] * x[0] + x[1] * x[1] + x[2] * x[2]; if (r > R2) R2 = r; }
@@ -4221,6 +4273,7 @@ static int V3DkbSurface(V3 *v, VoxPart *p, const char *stage, int scn) {
 }
 typedef struct { const char *nm, *on; BymlNode o; int voidA; } V3DkbObj;   // (voidA: linked from a peg's VoidMaterialAreaParts)
 // records which placement / field made the vertices v0..v1 (.304: Objects near here names the surface you clicked)
+static int V3SubOf(const char *n, char out[VOX_MATN]);   // (.356: below - the list's groups)
 static void V3SrcMark(V3 *v, size_t v0, size_t v1, const char *nm, const float T[3]) {
     if (v1 <= v0) return;
     if (v->dkbNSrc >= v->dkbSrcCap) { int c = v->dkbSrcCap ? v->dkbSrcCap * 2 : 1024; void *t = realloc(v->dkbSrc, (size_t)c * sizeof *v->dkbSrc); if (!t) return; v->dkbSrc = t; v->dkbSrcCap = c; }
@@ -4270,7 +4323,7 @@ static void V3DkbLinkedObjs(const Byml *y, BymlNode o, V3GuidSet *gs, V3DkbObj *
 typedef struct { int ok, hasBox; double g[3], cs, mn[3], mx[3]; } V3GeomFind;
 static int V3GeomCb(const char *name, const unsigned char *d, size_t n, void *u);
 // voxel objects of one kind, meshed once (up to 4 parts)
-typedef struct { VoxPart *q; VoxMesh m; float org[3]; float pre[12]; int hasPre; } V3VoxOne;   // (pre: a 3x4 placed before the scale - a joint of the model, GrowNpc's branches)   // org: where grid cell 0 is, from the object's own origin
+typedef struct { VoxPart *q; VoxMesh m; float org[3]; float pre[12]; int hasPre; float top; } V3VoxOne;   // (top: .358, the geometry box's top, own coordinates)   // (pre: a 3x4 placed before the scale - a joint of the model, GrowNpc's branches)   // org: where grid cell 0 is, from the object's own origin
 typedef struct { V3VoxOne k[4]; int n; } V3VoxK;
 static void V3DkbVoxFree(V3VoxK *vk) { for (int g = 0; g < vk->n; g++) { VoxFreeMesh(&vk->k[g].m); VoxFreePart(vk->k[g].q); free(vk->k[g].q); } vk->n = 0; }
 static int V3DkbVoxLoad(V3 *v, wchar_t roots[][1024], int nr, const char *nm, V3VoxK *vk, int feet) {
@@ -4296,10 +4349,11 @@ static int V3DkbVoxLoad(V3 *v, wchar_t roots[][1024], int nr, const char *nm, V3
     // voxel NPC bodies stand on their place: the box's bottom at Translate (checked: Hill's clothes shop NPC at y 69.9,
     // the ground under it 69.6; centred, its 5.3 m body sank 2.7 m into the ground)
     if (feet) o->org[1] += (float)(gf.hasBox ? -gf.mn[1] : (gf.g[1] * gf.cs) / 2);
+    o->top = (float)(gf.hasBox ? gf.mx[1] : (gf.g[1] * gf.cs) / 2) + (feet ? (float)(gf.hasBox ? -gf.mn[1] : (gf.g[1] * gf.cs) / 2) : 0);
     vk->n++; return 1;
 }
 // the voxel parts an actor's pack names: Component/VoxelParts/*.bgyml VoxelPartsMap.<part>.Geometry ".../<name>.al__gen__VoxelGeometry.gyml"
-typedef struct { char (*gn)[64]; int n, max; const char *actor; char shape[64]; int primitive, npcPart; } V3PackGeo;
+typedef struct { char (*gn)[64]; int n, max; const char *actor; char shape[64]; int primitive, npcPart, sizeByProg; } V3PackGeo;
 static int V3PackGeoCb(const char *name, const unsigned char *d, size_t n, void *u) {
     V3PackGeo *pg = (V3PackGeo *)u;
     if (!strncmp(name, "Component/NpcVoxelParam/", 24)) {         // voxel NPCs: VoxelShape "House" -> the voxel object VoxelBodyHouse
@@ -4317,6 +4371,7 @@ static int V3PackGeoCb(const char *name, const unsigned char *d, size_t n, void 
             pg->primitive = pt && !strcmp(pt, "Cylinder") ? 2 : 1;
         }
         const char *ty = BymlStr(&y, BymlGet(&y, e, "Type")); if (ty && strstr(ty, "VoxelPartsType/VoxelNpc.")) pg->npcPart = 1;
+        if (BymlBool(BymlGet(&y, e, "IsAssignSizeByProgram"), 0)) pg->sizeByProg = 1;   // (.350: BattanWall - its voxel body sized from the placement's Scale)
         const char *g = BymlStr(&y, BymlGet(&y, e, "Geometry")); if (!g) continue;
         const char *b = strrchr(g, '/'); b = b ? b + 1 : g; const char *dot = strstr(b, ".al__"); if (!dot) dot = strchr(b, '.');
         int L = dot ? (int)(dot - b) : (int)strlen(b); if (L <= 0 || L >= 64) continue;
@@ -4365,6 +4420,20 @@ static int V3DkbPackGeoms(V3 *v, const char *actor, char gn[][64], int max, int 
     if (!pg.shape[0] && !pg.n && pg.npcPart) snprintf(pg.shape, sizeof pg.shape, "VoxelBodyDefault");
     if (pg.shape[0]) { snprintf(gn[0], 64, "%s", pg.shape); return -1; }   // (-1: the NPC's shape, else its first part)
     return pg.n;
+}
+/* (.350) an actor with a model AND voxel parts whose size the game sets (VoxelPartsMap.<part>.IsAssignSizeByProgram: BattanWall
+   - model "Battan", voxel part "バッタンウォール" InitShapeType None, BattanVoxel material): the placement's Scale (10 x 10 x 2,
+   15 x 10 x 2, 25 x 10 x 2) is the voxel body's size, not the model's - drawn scaled by it the walls were far too big
+   (user .349). Then: the model at its own size, and the body as a box of Scale, its bottom at Translate (FixInfo
+   LocalTrans Y 0.5 = half its height up - OUR reading), coloured as the placement's MaterialType */
+static int V3DkbPackSizeByProg(V3 *v, const char *actor) {
+    static char last[64]; static int lastR = -1;
+    if (!actor) return 0;
+    if (lastR >= 0 && !strcmp(last, actor)) return lastR;
+    char gn[4][64]; V3Pack pk; int r = 0;
+    if (V3OpenPack(v, actor, &pk)) { V3PackGeo pg; memset(&pg, 0, sizeof pg); pg.gn = gn; pg.max = 4; pg.actor = actor;
+        ArcSarcEach(pk.sarc, pk.n, V3PackGeoCb, &pg); free(pk.sarc); r = pg.sizeByProg; }
+    snprintf(last, sizeof last, "%s", actor); lastR = r; return r;
 }
 /* what an actor with nothing to draw is, from its pack's components (user 00:54-00:59: the 17 "No model" kinds' packs):
    "Not found" - it has a Model / VoxelParts component, so it should have a look we couldn't find; "Effect only" - an
@@ -4494,6 +4563,22 @@ static int V3DkbVoxPut(V3 *v, VoxPart *p, const V3VoxOne *o, const char *placeMa
         VoxDkbGroup(ln, g, sizeof g); snprintf(nm2, sizeof nm2, "Material: %s: %.40s", g, ln);
         ent[i] = VoxEntryNamed(p, nm2);
         if (ent[i] >= 0) p->matCount[ent[i]] += o->q->matCount[i];
+    }
+    if (v->dkbMv) {   // (.344) object layers' volumes (cells x cell size x the placement's scale), and layers that kept no cell
+        double c3 = fabs((double)o->q->cell * o->q->cell * o->q->cell * S[0] * S[1] * S[2]);
+        for (int i = 0; i < 256 && i < o->q->nmat; i++) {
+            if (!o->q->rawCount[i]) continue;
+            int e = ent[i];
+            if (e < 0) {   // (a layer every cell of which went to another: name it as it would be)
+                V3DkbLayerName(v, o->q->matName[i], ln, sizeof ln);
+                if (v->dkbDummyMat[0] && !strncmp(ln, "Dummy", 5)) snprintf(ln, sizeof ln, "%s", v->dkbDummyMat);
+                VoxDkbGroup(ln, g, sizeof g); snprintf(nm2, sizeof nm2, "Material: %s: %.40s", g, ln);
+                e = VoxEntryNamed(p, nm2);
+            }
+            if (e < 0) continue;
+            v->dkbMv->obj[e] += (double)o->q->rawCount[i] * c3;
+            if (!o->q->matCount[i]) v->dkbMv->objHid[e] += (double)o->q->rawCount[i] * c3;
+        }
     }
     float M[9]; VoxRotDeg(R, M);
     if (!VoxLayerGrow(p, vm->nv, nt)) return 0;
@@ -4746,6 +4831,19 @@ static int V3PackVoxBody(V3 *v, const char *actor, char geo[64], char outer[48],
             if (g2) { const char *s0 = strrchr(g2, '/'); s0 = s0 ? s0 + 1 : g2; const char *d = strstr(s0, ".al__"); if (d && d - s0 < 63) snprintf(geo, 64, "%.*s", (int)(d - s0), s0);
                       if (geo[0] && mp && BymlBool(BymlGet(&y, fb, "IsOverwriteMaterialByPlacement"), 0)) snprintf(fragParam, 48, "%s", mp);
                       if (geo[0]) fragParam[47] = 1; } }
+        /* (.357) the fruit (FruitSmall / Medium / Large - strawberry, orange, pear; the Resort's FruitObj): the whole fruit is the
+           voxel body VoxelPartsMap FruitDefault (Geometry FruitSmall ..., no joint), its 16-20 Fragment_N pieces only appear
+           when it breaks (IsAlive false). The placements say UseMaterialFromVoxelBinary (MaterialType Invalid): the voxels'
+           own materials. User 21:11: drawn as a grey cube (the model only). fragParam[46] = 1 marks it */
+        if (!geo[0]) { BymlNode vpm = BymlGet(&y, r, "VoxelPartsMap"), fd = BymlGet(&y, vpm, "FruitDefault");
+            // (.358: FruitExtraLarge, the Resort's giant watermelon on the sinkhole peg at 150, 170, 300 - not drawn in .357,
+            //  user: its whole-fruit part may have another name: any Fruit* actor's first part that isn't a Fragment_N piece)
+            if (!fd.type && !strncmp(actor, "Fruit", 5)) for (int i = 0; i < BymlCount(&y, vpm); i++) {
+                const char *k; BymlNode e2 = V3BymlDictAt(&y, vpm, i, &k);
+                if (k && strncmp(k, "Fragment", 8) && BymlStr(&y, BymlGet(&y, e2, "Geometry"))) { fd = e2; break; } }
+            const char *g3 = BymlStr(&y, BymlGet(&y, fd, "Geometry"));
+            if (g3) { const char *s0 = strrchr(g3, '/'); s0 = s0 ? s0 + 1 : g3; const char *d = strstr(s0, ".al__"); if (d && d - s0 < 63) snprintf(geo, 64, "%.*s", (int)(d - s0), s0);
+                      if (geo[0] && fragParam) fragParam[46] = 1; } }
         free(b); }
     b = V3PackMember(&pk, "__Actor__UnitMaterialParam.bgyml", &n);
     if (b) { Byml y; BymlNode r = BymlOpen(&y, b, n); const char *o = BymlStr(&y, BymlGet(&y, BymlGet(&y, r, "MaterialKeyMap"), "Outer"));
@@ -4918,28 +5016,55 @@ static V3MdlFit g_mfit[256]; static int g_nmfit;
 static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
     // (VoxelObjList: only its VoxelFixMapParts with IsCreateActor - the village houses, banana rocks...: they are their
     //  own actors, NOT in the fields - checked on Hill; the rest of that list is already in the fields)
-    static const char *const lists[] = { "ObjectList", "PlacementList", "HighPriorityObjectList", "VoxelObjList" };
-    int tot = 0; for (int l = 0; l < 4; l++) tot += BymlCount(y, BymlGet(y, sc, lists[l]));
-    v->dkbObj = v->dkbObjModels = v->dkbNoModel = v->dkbNoModelKinds = 0; v->dkbNoModelEx[0] = 0; v->dkbNm = 0;
+    static const char *const lists[] = { "ObjectList", "PlacementList", "HighPriorityObjectList", "DemoObjList", "VoxelObjList" };   // (.348: DemoObjList - the cutscene stages' actors and scenery)
+    enum { NL = 5, VOXL = 4 };
+    int tot = 0; for (int l = 0; l < NL; l++) tot += BymlCount(y, BymlGet(y, sc, lists[l]));
+    v->dkbObj = v->dkbObjModels = v->dkbNoModel = v->dkbNoModelKinds = v->dkbVoxEd = 0; v->dkbNoModelEx[0] = 0; v->dkbNm = 0;
     free(v->names); v->names = NULL; v->capNames = v->nNames = 0;     // (this scenario's game names only)
     if (!tot) return;
     V3DkbObj *a = (V3DkbObj *)calloc((size_t)tot, sizeof *a); int n = 0, cap = tot; if (!a) return;
     V3Chip *chips = NULL; int nChip = 0, capChip = 0;
     int fallQ[64], nFall = 0; char fallNm[64][64];
     V3GuidSet gs = { 0 };                                         // the listed objects' Guids (a linked copy of one isn't drawn twice)
-    for (int l = 0; l < 4; l++) { BymlNode lst = BymlGet(y, sc, lists[l]);
+    for (int l = 0; l < NL; l++) { BymlNode lst = BymlGet(y, sc, lists[l]);
         for (int i = 0; i < BymlCount(y, lst); i++) V3GuidAdd(&gs, BymlStr(y, BymlGet(y, BymlAt(y, lst, i), "Guid"))); }
     int nTop = 0;
-    for (int l = 0; l < 4; l++) {
+    for (int l = 0; l < NL; l++) {
         BymlNode lst = BymlGet(y, sc, lists[l]);
         for (int i = 0; i < BymlCount(y, lst); i++) {
             BymlNode o = BymlAt(y, lst, i); if (o.type != 0xC1) continue;
             const char *on = BymlStr(y, BymlGet(y, o, "ObjectName")), *mn = BymlStr(y, BymlGet(y, o, "ModelName"));
             if (!on) continue;
-            if (l == 3) {
+            if (l == VOXL) {
                 const char *pc = BymlStr(y, BymlGet(y, o, "ParameterClassName"));
+                /* (.349) a stage whose voxel field isn't built into the dump (110 of them - the challenge / Versus / Bonus
+                   stages: no Voxel\Const folder for their field anywhere): the game builds the terrain when the stage
+                   loads, from this list - "write" shapes (CubeWrite, HexPrismWrite...: SdfType, MaterialType), voxel parts
+                   (VoxelFixMapParts) and erase / dig shapes (CubeErase, SphereDig: they cut what's written). We draw the
+                   write shapes as solid shapes Scale in size (OUR reading, as the primitive boxes), every non-eraser part,
+                   and the erase / dig shapes as their own unticked entry - they are NOT cut away (no voxel sums here) */
+                if (!v->dkbNF && pc) {
+                    const char *mode = BymlStr(y, BymlGet(y, o, "VoxelEditMode")), *sdf = BymlStr(y, BymlGet(y, o, "SdfType"));
+                    if (mode && sdf) {
+                        float T[3], R[3], S[3]; V3BymlVec(y, o, "Translate", T); V3BymlVec(y, o, "Rotate", R);
+                        BymlNode sn = BymlGet(y, o, "Scale"); S[0] = BymlFloat(BymlGet(y, sn, "X"), 1); S[1] = BymlFloat(BymlGet(y, sn, "Y"), 1); S[2] = BymlFloat(BymlGet(y, sn, "Z"), 1);
+                        int wr = !strcmp(mode, "Write"); char en[VOX_MATN];
+                        const char *mt = BymlStr(y, BymlGet(y, o, "MaterialType")); if (!mt || !mt[0] || !strcmp(mt, "Invalid")) mt = "Rock";
+                        if (wr) snprintf(en, sizeof en, "Terrain: %.20s written (%.24s)", sdf, mt);
+                        else snprintf(en, sizeof en, "Not applied: %.20s %.20s (cuts terrain)", sdf, mode);
+                        int had = p->nmat, e = VoxEntryNamed(p, en);
+                        if (e >= 0 && e >= had && !wr) p->startHidden[e] = 1;
+                        if (e >= 0 && wr && v->dkbNBoxMat < 16) { int k = 0; while (k < v->dkbNBoxMat && v->dkbBoxMat[k].e != e) k++;
+                            if (k == v->dkbNBoxMat) { v->dkbBoxMat[k].e = e; if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, o, "MaterialPresetKeyName")), mt, (int)BymlFloat(BymlGet(y, o, "MaterialTypeSlotId"), 0), v->dkbBoxMat[k].m, 48)) snprintf(v->dkbBoxMat[k].m, 48, "%s", mt); v->dkbNBoxMat++; } }
+                        if (e >= 0) { if (!strcmp(sdf, "Cube")) V3DkbBoxPut(p, e, T, R, S); else V3DkbCylPut(p, e, T, R, S);   // (Sphere / HexPrism / others: a cylinder - OUR stand-in)
+                            V3DkbNameMark(v, on, BymlStr(y, BymlGet(y, o, "DisplayName")), en); v->dkbObj++; v->dkbVoxEd++; }
+                        continue;
+                    }
+                    if (!strcmp(pc, "VoxelFixMapParts") && !V3BymlBool(y, o, "IsEraser", 0)) goto take;
+                }
                 if (!pc || strcmp(pc, "VoxelFixMapParts") || !V3BymlBool(y, o, "IsCreateActor", 0) || V3BymlBool(y, o, "IsEraser", 0)) continue;
             }
+            take:
             if ((!strncmp(on, "Bananamond", 10) && strncmp(on, "BananamondChip", 14)) || !strncmp(on, "Fossil", 6)) continue;
             if (!mn || !*mn || strchr(mn, '/') || strchr(mn, '.') || V3NonAscii(mn)) mn = on;   // (.331: a Japanese ModelName - SL10's DoorOneWay..., user .330: listed by it - the ObjectName instead)
             if (!strcmp(on, "BananamondChipRandomPut")) mn = "BananamondChip";   // (its pack has no model: it makes a BananamondChip there, .299)
@@ -4950,7 +5075,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
     }
     nTop = n;
     {   int nl0 = n;                                              // + the objects only inside others' Links (any list's objects)
-        for (int l = 0; l < 3; l++) { BymlNode lst = BymlGet(y, sc, lists[l]);
+        for (int l = 0; l < VOXL; l++) { BymlNode lst = BymlGet(y, sc, lists[l]);
             for (int i = 0; i < BymlCount(y, lst); i++) V3DkbLinkedObjs(y, BymlAt(y, lst, i), &gs, &a, &n, &cap, 0); }
         for (int i = nl0; i < n; ) {                              // the same filters as the listed ones
             const char *on = a[i].on, *mn = a[i].nm; int drop = 0;
@@ -5052,10 +5177,20 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
         // a voxel object: ObjectData\\Voxel\\<name>.alsarc.zs (its grid in Voxel\\Geometry\\<name>.alsarc.zs), else the voxel
         // parts the actor's pack names (Component\\VoxelParts: VoxelPartsMap.*.Geometry - LevelCommonParts46 -> 46A + 46B)
         V3VoxK vk; memset(&vk, 0, sizeof vk); char npcShape[64] = "";
+        int primOverVox = 0;
         if (!m && !envObj) {
             char gn[4][64]; int ng = 0;
             snprintf(gn[ng++], 64, "%s", nm);
-            if (!V3DkbVoxLoad(v, roots, nr, gn[0], &vk, 0)) {
+            /* (.352) a pack whose voxel part is generated (InitShapeType Primitive) while a voxel object of the same name is also
+               in the dump (WildLevelFragmentRotateParts00 / 01, the Canyon's and the Divide's turning rock pillars - VoxelParts
+               "PrimitiveType": "Cylinder", label 回転破片壊れパーツ000（未使用） = rotating fragment part (unused); their
+               Rock064.vgeob is a stand-in 10 / 20 m wide and 15 m tall): the game makes the cylinder from the placement's Scale,
+               but the stand-in was drawn scaled by it - 85 m wide, 180 m tall (user 18:40, "giant cylinders"). Now the
+               generated cylinder: Scale in size (8.5 x 12 x 8.5 = 8.5 m across, 12 m tall), standing on the placement point
+               as the stand-in does (its grid starts at y 0) - the size reading is OURS, as for the other primitive shapes */
+            { char g2[4][64]; int pr = 0; int n2 = V3DkbPackGeoms(v, a[i].on, g2, 4, &pr); if (n2 != -1 && pr) primOverVox = pr; }
+            if (primOverVox) isBox = primOverVox;
+            else if (!V3DkbVoxLoad(v, roots, nr, gn[0], &vk, 0)) {
                 int prim = 0; ng = V3DkbPackGeoms(v, a[i].on, gn, 4, &prim);
                 if (ng == -1) {                                // a voxel NPC: its shape's body, else the default body
                     snprintf(npcShape, sizeof npcShape, "%s", gn[0]);
@@ -5079,6 +5214,21 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 if (!mt || !mt[0] || !strcmp(mt, "Invalid")) mt = BymlStr(y, BymlGet(y, a[q].o, "MatName_Type"));   // (HandSlapVoxelObj's key for it)
                 if (!mt || !mt[0] || !strcmp(mt, "Invalid")) mt = "Rock";
                 char en[VOX_MATN]; snprintf(en, sizeof en, "Object: %.50s", nm);   // (its own entry; coloured as its material)
+                /* (.359) boxes of one kind in different materials (the Racing layer's start / finish line: 32 glass cubes,
+                   LevelCommonParts33, "generic glass (cube)", MaterialType Crystal slot 1 / 2 alternating - a checkerboard; user
+                   22:28: one untextured block): every box took the first one's material. Now one entry per material when they
+                   differ, "Object: <name> (<material>)" */
+                {   char vq[48] = "", v0[48] = "";
+                    const char *pk = BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), *pk0 = BymlStr(y, BymlGet(y, a[i].o, "MaterialPresetKeyName"));
+                    const char *m0 = BymlStr(y, BymlGet(y, a[i].o, "MaterialType"));
+                    if (m0 && m0[0] && strcmp(m0, "Invalid") && mt && strcmp(mt, "Rock")
+                        && V3DkbSlot(v, pk, mt, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), vq, sizeof vq)
+                        && V3DkbSlot(v, pk0, m0, (int)BymlFloat(BymlGet(y, a[i].o, "MaterialTypeSlotId"), 0), v0, sizeof v0)) {
+                        int differ = strcmp(vq, v0) != 0;
+                        for (int w = i + 1; w < j && !differ; w++) { char vw[48] = ""; const char *mw = BymlStr(y, BymlGet(y, a[w].o, "MaterialType"));
+                            if (mw && V3DkbSlot(v, BymlStr(y, BymlGet(y, a[w].o, "MaterialPresetKeyName")), mw, (int)BymlFloat(BymlGet(y, a[w].o, "MaterialTypeSlotId"), 0), vw, sizeof vw) && strcmp(vw, v0)) differ = 1; }
+                        if (differ) snprintf(en, sizeof en, "Object: %.30s (%.30s)", nm, vq);
+                    } }
                 char gvm[48] = "";   /* UseGroundMaterial (HandSlapVoxelObj, user .307: very grey): the ground's voxel material under it -
                                         its own entry per material, "Object: <name> (<material>)" */
                 if (BymlBool(BymlGet(y, a[q].o, "UseGroundMaterial"), 0)) {
@@ -5089,6 +5239,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                     if (k == v->dkbNBoxMat && gvm[0]) { v->dkbBoxMat[k].e = e; snprintf(v->dkbBoxMat[k].m, 48, "%s", gvm); v->dkbNBoxMat++; }
                     else if (k == v->dkbNBoxMat) { v->dkbBoxMat[k].e = e; if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), mt, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), v->dkbBoxMat[k].m, 48)) snprintf(v->dkbBoxMat[k].m, 48, "%s", mt); v->dkbNBoxMat++; } }
                 if (e >= 0) p->matCount[e]++;
+                if (primOverVox) { float M2[9]; VoxRotDeg(R, M2); for (int c = 0; c < 3; c++) T[c] += M2[c * 3 + 1] * 0.5f * S[1]; }   // (standing on its point)
                 if (isBox == 2) V3DkbCylPut(p, e, T, R, S); else V3DkbBoxPut(p, e, T, R, S);
                 v->dkbObj++;
             }
@@ -5282,7 +5433,18 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
             /* (.332) the pause screen's 3D map pieces (SL100's LakeLevelModel51 / 63 / 117, "F1 / F3 / F2の仕切り（3Dマップ）" = floor
                partition (3D map): flat planes between the sublayers, not seen while playing): unticked at first (user .331) */
             {   const char *dn = BymlStr(y, BymlGet(y, a[i].o, "DisplayName"));
-                if (dn && (strstr(dn, "3Dマップ") || strstr(dn, "３Dマップ")) && strstr(dn, "仕切り")) p->startHidden[e] = 1; }   // (.334: only the partitions, 仕切り - LakeLevelModel116, "dungeon behind the elder (3D map)", is the rust on the containers, user .333)
+                if (dn && (strstr(dn, "3Dマップ") || strstr(dn, "３Dマップ")) && strstr(dn, "仕切り")) p->startHidden[e] = 1;
+                /* (.352) the same plates named "フロアNNの仕切" / "フロアの仕切り" (floor partition) without "3Dマップ" (SL300's
+                   WildLevelModel86 / 87 / 88, user 18:40; Storm's StormLevelModel49-52, Radiance's DesertLevelModel101 / 102 /
+                   104 / 107, Racing's RaceLevelModel15, DesertTrialFragmentParts00): unticked at first too. "フロア" is needed -
+                   DK Island's ヴォイドの家（仕切り板）, the Void house's partition board, is a real wall */
+                if (dn && strstr(dn, "フロア") && strstr(dn, "仕切")) p->startHidden[e] = 1;
+                /* (.355) decals (ParameterClassName DecorationDecalMapParts - the Forest's ForestLevelDecorationDecalMapParts00,
+                   原生林：年輪A01 = "primeval forest: tree rings A01", ProjectionDistance 4): the game projects the decal's
+                   picture onto the surfaces within that distance; drawn as its own flat model it covered real surfaces
+                   with a brown sheet (user 20:14). Unticked at first - tick it to see where a decal is */
+                {   const char *pcD = BymlStr(y, BymlGet(y, a[i].o, "ParameterClassName"));
+                    if (pcD && strstr(pcD, "DecorationDecal")) p->startHidden[e] = 1; } }   // (.334: only the partitions, 仕切り - LakeLevelModel116, "dungeon behind the elder (3D map)", is the rust on the containers, user .333)
             /* (.333) a model that is only a water sheet (SL100's LakeLevelModel52: one part, WaterSurface1, the water shader, no
                colour texture) where the layer's own water already is (user .332): unticked at first, like the partitions */
             {   int allW = m->nmat > 0; for (int k = 0; k < m->nmat; k++) if (!strstr(m->matName[k], "WaterSurface")) allW = 0;
@@ -5328,6 +5490,10 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
         V3VoxK fruitK; memset(&fruitK, 0, sizeof fruitK); char fruitMat[48] = "", fragP[48]; int isFrag = 0;
         {   char fg[64]; if (V3PackVoxBody(v, a[i].on, fg, fruitMat, fragP)) {
                 V3DkbVoxLoad(v, roots, nr, fg, &fruitK, 0); isFrag = fragP[47] == 1; fragP[47] = 0;
+                if (fragP[46] == 1) {   // (.357) a fruit: its model's parts with no colour texture of their own are left out when its
+                    fragP[46] = 0;       //  voxels loaded - the grey cube (user 21:11) - OUR reading: the voxels are the fruit
+                    if (fruitK.n > 0) for (int k = 0; k < m->nmat && k < 256; k++)
+                        if (!m->texAlb[k][0] || !strncmp(m->texAlb[k], "CommonDummyTexture", 18)) m->startHidden[k] = 1; }
                 if (isFrag) {   // (centred on the model's Voxel_Attach joint - Debrischan's 0, 2.78, -1.35, the shell's middle)
                     int bj = -1; for (int b2 = 0; b2 < m->skN && m->skBindW; b2++) if (!strcmp(m->skName[b2], "Voxel_Attach")) bj = b2;
                     if (bj < 0) V3DkbVoxFree(&fruitK);
@@ -5352,14 +5518,92 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
           // the cloud sea: the distant view's flat 8.5 km disc at height -30 (part Buttom__Mt_Black, no texture - the game colours
           // it with its fog light); drawn a flat pale pink (our colour, from screenshots). (HillLevelModel08, its sub-model, is
           // the cloudy floor under the layer's own outline, 30-40 m down - it keeps its cloud pattern.)
-          if (strstr(a[i].on, "DistantView")) for (int k = 0; k < 256 && k < m->nmat; k++)
-              if (strstr(m->matName[k], "Mt_Black")) { uint16_t cs2 = V3TexSlotName(v, "*Neon:CommonMapFallOutFieldTexture_Msk^DFC6D4^DFC6D4"); if (cs2 != 0xFFFF) slot[k] = cs2;
+          if (strstr(a[i].on, "DistantView")) { for (int k = 0; k < 256 && k < m->nmat; k++)
+              if (strstr(m->matName[k], "Mt_Black")) { uint16_t cs2 = V3TexSlotName(v, !strncmp(a[i].on, "WildLevel", 9)
+                      /* (.356) the Canyon's backdrops' Mt_Black / Mt_BlackRoof parts (WildLevelDistantView11, 荒野：底面の蓋00 =
+                         Canyon: bottom lid - only 25 m; the cloud sea itself is WildLevelOnOffDistantView00's Mt_Black00, .357;
+                         user 20:33: black, a sea of red-brown cloud in the game): a dusky red, through the cloud mask - OUR colours, from the user's screenshot */
+                      ? "*Neon:CommonMapFallOutFieldTexture_Msk^7E2C3A^C8606E" : "*Neon:CommonMapFallOutFieldTexture_Msk^DFC6D4^DFC6D4"); if (cs2 != 0xFFFF) slot[k] = cs2;
                   // (the disc is at -30 in the files and the cloudy floor's top at -29: 1 m apart, they shimmered into each
                   //  other at a distance - the disc is drawn 3 m lower, at -33: OUR change; the game draws its distant view
                   //  in a pass of its own)
                   unsigned char *mv = (unsigned char *)calloc(m->ntv + 1, 1);
                   if (mv) { for (size_t t = 0; t < m->nti; t++) if (m->tmat && m->tmat[t] == k) for (int c = 0; c < 3; c++) mv[m->ti[t * 3 + c]] = 1;
-                            for (size_t q2 = 0; q2 < m->ntv; q2++) if (mv[q2]) m->tv[q2 * 3 + 1] -= 3.0f; free(mv); } }
+                            for (size_t q2 = 0; q2 < m->ntv; q2++) if (mv[q2]) m->tv[q2 * 3 + 1] -= 3.0f; free(mv); } } }
+          /* (.352) elsewhere a Mt_Black part with no colour texture (WildLevelModel23, SL302's floor 03 structure: pPlane1__Mt_Black01,
+             no textures at all, and the cylinder cap pCylinder..__Mt_Black00, only the shared CommonMapFallOutFieldTexture mask /
+             normal / dust - user 18:40: its top face untextured) drew white: drawn near-black, as the material's name says
+             (the game's colour for it comes from its shader settings - the near-black is OUR colour) */
+          else for (int k = 0; k < 256 && k < m->nmat; k++)
+              if (strstr(m->matName[k], "Mt_Black") && !m->texAlb[k][0] && !fit[k]) { uint16_t cs3 = V3TexSlotName(v, "*Neon:CommonMapFallOutFieldTexture_Msk^141414^1E1E1E"); if (cs3 != 0xFFFF) slot[k] = cs3; }
+          /* (.354) a part with no colour texture but a glow one (ForestLevelOnOffDistantView00's Cover__Mt_FarCeiling00: only
+             ForestLevelOnOffDistantView00FarCeiling00_Emm - the Forest's sparkling green canopy-sky, drawn black / grey,
+             user .353): its glow texture is what shows, brightened ("*Glow:"); and a far ring with no textures at all
+             (its pCylinder581__Mt_FarAround02 - a grey band, user .353): left out, as the game's fog would hide it - OUR reading */
+          /* (.354) SneakingManGolden (Hilltop): its body, Mt_Body, has no colour texture - only a normal map, a metalness of 0
+             and SneakingManGoldenBody_Val, a grey detail texture (rings, wedges, cracks); its basecolor_const is white, so the
+             colour is made in the game's shader. Drawn as that detail texture in dark bronze-brown, dark to light by its
+             brightness (OUR colours, from the user's picture, 20:05: the creature is dark brown; the gold is the chip it
+             carries; user 20:03: the head, neck and legs untextured) */
+          /* (.357) the Canyon's ceiling clouds (WildLevelDistantView08, pSphere4__Mt_Body00 - a 7.9 km dome 760-1130 m up): their
+             colour texture, WildLevelCommonRainbowCloud01_Alb, is rainbow blobs - the game recolours it in its shader (the
+             material's const_color0 is red 1 0 0.02, const_color1 orange 1 0.53 0); drawn rainbow, user .356: in the game
+             they're red-brown. Drawn between a dusky red and orange-brown - OUR colours */
+          for (int k = 0; k < 256 && k < m->nmat; k++) if (strstr(m->texAlb[k], "RainbowCloud") && m->texAlb[k][0] != '*') {
+              char rc[160]; snprintf(rc, sizeof rc, "*Neon:%s^5A1E1A^C8643A", m->texOpc[k][0] ? m->texOpc[k] : m->texAlb[k]);
+              uint16_t cs6 = V3TexSlotName(v, rc); if (cs6 != 0xFFFF) slot[k] = cs6; }   // (by its opacity map - the cloud's thickness - when it has one: the rainbow's brightness is near-even)
+          if (!strcmp(a[i].on, "SneakingManGolden"))
+              for (int k = 0; k < 256 && k < m->nmat; k++) if (!m->texAlb[k][0] && strstr(m->matName[k], "Mt_Body")) {
+                  uint16_t cs5 = V3TexSlotName(v, "*Neon:SneakingManGoldenBody_Val^1A110B^6B4A33"); if (cs5 != 0xFFFF) slot[k] = cs5; }
+          for (int k = 0; k < 256 && k < m->nmat; k++) {
+              if (fit[k]) continue;
+              if (!m->texAlb[k][0] && m->texEmm[k][0]) { char gl[160]; snprintf(gl, sizeof gl, "*Glow:%s", m->texEmm[k]); uint16_t cs4 = V3TexSlotName(v, gl); if (cs4 != 0xFFFF) slot[k] = cs4; }
+              else if (!m->texAlb[k][0] && !m->texOpc[k][0] && !m->texEmm[k][0] && strstr(m->matName[k], "Mt_FarAround")) m->startHidden[k] = 1;
+          }
+          /* (.358) a shadow-only shell: the Landfill's ArenaLevelModel00 has Wall_Shadow__Mt_WallShadow - no textures, wrapped round
+             the whole tower (0-330 m) just outside its walls: it only casts the shadow, it isn't seen (user 21:57: the outside
+             untextured). A part whose material name has "Shadow" and no textures at all is left out - OUR reading */
+          for (int k = 0; k < 256 && k < m->nmat; k++)
+              if (strstr(m->matName[k], "Shadow") && !m->texAlb[k][0] && !m->texOpc[k][0] && !m->texEmm[k][0]) m->startHidden[k] = 1;
+          /* (.360) the Groove's plain parts (user 22:46, its info box): Mt_Shade (DoorChallengeCourse, SoundLevelModel00 - only a
+             see-through map, black: a soft shade drawn over a wall) left out; lights with no textures (SoundLevelDistantView01's
+             Mt_Light - "the record pedestal's light part", SoundLevelModel42's Mt_LightPlate00, SoundLevelModel00's Mt_FarPlate00,
+             emission 0.7 grey) drawn a pale warm white; a record's edge with no texture (RecordPlayer's Mt_RecordSide) in its
+             face's texture (Mt_RecordBody). All OUR readings */
+          /* (.362) New Donk City's rising abyss (VoxelRisingAbyss -> model CityLevelModel20): pPlane1__Mt_Moya00 ("moya" = haze), a
+             16 km sheet whose texture coordinates run 0-1 across the whole sheet - its texture (CityLevelModel20Moya00_Alb) once over
+             16 km, stretched (user 00:05). The material's tex_mtx_albedo (scale 0.5) doesn't shrink it; the game must lay it on
+             another way, not in the files. Repeated every 32 m instead - OUR GUESS */
+          if (!strcmp(a[i].on, "VoxelRisingAbyss") && m->tuv && m->tmat) {
+              unsigned char *mv = (unsigned char *)calloc(m->ntv + 1, 1);
+              if (mv) { for (size_t t = 0; t < m->nti; t++) { unsigned k = m->tmat[t]; if (k < 256 && strstr(m->matName[k], "Mt_Moya")) for (int c = 0; c < 3; c++) mv[m->ti[t * 3 + c]] = 1; }
+                        float lo = 1e30f, hi = -1e30f; for (size_t q2 = 0; q2 < m->ntv; q2++) if (mv[q2]) { float x = m->tv[q2 * 3]; if (x < lo) lo = x; if (x > hi) hi = x; }
+                        float span = hi - lo; float f = span > 64 ? span / 32.0f : 1;
+                        for (size_t q2 = 0; q2 < m->ntv; q2++) if (mv[q2] && fabsf(m->tuv[q2 * 2]) <= 1.01f) { m->tuv[q2 * 2] *= f; m->tuv[q2 * 2 + 1] *= f; }
+                        free(mv); } }
+          for (int k = 0; k < 256 && k < m->nmat; k++) {
+              if (m->texAlb[k][0]) continue;   // (these were taken for voxel-material parts - fit - by their names: no longer)
+              const char *mt = strstr(m->matName[k], "__"); mt = mt ? mt + 2 : m->matName[k];
+              if (!strncmp(mt, "Mt_Shade", 8)) { m->startHidden[k] = 1; fit[k] = 0; }
+              else if (!m->texEmm[k][0] && (!strcmp(mt, "Mt_Light") || !strncmp(mt, "Mt_LightPlate", 13) || !strncmp(mt, "Mt_FarPlate", 11))) {
+                  uint16_t cl = V3TexSlotName(v, "*Col:FFF4DC"); if (cl != 0xFFFF) { slot[k] = cl; fit[k] = 0; } }
+              /* (.361) the Feast's boiling oil (MeltLevelOilSurface00-06, Mt_OilSurface00: no colour texture, the pack fits it to
+                 HotOil000 with DisableTextureFitting): its material's basecolor_const 0.91 0.55 0.05 -> sRGB F4C43F, the golden
+                 yellow of the user's screenshot (23:18) - the game's colour, drawn solid */
+              else if (!strncmp(mt, "Mt_OilSurface", 13)) { uint16_t co = V3TexSlotName(v, "*Col:F4C43F"); if (co != 0xFFFF) { slot[k] = co; fit[k] = 0; } }
+              else if (!strcmp(mt, "Mt_RecordSide")) for (int k2 = 0; k2 < 256 && k2 < m->nmat; k2++) if (strstr(m->matName[k2], "Mt_RecordBody") && slot[k2] != 0xFFFF) { slot[k] = slot[k2]; fit[k] = 0; break; }
+          }
+          /* (.358) the Tempest's backdrop StormLevelOnOffDistantView00 has a large floor with no colour texture (user 21:45:
+             untextured, to be hidden while the backdrop is shown): its flat (under 2 m tall), wide (over 300 m) parts with no
+             colour texture of their own are left out - OUR rule; the game covers it with its storm */
+          if (!strncmp(a[i].on, "StormLevelOnOffDistantView", 26) && m->tmat)
+              for (int k = 0; k < 256 && k < m->nmat; k++) {
+                  if (m->texAlb[k][0] && strncmp(m->texAlb[k], "CommonDummyTexture", 18)) continue;
+                  float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }; int any = 0;
+                  for (size_t t = 0; t < m->nti; t++) if (m->tmat[t] == k) { any = 1; for (int c = 0; c < 3; c++) { const float *x = m->tv + (size_t)m->ti[t * 3 + c] * 3;
+                      for (int d2 = 0; d2 < 3; d2++) { if (x[d2] < lo[d2]) lo[d2] = x[d2]; if (x[d2] > hi[d2]) hi[d2] = x[d2]; } } }
+                  if (any && hi[1] - lo[1] < 2.0f && (hi[0] - lo[0] > 300.0f || hi[2] - lo[2] > 300.0f)) m->startHidden[k] = 1;
+              }
           for (int f = 0; f < fl.n; f++) {                            // or named materials (the distant view's hills: Grass052)
               uint16_t s2 = V3DkbVmatTex(v, fl.vm[f]);
               if (s2 == 0xFFFF) {   // (.313: say why in the info box - the Figures' Mt_Body / Mt_Voxel parts drew white, user 16:30)
@@ -5383,6 +5627,17 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                       if (!strstr(v->dkbReplMiss, why)) { size_t L = strlen(v->dkbReplMiss); v->dkbNReplMiss++;
                           if (L + strlen(why) + 4 < sizeof v->dkbReplMiss) snprintf(v->dkbReplMiss + L, sizeof v->dkbReplMiss - L, "%s%s", L ? "; " : "", why); } } }
           } }
+        /* (.355) The Divide's backdrop, BranchLevelDistantView00 (user 20:19, with a game screenshot): its cloud-sea floor,
+           pCylinder3172__Mt_Bottom00 (no colour texture, only the shared CommonMapFallOutFieldTexture mask / dust - drew
+           a flat grey-lilac), is a misty blue-teal in the game: drawn so, through that mask (OUR colours, from the
+           screenshot). Its pPlane17__Mt_Light00 (the light shafts from above: a placeholder colour texture,
+           CommonDummyTexture_Alb - drew as a green repeating wall - and the glow BranchLevelDistantView00Light00_Emm,
+           see-through in the game): left out */
+        if (!strcmp(a[i].on, "BranchLevelDistantView00"))
+            for (int k = 0; k < 256 && k < m->nmat; k++) {
+                if (strstr(m->matName[k], "Mt_Bottom")) { uint16_t cs6 = V3TexSlotName(v, "*Neon:CommonMapFallOutFieldTexture_Msk^4FB3BE^8FDCE0"); if (cs6 != 0xFFFF) { slot[k] = cs6; fit[k] = 0; } }
+                if (strstr(m->matName[k], "Mt_Light")) m->startHidden[k] = 1;
+            }
         if (g_nmfit > 0) {   // (.334: another object's fit for the same model - see g_mfit)
             char amx[64], anx[2][64]; int nax = 0; V3ActorModel(v, a[i].on, amx, anx, &nax);
             char fa2[48]; V3FitList fl2; V3ActorFitAll(v, a[i].on, fa2, sizeof fa2, &fl2);
@@ -5398,7 +5653,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
         /* water parts of a bigger model (HillLevelModel03, the cavern: pCylinder21__Mt_Water00 - no colour texture, lets 75%
            through (transparent_color 0.75) over a near-black base (basecolor_const 0.01), like the puddles' Mt_Puddle00):
            their own entry "Object: <name> (water)", drawn as the puddles' see-through film */
-        int partE[256], puddleWhole = 0; for (int k = 0; k < 256; k++) partE[k] = -1;
+        int partE[256], puddleWhole = 0; uint16_t partT[256]; for (int k = 0; k < 256; k++) { partE[k] = -1; partT[k] = 0xFFFF; }   // (partT: .356 - a split-off part's texture, else drawn plain)
         for (int k = 0; k < m->nmat && k < 256; k++) if (strstr(m->matName[k], "Mt_Puddle")) puddleWhole = 1;
         if (e >= 0 && !puddleWhole) for (int k = 0; k < 256 && k < m->nmat; k++) {
             const char *mt = strstr(m->matName[k], "__"); mt = mt ? mt + 2 : m->matName[k];
@@ -5411,6 +5666,35 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
             int hw = p->nmat, we = VoxEntryNamed(p, wn); if (we < 0) continue;
             if (we >= hw) { p->startHidden[we] = p->startHidden[e]; if (v->dkbNWaterE < 64) v->dkbWaterE[v->dkbNWaterE++] = we; }
             partE[k] = we; slot[k] = 0xFFFF; fit[k] = 0;
+        }
+        /* (.356) an abyss part (the Freezer's IceLevelOnOffDistantView00: Light_A_Emm_1__Mt_Abyss00 - a large flat floor with no
+           colour texture, only the shared CommonMapFallOutFieldTexture mask / dust: the haze over the bottomless drop. Ticked
+           with its object it covered the real floor, while its object's distant buildings are wanted - user 20:40): its own
+           entry, "Object: <name> (abyss)", unticked at first, not ticked for walking. In the Freezer it's a cloudy lavender
+           through that mask, as in the user's screenshot (OUR colours; the game draws it see-through over the floor below) */
+        if (e >= 0) for (int k = 0; k < 256 && k < m->nmat; k++) {
+            const char *mt = strstr(m->matName[k], "__"); mt = mt ? mt + 2 : m->matName[k];
+            if (strncmp(mt, "Mt_Abyss", 8) || m->texAlb[k][0]) continue;
+            char wn[VOX_MATN]; snprintf(wn, sizeof wn, "Object: %.40s (abyss)", nm);
+            int hw = p->nmat, we = VoxEntryNamed(p, wn); if (we < 0) continue;
+            if (we >= hw) p->startHidden[we] = 1;
+            partE[k] = we; slot[k] = 0xFFFF; fit[k] = 0;
+            if (!strncmp(nm, "IceLevel", 8)) partT[k] = V3TexSlotName(v, "*Neon:CommonMapFallOutFieldTexture_Msk^8E6CC4^D8C4F4");
+        }
+        /* (.357) the Canyon's cloud sea: WildLevelOnOffDistantView00's polySurface1433__Mt_Black00 - a flat 7 km disc at height -40,
+           no colour texture (the .356 guess, WildLevelDistantView11, is only a 25 m lid). Its object is the far rock and was not
+           ticked for walking, so the sea under the layer showed the sky's black lower half (user .356). Its own entry,
+           "Object: <name> (cloud sea)", in the dusky red given above (OUR colours), ticked while walking */
+        if (e >= 0 && !strncmp(nm, "WildLevelOnOffDistantView", 25)) for (int k = 0; k < 256 && k < m->nmat; k++) {
+            const char *mt = strstr(m->matName[k], "__"); mt = mt ? mt + 2 : m->matName[k];
+            if ((strcmp(mt, "Mt_Black00") && strcmp(mt, "Mt_Black")) || m->texAlb[k][0] || partE[k] >= 0) continue;
+            char wn[VOX_MATN]; snprintf(wn, sizeof wn, "Object: %.40s (cloud sea)", nm);
+            int hw = p->nmat, we = VoxEntryNamed(p, wn); if (we < 0) continue;
+            /* (.358) unticked, and not ticked for walking: each floor has its own - 00's at -40 (between SL300 and SL301),
+               01's pCube907__Mt_Black at -238 (01 is placed 165 m down) - the game switches these backdrops per floor
+               (切り替え遠景, "switching distant view"); in the whole layer the -40 one covered the floors below (user .357) */
+            if (we >= hw) p->startHidden[we] = 1;
+            partE[k] = we; partT[k] = slot[k]; slot[k] = 0xFFFF; fit[k] = 0;
         }
         /* the sea (DK Island's IslandLevelModel68, pCylinder6__Mt_Ocean00 - a 1.8 km disc 10 m deep, no colour texture: the
            game's water shader, xlu_water, with CommonMapWaterTexture_Nrm / _Dst): its own entry "Object: <name> (ocean)",
@@ -5439,6 +5723,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) N[t3[c] * 3 + k] += c3[k];
             }
         }
+        int sizeByProg = (e >= 0 && N) ? V3DkbPackSizeByProg(v, a[i].on) : 0;   // (.350, see V3DkbPackSizeByProg)
         for (int q = i; q < j && e >= 0 && N && !v->cancel; q++) {
             V3PlaceMat(v, y, a[q].o, kParam, v->dkbDummyMat, sizeof v->dkbDummyMat);
             size_t srcV0 = p->ntv;
@@ -5446,6 +5731,16 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
             BymlNode sn = BymlGet(y, a[q].o, "Scale");
             S[0] = BymlFloat(BymlGet(y, sn, "X"), 1); S[1] = BymlFloat(BymlGet(y, sn, "Y"), 1); S[2] = BymlFloat(BymlGet(y, sn, "Z"), 1);
             float M[9]; VoxRotDeg(R, M);
+            if (sizeByProg) {
+                float Tb[3]; for (int c = 0; c < 3; c++) Tb[c] = T[c] + M[c * 3 + 1] * 0.5f * S[1];
+                const char *mt = BymlStr(y, BymlGet(y, a[q].o, "MaterialType")); if (!mt || !mt[0] || !strcmp(mt, "Invalid")) mt = "Rock";
+                char en[VOX_MATN]; snprintf(en, sizeof en, "Object: %.40s (voxel body)", nm);
+                int eb = VoxEntryNamed(p, en);
+                if (eb >= 0 && v->dkbNBoxMat < 16) { int k = 0; while (k < v->dkbNBoxMat && v->dkbBoxMat[k].e != eb) k++;
+                    if (k == v->dkbNBoxMat) { v->dkbBoxMat[k].e = eb; if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), mt, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), v->dkbBoxMat[k].m, 48)) snprintf(v->dkbBoxMat[k].m, 48, "%s", mt); v->dkbNBoxMat++; } }
+                if (eb >= 0) { V3DkbBoxPut(p, eb, Tb, R, S); V3DkbNameMark(v, a[q].on, BymlStr(y, BymlGet(y, a[q].o, "DisplayName")), en); }
+                S[0] = S[1] = S[2] = 1; srcV0 = p->ntv;
+            }
             int isChip = a[q].on && !strcmp(a[q].on, "BananamondChipRandomPut"); float chipR = S[0];
             if (isChip) {                                         // Banandium chips (user .299: floating, too big): the placement's
                 S[0] = S[1] = S[2] = 1;                           //  Scale (4-8) sizes the random spot, not the chip - the chip is its own
@@ -5461,7 +5756,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 if (plainChip && pt && !strcmp(pt, "InAir")) plainChip = 0; }
             if (plainChip) { for (int c = 0; c < 3; c++) T[c] -= M[c * 3 + 1] * 1.0f * S[1]; chipR = 3; }
             V3DkbNameMark(v, a[q].on, BymlStr(y, BymlGet(y, a[q].o, "DisplayName")), p->matName[e]);
-            uint16_t rsl = 0xFFFF, vsl = 0xFFFF;               // Mt_Replace: the placement's material
+            uint16_t rsl = 0xFFFF, vsl = 0xFFFF, rsl2 = 0xFFFF;   // Mt_Replace: the placement's material (rsl2: .358, Mt_Replace2 when the placement names a MaterialB)
             if (anyVoid) {   /* Mt_Void (LevelCommonModel28, "banana route prefab (large) 04_ボイド化" = made void): the model
                                 fits to the voxel part placed with it - LevelCommonParts13 (Money, 1.1 m away) - our reading;
                                 the nearest object within 3 m that has a MaterialType */
@@ -5489,6 +5784,17 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 if (!okS && !isFrag && fruitK.n > 0 && fruitK.k[0].q && fruitK.k[0].q->nmat > 0) {
                     char ln[64]; V3DkbLayerName(v, fruitK.k[0].q->matName[0], ln, sizeof ln);
                     if (ln[0] && strncmp(ln, "Dummy", 5)) { snprintf(vm, sizeof vm, "%s", ln); okS = 1; } }
+                /* (.358) a material switch (SwitchMaterial / SwitchMaterialLarge - the Racing layer's, model MaterialSwitchLarge): its
+                   placement names two materials, MaterialA / MaterialB (+ SlotId: Grass slot 2, Mud slot 1), not MaterialType. Its
+                   Mt_Replace parts (MaterialA__Mt_Replace, the ring half MaterialBB) take MaterialA, its Mt_Replace2 parts
+                   (MaterialB__Mt_Replace2, MaterialAA) MaterialB - by the shape names MaterialA / MaterialB, the game's. User 22:01:
+                   the ring of blocks untextured */
+                /* (.360) the Groove's gold / rubber bars (SoundLevelPrisonGridMaterialChangeLarge / Small, "iron bars that switch between
+                   gold and rubber"): no material on the placement or in the pack - the game sets it. Drawn gold (Money000, a voxel
+                   material of the layer) - OUR choice of the two */
+                if (!okS && !strncmp(a[q].on, "SoundLevelPrisonGridMaterialChange", 34)) { snprintf(vm, sizeof vm, "Money000"); okS = 1; }
+                if (!okS) { char vb[48]; okS = V3PlaceMat(v, y, a[q].o, "MaterialA", vm, sizeof vm);
+                    if (okS && V3PlaceMat(v, y, a[q].o, "MaterialB", vb, sizeof vb)) rsl2 = V3DkbVmatTex(v, vb); }
                 if (okS) rsl = V3DkbVmatTex(v, vm);
                 if (rsl == 0xFFFF) {   // (the info box says which Mt_Replace parts drew plain, and why - user .307: DK Island's cover parts grey)
                     const char *pre = "Default"; for (int z = 0; z < v->dkbNPre; z++) if (!strcmp(v->dkbPreK[z], pk ? pk : "Default")) { pre = v->dkbPreV[z]; break; }
@@ -5525,11 +5831,11 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 for (int c = 0; c < 3; c++) p->ti[p->nti * 3 + c] = (uint32_t)(v0 + m->ti[t * 3 + c]);
                 uint16_t ts = part < 256 ? slot[part] : 0xFFFF;
                 if (part < 256 && fit[part]) {
-                    uint16_t fs2 = fit[part] == 2 ? rsl : fit[part] == 3 ? vsl : ts;
+                    uint16_t fs2 = fit[part] == 2 ? (rsl2 != 0xFFFF && strstr(m->matName[part], "Mt_Replace2") ? rsl2 : rsl) : fit[part] == 3 ? vsl : ts;
                     if (fit[part] != 1) ts = fs2 != 0xFFFF ? fs2 : ts;
                     if (fit[part] == 1 || fs2 != 0xFFFF) for (int c = 0; c < 3; c++) V3DkbFitUV(p, v0 + m->ti[t * 3 + c]);
                 }
-                if (part < 256 && partE[part] >= 0) { p->tmat[p->nti] = (uint16_t)partE[part]; p->ttex[p->nti] = 0xFFFF; p->nti++; continue; }
+                if (part < 256 && partE[part] >= 0) { p->tmat[p->nti] = (uint16_t)partE[part]; p->ttex[p->nti] = partT[part]; p->nti++; continue; }
                 p->tmat[p->nti] = (uint16_t)e; p->ttex[p->nti] = ts; p->nti++;
             }
             if (q == i && a[i].on && !strncmp(a[i].on, "Figure", 6))   // (.313: the info box lists the figures' parts drawn plain - user 16:30)
@@ -5549,6 +5855,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
             for (int g = 0; g < fruitK.n; g++) V3DkbVoxPut(v, p, &fruitK.k[g], fruitMat[0] ? fruitMat : NULL, 0, R, S, T);   // (the fruit's voxels, whole)
             { float T0[3]; V3BymlVec(y, a[q].o, "Translate", T0); V3SrcMark(v, srcV0, p->ntv, a[q].on, T0); }
         }
+        float fruitTop = fruitK.n > 0 ? fruitK.k[0].top : 0;   // (.358: where the fruit's stem goes)
         free(growW); V3DkbVoxFree(&fruitK);
         {   char sm[4][64]; int ns = V3ActorSubModels(v, a[i].on, sm);   // its sub-models in the same place, same entry
             wchar_t rr[16][1024]; int nr2 = V3DkbRoots(v, rr);
@@ -5563,7 +5870,12 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                 for (int q = i; q < j; q++) {
                     float T[3], R[3], S[3], M[9]; V3BymlVec(y, a[q].o, "Translate", T); V3BymlVec(y, a[q].o, "Rotate", R);
                     BymlNode sn = BymlGet(y, a[q].o, "Scale"); S[0] = BymlFloat(BymlGet(y, sn, "X"), 1); S[1] = BymlFloat(BymlGet(y, sn, "Y"), 1); S[2] = BymlFloat(BymlGet(y, sn, "Z"), 1);
-                    VoxRotDeg(R, M); size_t sv0 = p->ntv; V3DkbMdlPut(p, &d, e2, M, S, T); V3SrcMark(v, sv0, p->ntv, sm[k], T);
+                    VoxRotDeg(R, M);
+                    /* (.358) the fruit's stem: the fruit stands on its place (its geometry box runs from 0 up - FruitSmall 0 to 19.2 m,
+                       the watermelon 0 to 180 m), so at the place itself the stem was under the ground (user .358: none seen).
+                       Put on the fruit's top instead - its 5 m (watermelon 9.6 m) root inside, the rest standing out - OUR reading */
+                    if (!strncmp(sm[k], "FruitSwitch", 11) && fruitTop > 0) for (int c = 0; c < 3; c++) T[c] += M[c * 3 + 1] * fruitTop * S[1];
+                    size_t sv0 = p->ntv; V3DkbMdlPut(p, &d, e2, M, S, T); V3SrcMark(v, sv0, p->ntv, sm[k], T);
                 }
                 {   // "what it draws" for the sub-model's entries names the object that brings it in (user .307: DK Island's sea,
                     // IslandLevelModel68, had no game names - which object it's a part of wasn't shown)
@@ -5788,11 +6100,12 @@ static int V3LoadDkbLayer(V3 *v) {
     // the voxel scenario folder
     char vox[128]; snprintf(vox, sizeof vox, "%sScenario%02d", stage, scn);
     {   wchar_t rel[300], f[1024]; swprintf(rel, 300, L"Pack\\SceneParam\\%hsScenario%02d.pack.zs", stage, scn);
-        if (V3DkbFile(v, rel, f)) { size_t pn; unsigned char *pk = V3ReadUnz(f, &pn); V3CvfFind cf = { "", v }; v->dkbNPre = 0; v->dkbSky[0] = 0; v->dkbSkyR = 0; v->dkbSkyE = -1;
+        if (V3DkbFile(v, rel, f)) { size_t pn; unsigned char *pk = V3ReadUnz(f, &pn); V3CvfFind cf = { "", v }; v->dkbNPre = 0; v->dkbSky[0] = 0; v->dkbSkyR = 0; v->dkbSkyE = -1; v->dkbFarR = 0;
             if (pk) { ArcSarcEach(pk, pn, V3CvfCb, &cf); free(pk); } if (cf.found[0]) snprintf(vox, sizeof vox, "%s", cf.found); } }
     v->dkbBan = v->dkbBanW = v->dkbFos = 0; snprintf(v->dkbVox, sizeof v->dkbVox, "%s", vox);
     v->dkbNSrc = 0; v->dkbRained = v->dkbRainN = 0; v->dkbNSlotC = 0; v->dkbNBoxMat = 0; v->dkbNVt = 0; v->dkbTexMats = 0; v->dkbNFitC = 0; v->dkbFitParts = 0; v->dkbNWaterE = 0; v->dkbFallE = -1; v->dkbFalls = 0;
     v->ncoll = 0; v->ncinst = 0; memset(v->matList, -1, sizeof v->matList); free(v->cinst); v->cinst = NULL; free(v->corig); v->corig = NULL; free(v->dkbTip); v->dkbTip = NULL;
+    if (!v->dkbMv) v->dkbMv = (VoxMatVol *)calloc(1, sizeof(VoxMatVol)); else memset(v->dkbMv, 0, sizeof(VoxMatVol));   // (.344)
     // terrain: every VoxelField
     BymlNode vf = BymlGet(&y, sc, "VoxelField");
     int nField = BymlCount(&y, vf), okField = 0; char ferr[300] = "";
@@ -5805,13 +6118,18 @@ static int V3LoadDkbLayer(V3 *v) {
         wchar_t st[160]; swprintf(st, 160, L"Building the terrain (%d of %d)...", i + 1, nField); V3Stage(v, st, 100 + 700 * i / (nField ? nField : 1));
         char e2[300] = "";
         size_t fv0 = p->ntv;
-        if (VoxLayerAddField(p, dir, T, R, V3DkbFieldLod(v), &v->cancel, e2, sizeof e2, NULL, NULL)) { okField++; char fnm[72]; snprintf(fnm, sizeof fnm, "terrain field %.36s", id); V3SrcMark(v, fv0, p->ntv, fnm, T); }
+        if (VoxLayerAddField(p, dir, T, R, V3DkbFieldLod(v), &v->cancel, e2, sizeof e2, NULL, NULL, v->dkbMv)) { okField++; char fnm[72]; snprintf(fnm, sizeof fnm, "terrain field %.36s", id); V3SrcMark(v, fv0, p->ntv, fnm, T); }
         else snprintf(ferr, sizeof ferr, "%s: %s", id, e2);
     }
     v->dkbNF = okField;
     for (int k = 0; k < 3; k++) { v->dkbFieldLo[k] = 1e30f; v->dkbFieldHi[k] = -1e30f; }        // (the fields' extent: what "far" means)
     for (size_t q = 0; q < p->ntv; q++) for (int k = 0; k < 3; k++) { float w = p->tv[q * 3 + k]; if (w < v->dkbFieldLo[k]) v->dkbFieldLo[k] = w; if (w > v->dkbFieldHi[k]) v->dkbFieldHi[k] = w; }
-    if (!okField) { free(sarc); snprintf(p->err, sizeof p->err, "No terrain could be loaded for %s (%s).", vox, ferr[0] ? ferr : "no VoxelField in this scenario"); return 0; }
+    /* (.349) the stage names voxel fields but none could be loaded (AppearLavaStage, BattanWallTowerStage...: their
+       Voxel\Const\<scenario> folder isn't in the dump - user .348): its objects are still shown, and the info box says
+       which field is missing (before: nothing opened) */
+    /* (.347) a stage with no VoxelField at all (the cutscenes - Demo...: their own scenery models and actors -, prefabs,
+       the staff roll): no terrain, only its placed objects, where each is placed in the file (a cutscene's start; its
+       animation isn't played). Its extent: its objects' (below) */
     // placed objects (models), then their textures
     v->nmtex = 0; for (int i = 0; i < VOX_MAXMAT; i++) { v->partTex[i] = -1; v->waterBlend[i] = 0; } v->terrTex = 0;
     snprintf(v->dkbStg, sizeof v->dkbStg, "%s", stage);   // (the layer's stage file name: per-layer walk starts)
@@ -5821,12 +6139,55 @@ static int V3LoadDkbLayer(V3 *v) {
         if (BymlCount(&y, pl) > 0) { V3BymlVec(&y, BymlAt(&y, pl, 0), "Translate", v->dkbStart); v->dkbHaveStart = 1; } }
     if (!v->cancel) V3DkbObjects(v, p, &y, sc);
     if (!v->cancel) V3DkbSkyPut(v, p);
+    /* (.353) unticked at first by name (user 19:32, the Forest Layer): ForestLevelBioWaterSurface02 (a water sheet) and
+       SunbeamLightActor (the sunbeams) - the user's choice; every entry of theirs, whatever drew it */
+    for (int k = 0; k < p->nmat; k++) {
+        const char *mn = p->matName[k];
+        if (!strncmp(mn, "Object: ForestLevelBioWaterSurface02", 36) || !strncmp(mn, "Object: SunbeamLightActor", 25) || !strncmp(mn, "No model: Not found: SunbeamLightActor", 38)) p->startHidden[k] = 1;
+        // (.358: the Landfill's ArenaLevelModel02, 06 and 13 - user 21:57; the whole name, and its split-off entries)
+        static const char *const arena[3] = { "Object: ArenaLevelModel02", "Object: ArenaLevelModel06", "Object: ArenaLevelModel13" };
+        for (int z = 0; z < 3; z++) if (!strncmp(mn, arena[z], 25) && (mn[25] == 0 || mn[25] == ' ')) p->startHidden[k] = 1;
+        // (.359: the Groove's SoundLevelShadowModel00 - user 22:39)
+        if (!strncmp(mn, "Object: SoundLevelShadowModel00", 31) && (mn[31] == 0 || mn[31] == ' ')) p->startHidden[k] = 1;
+        // (.361: the Feast's MeltLevelModel61 and 96 - user 23:15)
+        if ((!strncmp(mn, "Object: MeltLevelModel61", 24) || !strncmp(mn, "Object: MeltLevelModel96", 24)) && (mn[24] == 0 || mn[24] == ' ')) p->startHidden[k] = 1;
+        // (.362: Planet Core's CoreLevelModel04 - user 23:43; not ticked for walking either)
+        if (!strncmp(mn, "Object: CoreLevelModel04", 24) && (mn[24] == 0 || mn[24] == ' ')) p->startHidden[k] = 1;
+        /* (.362) New Donk City (user 00:01): ticked at first - every CityLevelModelNN but 00, 09 and 21 (left as they were), and
+           DemoActorNDCFloatingDisplayLarge, NDCFloatingDisplayLarge, DemoActorCityLevelModel79 / 85 / BossStage, KingKRoolLv2,
+           KingKRoolNormalModel, CannonBarrelTarget - whatever unticked them before (their names, switches, demo actors) */
+        if (!strncmp(mn, "Object: CityLevelModel", 22) && mn[22] >= '0' && mn[22] <= '9' && mn[23] >= '0' && mn[23] <= '9' && (mn[24] == 0 || mn[24] == ' ')
+            && strncmp(mn + 22, "00", 2) && strncmp(mn + 22, "09", 2) && strncmp(mn + 22, "21", 2)) p->startHidden[k] = 0;
+        {   static const char *const ndc[] = { "DemoActorNDCFloatingDisplayLarge", "NDCFloatingDisplayLarge", "DemoActorCityLevelModel79",
+                "DemoActorCityLevelModel85", "DemoActorCityLevelModelBossStage", "KingKRoolLv2", "KingKRoolNormalModel", "CannonBarrelTarget",
+                "CityLevelDecoModel89" };   // (.363: user .362)
+            for (int z = 0; z < 9; z++) { size_t L = strlen(ndc[z]);
+                if (!strncmp(mn, "Object: ", 8) && !strncmp(mn + 8, ndc[z], L) && (mn[8 + L] == 0 || mn[8 + L] == ' ')) p->startHidden[k] = 0; } }
+    }
+    if (!okField) {                                              // (.347: no terrain - the objects' extent instead; .349: or none loaded)
+        for (size_t q = 0; q < p->ntv; q++) for (int k = 0; k < 3; k++) { float w = p->tv[q * 3 + k]; if (w < v->dkbFieldLo[k]) v->dkbFieldLo[k] = w; if (w > v->dkbFieldHi[k]) v->dkbFieldHi[k] = w; }
+        if (!p->ntv) { for (int k = 0; k < 3; k++) { v->dkbFieldLo[k] = -50; v->dkbFieldHi[k] = 50; } }
+        if (!ferr[0]) snprintf(ferr, sizeof ferr, "this stage has no terrain (no VoxelField) - only its placed objects are shown");
+        else { char t[300]; snprintf(t, sizeof t, "the voxel field isn't in the dump (%.120s) - the terrain is drawn from the stage's %d voxel shapes and parts instead; erase / dig shapes aren't cut away (in the list, unticked)", ferr, v->dkbVoxEd); snprintf(ferr, sizeof ferr, "%s", t); }
+    }
     free(v->dkbPreArc); free(v->dkbNatArc); v->dkbPreArc = v->dkbNatArc = NULL; v->dkbArcTried = 0;
     v->dkbNSlotC = 0;
     if (!v->cancel) v->dkbGameCol = V3DkbGameColours(v, p);
     if (!v->cancel && v->nmtex) V3LoadModelTextures(v);
     if (!v->cancel) V3DkbVoxTex(v, p);
     if (!v->cancel) V3DkbUntextured(v, p);
+    if (!v->cancel && v->dkbMv) {   /* (.344) materials found only as a field voxel's second material, or only in object layers every cell
+                                       of which went to another layer: listed too (nothing to draw - ticking them does nothing), named so */
+        VoxMatVol *mv = v->dkbMv;
+        for (int e = 0; e < p->nmat && e < VOX_MAXMAT; e++) {
+            if (p->matCount[e] || strncmp(p->matName[e], "Material: ", 10)) continue;
+            const char *suf = mv->blend[e] > 0 && mv->objHid[e] > 0 ? " (blended / inside)" : mv->blend[e] > 0 ? " (blended only)" : mv->objHid[e] > 0 ? " (inside other layers)" : NULL;
+            if (!suf) continue;
+            char nm[VOX_MATN]; snprintf(nm, sizeof nm, "%.*s%s", (int)(VOX_MATN - 1 - strlen(suf)), p->matName[e], suf);
+            snprintf(p->matName[e], VOX_MATN, "%s", nm);
+            p->matCount[e] = mv->blendN[e] ? mv->blendN[e] : 1;
+        }
+    }
     if (p->ttex) for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (p->ttex[t] >= v->nmtex || v->mtexTex[p->ttex[t]] < 0)) p->ttex[t] = 0xFFFF;   // (a texture not found: plain colour)
     {   size_t L = 0; v->dkbFigTxt[0] = 0;                           // the figures' plain parts, and why
         for (int f = 0; f < v->dkbNFigP; f++) { uint16_t sl = v->dkbFigP[f].sl; char w[200];
@@ -6084,6 +6445,7 @@ static void V3SetInfo(V3 *v, const wchar_t *t) {                  // the info bo
     SetWindowTextW(v->info, t);
     if (first > 0) SendMessageW(v->info, EM_LINESCROLL, 0, first);
 }
+static const wchar_t *V3W(const char *s);
 static void V3UpdateInfo(V3 *v) {
     wchar_t t[12288], a[64], b[64], c[64];
     if (!v->partOk) { V3SetInfo(v, v->status); return; }
@@ -6143,10 +6505,30 @@ static void V3UpdateInfo(V3 *v) {
             wchar_t nmTxt[260] = L"", nmMore[40] = L"", sfTxt[200] = L"none (no ProceduralPlacement file for this scenario)";
             if (v->dkbSurfFile) swprintf(sfTxt, 200, L"%d placed (%d models)%ls", v->dkbSurf, v->dkbSurfKinds, v->dkbSurfSkip ? L" - some left out (no model / too many to draw)" : L"");
             if (v->dkbNoModel) { swprintf(nmTxt, 260, L"%d (%d kinds", v->dkbNoModel, v->dkbNoModelKinds); swprintf(nmMore, 40, L" - in the list as No model)"); }
+            wchar_t blendTxt[1200] = L"";   // (.344) second (blended) materials, biggest first, and object layers wholly inside others
+            if (v->dkbMv) {
+                const VoxMatVol *mv = v->dkbMv; int used[VOX_MAXMAT] = { 0 }, o = 0, nb = 0;
+                for (int pass = 0; pass < 2; pass++) {
+                    const double *a = pass ? mv->objHid : mv->blend; int shown = 0; double rest = 0; int restN = 0;
+                    for (int e = 0; e < p->nmat && e < VOX_MAXMAT; e++) used[e] = 0;
+                    for (;;) {
+                        int best = -1; for (int e = 0; e < p->nmat && e < VOX_MAXMAT; e++) if (!used[e] && a[e] > 0 && (best < 0 || a[e] > a[best])) best = e;
+                        if (best < 0) break; used[best] = 1;
+                        if (shown < 10 && o < 1000) {
+                            const char *nm = p->matName[best] + 10; const char *c2 = strstr(nm, ": "); if (c2) nm = c2 + 2;
+                            if (!shown) o += swprintf(blendTxt + o, 1200 - o, pass ? L"\r\nVoxel object layers wholly inside other layers (m\x00B3): " : L"\r\nSecond (blended) materials in the terrain voxels, not drawn (m\x00B3): ");
+                            o += swprintf(blendTxt + o, 1200 - o, L"%ls%ls %.1f%ls", shown ? L", " : L"", V3W(nm), a[best], !pass && mv->first[best] <= 0 && mv->obj[best] <= 0 ? L" (only blended)" : L"");
+                            shown++; nb++;
+                        } else { rest += a[best]; restN++; }
+                    }
+                    if (restN && o < 1100) o += swprintf(blendTxt + o, 1200 - o, L" and %d more (%.1f)", restN, rest);
+                }
+                (void)nb;
+            }
             swprintf(t, 12288, L"Layer map: %hs\r\nSize: %.0f \x00D7 %.0f \x00D7 %.0f   Voxel fields: %d (Voxel\\Const\\%hs)%hs%hs\r\n"
-                              L"Bananas: %d (%d places)   Fossils: %d\r\nObjects: %d placed (%d models; %d only inside other objects' links)%ls%ls%ls\r\nSurface objects (grass, flowers, small rocks): %ls\r\nMaterial colours from the game: %d   Material changes on placed voxel parts: %d (%d voxels)\r\nWithout a texture: %d%hs%hs%hs%hs%hs%hs\r\nVertices: %ls   Triangles: %ls\r\nTriangles shown: %ls\r\n%ls",
+                              L"Bananas: %d (%d places)   Fossils: %d\r\nObjects: %d placed (%d models; %d only inside other objects' links)%ls%ls%ls\r\nSurface objects (grass, flowers, small rocks): %ls\r\nMaterial colours from the game: %d   Material changes on placed voxel parts: %d (%d voxels)%ls\r\nWithout a texture: %d%hs%hs%hs%hs%hs%hs\r\nVertices: %ls   Triangles: %ls\r\nTriangles shown: %ls\r\n%ls",
                      sl, p->ntv ? hi[0] - lo[0] : 0, p->ntv ? hi[1] - lo[1] : 0, p->ntv ? hi[2] - lo[2] : 0, v->dkbNF, v->dkbVox,
-                     v->dkbErr[0] ? "\r\nMissing: " : "", v->dkbErr, v->dkbBanW, v->dkbBan, v->dkbFos, v->dkbObj, v->dkbObjModels, v->dkbLinkedObj, nmTxt[0] ? L"; without a model file: " : L"", nmTxt, nmMore, sfTxt, v->dkbGameCol, v->dkbRainN, v->dkbRained, v->dkbNUntex, v->dkbNUntex ? " - " : "", v->dkbUntex, v->dkbNReplMiss ? "\r\nVoxel material for a part not found: " : "", v->dkbReplMiss, v->dkbFigTxt[0] ? "\r\nFigure parts drawn plain / fitted: " : "", v->dkbFigTxt, tv, tt, v->haveMesh ? c : L"-", v->status);
+                     v->dkbErr[0] ? (v->dkbNF ? "\r\nMissing: " : "\r\nNote: ") : "", v->dkbErr, v->dkbBanW, v->dkbBan, v->dkbFos, v->dkbObj, v->dkbObjModels, v->dkbLinkedObj, nmTxt[0] ? L"; without a model file: " : L"", nmTxt, nmMore, sfTxt, v->dkbGameCol, v->dkbRainN, v->dkbRained, blendTxt, v->dkbNUntex, v->dkbNUntex ? " - " : "", v->dkbUntex, v->dkbNReplMiss ? "\r\nVoxel material for a part not found: " : "", v->dkbReplMiss, v->dkbFigTxt[0] ? "\r\nFigure parts drawn plain / fitted: " : "", v->dkbFigTxt, tv, tt, v->haveMesh ? c : L"-", v->status);
             V3SetInfo(v, t); return;
         }
         swprintf(t, 1600, L"Collision mesh (Phive / Havok %hs)\r\nSize: %.1f \x00D7 %.1f \x00D7 %.1f   %ls: %d\r\n"
@@ -7426,9 +7808,16 @@ static float g_walkSpdOther; static int g_walkSkyOn; static unsigned char g_walk
 static int V3DkbHilltop(const V3 *v) { return !strncmp(v->dkbSky, "HillLevel", 9); }   // (the Hilltop layer: its sky model is HillLevelSky00)
 static void V3WalkStartDkb(V3 *v) {
     VoxPart *p = &v->part;
-    if (!v->haveMesh || !v->partOk || v->thread || !p->tv || !(v->dkbFieldHi[0] > v->dkbFieldLo[0])) {
+    /* (.351) the layer's extent (what "fell out of the layer" is measured by) came from the terrain fields' triangles only:
+       a stage whose fields gave none here (IntervalSkyDivingBossStage - the box wouldn't stay ticked, user 17:43) had no
+       extent, and walking was refused without a word. Now: from everything drawn, and a message if there's nothing */
+    if (!v->thread && p->tv && p->ntv && !(v->dkbFieldHi[0] > v->dkbFieldLo[0]))
+        for (size_t q = 0; q < p->ntv; q++) for (int k = 0; k < 3; k++) { float w = p->tv[q * 3 + k]; if (w < v->dkbFieldLo[k]) v->dkbFieldLo[k] = w; if (w > v->dkbFieldHi[k]) v->dkbFieldHi[k] = w; }
+    if (!v->haveMesh || !v->partOk || v->thread || !p->tv || !p->ntv || !(v->dkbFieldHi[0] > v->dkbFieldLo[0])) {
         SendMessageW(v->walkCb, BM_SETCHECK, BST_UNCHECKED, 0);
         if (v->thread) MessageBoxW(v->wnd, L"Wait for the layer to finish loading first.", L"Walk the layer", MB_OK | MB_ICONINFORMATION);
+        else { wchar_t m[300]; swprintf(m, 300, L"There's nothing to walk on in this view (%ls).", !v->partOk ? L"the layer didn't load" : !p->tv || !p->ntv ? L"no terrain or models were drawn" : L"no extent");
+            MessageBoxW(v->wnd, m, L"Walk the layer", MB_OK | MB_ICONINFORMATION); }
         return;
     }
     HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
@@ -7479,7 +7868,18 @@ static void V3WalkStartDkb(V3 *v) {
                                                         //  banana mine, moon - user's choice)
                 int fv2 = !strncmp(mn, "Object: IslandLevelDistantView01", 32)
                        || (!strncmp(mn, "Object: GroundLevelOnOffDistantView0", 36) && mn[36] >= '2' && mn[36] <= '5')
-                       || !strncmp(mn, "Object: LakeLevelDistantView10", 30) || !strncmp(mn, "Object: LakeLevelOnOffDistantView00", 35);   // (.333: the Lagoon's cloud sea and monkey islands - user)
+                       || !strncmp(mn, "Object: LakeLevelDistantView10", 30) || !strncmp(mn, "Object: LakeLevelOnOffDistantView00", 35)   // (.333: the Lagoon's cloud sea and monkey islands - user)
+                       /* (.353) the Forest, Freezer and Divide layers' backdrops (user 19:46: in the game they hide most of the sky):
+                          ForestLevelOnOffDistantView00-05, IceLevelOnOffDistantView00-02, BranchLevelDistantView00 / 01. Not
+                          ForestLevelDistantView00-03: named 遠景_…_影専用 = backdrop, for shadows only (not seen) */
+                       || (!strncmp(mn, "Object: ForestLevelOnOffDistantView", 35) && strncmp(mn + 35, "01", 2) && strncmp(mn + 35, "03", 2))   // (.354: not 01 / 03 - the middle and lower levels' backdrops, rock that covers other floors; user .353)
+                       || (!strncmp(mn, "Object: IceLevelOnOffDistantView", 32) && !strstr(mn, "(abyss)"))
+                       || !strncmp(mn, "Object: BranchLevelDistantView", 30)
+                       || !strncmp(mn, "Object: StormLevelOnOffDistantView00", 36) || !strncmp(mn, "Object: StormLevelOnOffDistantView01", 36)   // (.358: the Tempest's backdrops - user 21:45)
+                       || (!strncmp(mn, "Object: MeltLevelOnOffDistantView0", 34) && mn[34] >= '0' && mn[34] <= '4' && mn[34] != '2')   // (.361: the Feast's backdrops 00-04 but not 02, the abyss - user 23:15 / 23:18)
+                       || !strncmp(mn, "Object: CoreLevelOnOffDistantView00", 35) || !strncmp(mn, "Object: CoreLevelOnOffDistantView01", 35)   // (.362: Planet Core's backdrops - user 23:43)
+                       || !strncmp(mn, "Object: CityLevelDistantView00", 30) || !strncmp(mn, "Object: CityLevelDistantView07", 30)   // (.362: New Donk City's - user 00:01)
+                       || !strncmp(mn, "Object: WildLevelDistantView08", 30) || !strncmp(mn, "Object: WildLevelDistantView11", 30);   // (.356: the Canyon's ceiling clouds, and a small lid)   // (.357's Canyon cloud sea taken out again in .358 - it covered the lower floors)
                 if (fv2 && v->hidden[e]) { v->hidden[e] = 0; g_walkFarOn[e] = 1; any = 1; } }
         if (any) { V3FillList(v); V3RequestBuild(v); } }
     SendMessageW(v->collCb, BM_SETCHECK, v->wColl ? BST_CHECKED : BST_UNCHECKED, 0); ShowWindow(v->collCb, SW_SHOW);
@@ -7761,6 +8161,17 @@ static void V3Render(V3 *v) {
         if (V3IsDkbLayer(v) && v->dkbSkyR > 0 && v->dkbSkyE >= 0 && v->dkbSkyE < VOX_MAXMAT && !v->hidden[v->dkbSkyE]) {   // DKB: the sky's far side
             float dx = v->wpos[0] - v->dkbSkyC[0], dy = v->wpos[1] - v->dkbSkyC[1], dz = v->wpos[2] - v->dkbSkyC[2];
             float g = sqrtf(dx * dx + dy * dy + dz * dz) + v->dkbSkyR * 1.05f + 10; if (g > farp) farp = g;
+        }
+        /* (.362) and the backdrops (the "DistantView" entries, while ticked): the Feast has no sky - its rock-salt dome,
+           MeltLevelOnOffDistantView01, 4.6 km round, is its sky - and the walk's far limit (the layer's size) cut through the
+           dome: a grey patch, the empty background, following the view (user 23:27). Their farthest point from 0,0,0, once */
+        if (V3IsDkbLayer(v)) {
+            if (v->dkbFarR == 0) { float R2 = 0; static unsigned char isFar[VOX_MAXMAT];
+                for (int e = 0; e < v->part.nmat && e < VOX_MAXMAT; e++) isFar[e] = strstr(v->part.matName[e], "DistantView") != NULL;
+                if (v->part.tvm) for (size_t q = 0; q < v->part.ntv; q++) { unsigned e = v->part.tvm[q]; if (e >= VOX_MAXMAT || !isFar[e]) continue;
+                    const float *x = v->part.tv + q * 3; float r = x[0] * x[0] + x[1] * x[1] + x[2] * x[2]; if (r > R2) R2 = r; }
+                v->dkbFarR = R2 > 0 ? sqrtf(R2) : -1; }
+            if (v->dkbFarR > 0) { float g = sqrtf(v->wpos[0] * v->wpos[0] + v->wpos[1] * v->wpos[1] + v->wpos[2] * v->wpos[2]) + v->dkbFarR * 1.05f + 10; if (g > farp) farp = g; }
         }
         if (nearp < 0.02f) nearp = 0.02f;
         float fy = nearp * 0.62f, fx = fy * w / h;          // ~64 degree vertical field of view (a game's view)
@@ -9888,7 +10299,13 @@ static void V3DkbListNear(V3 *v, const float P[3]) {
             char en[VOX_MATN];
             if (!strncmp(nm, "Bananamond", 10) || !strncmp(nm, "Fossil", 6)) snprintf(e->kind, sizeof e->kind, "[drawn: Collectable (if in the game's list for this stage)]");
             else if (strstr(nm, "ManualPlacement")) snprintf(e->kind, sizeof e->kind, "[not drawn: an editor guide]");
-            else if (!strncmp(nm, "Placeholder", 11)) snprintf(e->kind, sizeof e->kind, "[drawn: Surface object (from the surface placement file)]");
+            else if (!strncmp(nm, "Placeholder", 11)) {   // (.355: say whether it really was drawn - PlaceholderForestLevelSurfaceObj19, user 20:14)
+                snprintf(en, sizeof en, "Surface object: %.46s", nm + 11);
+                if (V3EntryNamed(v, en) >= 0) {   // (.356: and where it is in the list - grouped with its kind's others: user .355 couldn't find it)
+                    char grp[VOX_MATN]; if (V3SubOf(en, grp)) snprintf(e->kind, sizeof e->kind, "[drawn: %s - inside the list group \"%s\"]", en, grp);
+                    else snprintf(e->kind, sizeof e->kind, "[drawn: %s]", en); }
+                else if (v->dkbSurfFile) snprintf(e->kind, sizeof e->kind, "[not drawn: its kind was left out of the surface objects (%s) - too many to draw at this resolution, or no model; try a higher resolution]", en);
+                else snprintf(e->kind, sizeof e->kind, "[not drawn: a surface object, and this scenario has no surface placement file]"); }
             else if (li == 3 && !V3BymlBool(&y, o, "IsCreateActor", 0)) snprintf(e->kind, sizeof e->kind, "[drawn: baked into the terrain field]");
             else if (li >= 4) snprintf(e->kind, sizeof e->kind, "[not drawn: %s]", li == 4 ? "an area" : li == 5 ? "a player start" : "a debug point");
             else if ((snprintf(en, sizeof en, "Object: %.54s", nm), V3EntryNamed(v, en) >= 0) || (snprintf(en, sizeof en, "Object: %.24s (cloud material holder)", nm), V3EntryNamed(v, en) >= 0) || (snprintf(en, sizeof en, "Object: %.24s (material holder)", nm), V3EntryNamed(v, en) >= 0)) snprintf(e->kind, sizeof e->kind, "[drawn: %s]", en);
@@ -10381,6 +10798,37 @@ static void V3EntryTipEx(V3 *v, int row, wchar_t *out, int n, int maxNames) {
     if (lm < 0) { int g = -1 - lm; swprintf(out, n, L"%ls: %d entries - open the group to see each one's game name (right-click: all of them, to copy)", V3W(v->grpName[g]), v->grpN[g]); return; }
     V3EntryTipId(v, lm, out, n, maxNames);
 }
+/* (.344) a DKB voxel material's label and type from its Voxel\VoxelMaterial\<name>.vmat (a SARC holding
+   <name>.al__VoxelMaterial.bgyml: Label - Japanese, e.g. 【貯水湖の階層】土01_珊瑚 - and MaterialType), with our English for
+   the label. Remembered per name; NULL if there's no such file (placement names, objects' own layers) */
+typedef struct { const char *want; char jp[160]; char type[40]; int ok; } V3VmatFind;
+static int V3VmatLabCb(const char *name, const unsigned char *d, size_t n, void *u) {
+    V3VmatFind *f = (V3VmatFind *)u;
+    if (!strstr(name, ".al__VoxelMaterial.bgyml")) return 0;
+    Byml y; BymlNode r = BymlOpen(&y, d, n);
+    const char *lb = BymlStr(&y, BymlGet(&y, r, "Label")), *mt = BymlStr(&y, BymlGet(&y, r, "MaterialType"));
+    if (lb) { snprintf(f->jp, sizeof f->jp, "%s", lb); f->ok = 1; }
+    if (mt) V3DkbBase(mt, f->type, sizeof f->type);
+    return 1;
+}
+static const struct V3MatLab *V3MatLabel(V3 *v, const char *entry) {
+    if (strncmp(entry, "Material: ", 10)) return NULL;
+    const char *nm = entry + 10, *c; while ((c = strstr(nm, ": ")) != NULL) nm = c + 2;     // the last part: the game's material name
+    char key[48]; snprintf(key, sizeof key, "%s", nm); char *sp = strstr(key, " ("); if (sp) *sp = 0;
+    int dig = 0; for (const char *q = key; *q; q++) { if (*q >= '0' && *q <= '9') dig = 1; if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9'))) return NULL; }
+    if (!dig || !key[0]) return NULL;
+    for (int i = 0; i < v->nMatLab; i++) if (!strcmp(v->matLab[i].nm, key)) return v->matLab[i].jp[0] ? &v->matLab[i] : NULL;
+    if (v->nMatLab >= v->capMatLab) { int nc = v->capMatLab ? v->capMatLab * 2 : 64; struct V3MatLab *x = (struct V3MatLab *)realloc(v->matLab, nc * sizeof *x); if (!x) return NULL; v->matLab = x; v->capMatLab = nc; }
+    struct V3MatLab *L = &v->matLab[v->nMatLab++]; memset(L, 0, sizeof *L); snprintf(L->nm, sizeof L->nm, "%s", key);
+    wchar_t rel[160], f[1024]; swprintf(rel, 160, L"Voxel\\VoxelMaterial\\%hs.vmat.zs", key);
+    if (!V3DkbFile(v, rel, f)) return NULL;
+    size_t n; unsigned char *b = V3ReadUnz(f, &n); if (!b) return NULL;
+    V3VmatFind q; memset(&q, 0, sizeof q); q.want = key; ArcSarcEach(b, n, V3VmatLabCb, &q); free(b);
+    if (!q.ok) return NULL;
+    snprintf(L->jp, sizeof L->jp, "%s", q.jp); snprintf(L->type, sizeof L->type, "%s", q.type);
+    DkbJpLabel(L->jp, L->en, sizeof L->en);
+    return L;
+}
 // one entry's game names (lm: its part entry)
 static void V3EntryTipId(V3 *v, int lm, wchar_t *out, int n, int maxNames) {
     out[0] = 0; VoxPart *p = &v->part;
@@ -10425,6 +10873,19 @@ static void V3EntryTipId(V3 *v, int lm, wchar_t *out, int n, int maxNames) {
         if (shown < maxNames && o < n - 120) { o += swprintf(out + o, n - o, L"%ls  (%d placed)\n", V3W(e->nm), e->count); shown++; } else more++;
     }
     if (more) o += swprintf(out + o, n - o, L"... and %d more\n", more);
+    if (V3IsDkbLayer(v) && !strncmp(nm, "Material: ", 10) && o < n - 700) {   // (.344) the material's label from the game, and our English
+        const struct V3MatLab *L = V3MatLabel(v, nm);
+        if (L) { if (!o) o += swprintf(out + o, n - o, L"%ls\n", V3W(nm));
+                 o += swprintf(out + o, n - o, L"%ls\n%ls (our translation)%ls%ls\n", V3W(L->jp), V3W(L->en), L->type[0] ? L"; material type: " : L"", V3W(L->type)); }
+    }
+    if (v->dkbMv && V3IsDkbLayer(v) && !strncmp(nm, "Material: ", 10) && o < n - 400) {   // (.344) how much of it the layer holds
+        const VoxMatVol *mv = v->dkbMv;
+        if (!o) o += swprintf(out + o, n - o, L"%ls\n", V3W(nm));
+        o += swprintf(out + o, n - o, L"In this layer (m\x00B3, voxels \x00D7 their size): %.1f as terrain voxels; %.1f as a terrain voxel's second (blended) material - not drawn; %.1f in voxel objects' layers%ls",
+                      mv->first[lm], mv->blend[lm], mv->obj[lm], mv->objHid[lm] > 0 ? L" (" : L"");
+        if (mv->objHid[lm] > 0) o += swprintf(out + o, n - o, L"%.1f of it in layers wholly inside other layers)", mv->objHid[lm]);
+        o += swprintf(out + o, n - o, L"\n");
+    }
     if (!o) swprintf(out, n, L"%ls", V3W(nm));
     else if (o > 0 && out[o - 1] == L'\n') out[o - 1] = 0;
 }
@@ -11641,7 +12102,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (int a = 0; a < v->nAtt; a++) BfSkelAnimFree(&v->att[a].anim);
         for (int i = 0; i < v->nAttFile; i++) BfAnimFileFree(&v->attFile[i]);
         // (the GL child's DC and the list's image list go away with those windows)
-        free(v->mtexName); free(v->mtexTex); free(v->mtexBig); free(v->dkbSrc); free(v->dkbPreArc); free(v->dkbNatArc);   // (.339: these were left behind at close)
+        free(v->mtexName); free(v->mtexTex); free(v->mtexBig); free(v->dkbSrc); free(v->dkbPreArc); free(v->dkbNatArc); free(v->dkbMv); free(v->matLab);   // (.339: these were left behind at close)
         VoxFreePart(&v->part);
         free(v);
         return DefWindowProcW(hwnd, msg, wp, lp);

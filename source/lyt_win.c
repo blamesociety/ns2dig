@@ -11,6 +11,7 @@ void UiSkinWindow(HWND top);
 #include <math.h>
 #include <stdio.h>
 #include <GL/gl.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 #include "arc_util.h"
 #include "tex_core.h"
 #include "lyt_core.h"

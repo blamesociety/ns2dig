@@ -16,8 +16,9 @@ void UiSkinWindow(HWND top);
 #define COBJMACROS
 #include <objbase.h>
 #include <wincodec.h>
+#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 
-// JPEG / PNG (e.g. Mario Kart World control\icon_<language>.dat) -> "NSDIGIMG" + width + height + RGBA, using
+// JPEG / PNG / GIF (e.g. Mario Kart World control\icon_<language>.dat) -> "NSDIGIMG" + width + height + RGBA, using
 // Windows' own picture decoder (WIC). NULL if it can't be decoded.
 static const GUID kClsWicFactory = { 0xcacaf262, 0x9370, 0x4615, { 0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a } };
 static const GUID kIidWicFactory = { 0xec5ec8a9, 0xc395, 0x4314, { 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70 } };
@@ -110,10 +111,10 @@ static unsigned char *TvLoadBytes(const wchar_t *path, const char *inner, size_t
         if (!tdesc[0]) snprintf(tdesc, tdn, "debug font");
         b = img; n = (size_t)side * side * 4;
     }
-    if (n > 8 && (!memcmp(b, "\xff\xd8\xff", 3) || !memcmp(b, "\x89PNG\r\n\x1a\n", 8))) {   // JPEG / PNG picture
+    if (n > 8 && (!memcmp(b, "\xff\xd8\xff", 3) || !memcmp(b, "\x89PNG\r\n\x1a\n", 8) || !memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) {   // JPEG / PNG / GIF picture (a GIF: its first frame)
         size_t pn = 0; char e2[200] = "";
         unsigned char *img = TvPictureToImg(b, n, &pn, e2, sizeof e2);
-        snprintf(tdesc, tdn, "%s picture", b[0] == 0xff ? "JPEG" : "PNG");
+        snprintf(tdesc, tdn, "%s picture", b[0] == 0xff ? "JPEG" : b[0] == 'G' ? "GIF (first frame)" : "PNG");
         free(b);
         if (!img) { snprintf(err, errn, "%s", e2); return NULL; }
         b = img; n = pn;

@@ -37,6 +37,8 @@ typedef struct {
     char shapeFull[256][96];     // model: each part's full shape name (matName is cut to 39 characters)
     char matFull[256][96];       // model: each part's material name in full
     uint64_t matCount[VOX_MAXMAT];      // solid-or-surface voxels per material
+    uint64_t mat2Count[256];            // (.344) field: voxels where this is the second material (and not the first)
+    uint64_t rawCount[256];             // (.344) voxel object: cells each layer fills before overlaps are settled
     uint64_t solid, surface;
     int isObject;                // loaded from VGEOB layers (voxel object) instead of a terrain part
     float cell;                  // object: CellSize
@@ -161,7 +163,7 @@ static int VoxLoad(VoxPart *p, const VOXCHAR *dir) {
             f[v] = tmp[v * s];
             unsigned char a = tmp[v * s + 1], b = tmp[v * s + 2];
             m[v] = a ? a : b;
-            if (f[v]) { p->matCount[m[v]]++; if (f[v] == 255) p->solid++; else p->surface++; }
+            if (f[v]) { p->matCount[m[v]]++; if (f[v] == 255) p->solid++; else p->surface++; if (a && b && b != a) p->mat2Count[b]++; }
         }
         p->fill[i] = f; p->mat[i] = m; p->nblocks++;
     }
@@ -290,6 +292,7 @@ static int VoxLoadObjectG(VoxPart *p, const VOXCHAR *archive, double gx, double 
             pos += VoxRd32(q + 1);
             uint64_t cnt = (uint64_t)VoxRd32(q + 5) + 1;
             int fv = binGrid ? (v == 0 ? 255 : 0) : 127 - v; if (fv < 0) fv = 0; if (fv > 255) fv = 255;
+            if (fv > VOX_ISO_INT) { uint64_t left = total > pos ? total - pos : 0; p->rawCount[id] += cnt < left ? cnt : left; }
             for (uint64_t c = 0; c < cnt && pos < total; c++, pos++) {
                 if (!fv) continue;
                 int x = (int)(pos % p->nx), y = (int)((pos / p->nx) % p->ny), zz = (int)(pos / ((uint64_t)p->nx * p->ny));
@@ -367,10 +370,14 @@ static int VoxLayerGrow(VoxPart *p, size_t addV, size_t addT) {
     if (p->ttex) { if (!VoxLGrow(p, 6, (void **)&p->ttex, nt, 2)) return 0; for (size_t k = 0; k <= addT; k++) p->ttex[p->nti + k] = 0xFFFF; }
     return ok;
 }
+/* (.344) how much of each material a DKB layer holds, by list entry, in cubic metres (voxels x the voxel's size):
+   first = a field voxel's material; blend = a field voxel's second material (where two blend - not drawn: the first
+   one is); obj = cells voxel objects' layers fill; objHid = those of layers left with no cell after overlaps */
+typedef struct { double first[VOX_MAXMAT], blend[VOX_MAXMAT], obj[VOX_MAXMAT], objHid[VOX_MAXMAT]; uint64_t blendN[VOX_MAXMAT]; } VoxMatVol;
 // one field: loaded, meshed (lod 1 full / 2 half) and placed. 0 = failed (err says why)
 // (keep: when not NULL, the loaded field is handed back (*keep, the caller frees it) with its entry per material in
 //  keepEnt[256] - the DKB layer map samples it to coat voxel objects with the field's thin grass / soil skin)
-static int VoxLayerAddField(VoxPart *p, const VOXCHAR *dir, const float T[3], const float Rd[3], int lod, volatile long *cancel, char *err, size_t en, VoxPart **keep, int *keepEnt) {
+static int VoxLayerAddField(VoxPart *p, const VOXCHAR *dir, const float T[3], const float Rd[3], int lod, volatile long *cancel, char *err, size_t en, VoxPart **keep, int *keepEnt, VoxMatVol *mv) {
     VoxPart *q = (VoxPart *)calloc(1, sizeof(VoxPart));
     if (!q) { snprintf(err, en, "Out of memory."); return 0; }
     if (!VoxLoad(q, dir)) { snprintf(err, en, "%s", q->err); VoxFreePart(q); free(q); return 0; }
@@ -386,6 +393,18 @@ static int VoxLayerAddField(VoxPart *p, const VOXCHAR *dir, const float T[3], co
         snprintf(nm, sizeof nm, "Material: %s: %s", g, gm);
         ent[i] = VoxEntryNamed(p, nm);
         if (ent[i] >= 0) p->matCount[ent[i]] += q->matCount[i];
+    }
+    if (mv) {   // (.344) volumes: first material, and second materials (an entry is made for one that's never first: no triangles)
+        double vol = fabs((double)q->scale[0] * q->scale[1] * q->scale[2]);
+        for (int i = 0; i < 256; i++) {
+            if (q->matCount[i] && ent[i] >= 0) mv->first[ent[i]] += (double)q->matCount[i] * vol;
+            if (!q->mat2Count[i]) continue;
+            char g[48], nm[VOX_MATN], gm[48];
+            if (i < q->nmat && q->matName[i][0]) snprintf(gm, sizeof gm, "%s", q->matName[i]); else snprintf(gm, sizeof gm, "material %d", i);
+            VoxDkbGroup(gm, g, sizeof g); snprintf(nm, sizeof nm, "Material: %s: %s", g, gm);
+            int e = ent[i] >= 0 ? ent[i] : VoxEntryNamed(p, nm);
+            if (e >= 0) { mv->blend[e] += (double)q->mat2Count[i] * vol; mv->blendN[e] += q->mat2Count[i]; }
+        }
     }
     int other = -1;
     float M[9]; VoxRotDeg(Rd, M);

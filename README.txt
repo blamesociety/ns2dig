@@ -34,9 +34,8 @@ BOOKMARKS
   it replaced the Hilltop Layer map, which is taken out once). Every other layer is in its sublayer box.
 
 EXTRACT
-  If your ROM dump is in NUP format then use https://github.com/a55uka/nup to extract it first.
-  Choose a RomFS folder, or the top folder of a dump (base, updates and dlc are all
-  scanned into one tree),
+  Choose a RomFS folder, the top folder of a dump, or a NUP file (.nup) - Browse asks which (base, updates and
+  dlc are all scanned into one tree),
   type a scan name (e.g. "Update" or "DLC"), click Extract. Each scan is saved in
   output\<scan name>\ next to the EXE.
   While extracting, the Extract button becomes Stop: it finishes the current file and stops,
@@ -49,6 +48,29 @@ EXTRACT
   Switch executables (exefs/main etc.) are decompressed and every readable text string
   is listed with its memory address in <name>.json - search it like any other file.
   Tip: extract base game, update and DLC as separate scans.
+
+NUP FILES (.nup)
+  A NUP file (github.com/a55uka/nup: one file holding a game's base, its updates and its DLC, already decrypted) is
+  read in place - there's no need to unpack it first, and it stays unchanged. Inside, the app sees the same layout as
+  an unpacked dump: base\..., updates\<version>\..., dlc\<title id>\<n>\... - so scans, 3D views and everything else
+  work as with a dump folder. Version 1 of the format is read (files stored raw or with zstd).
+  Our choices, not the format's: the folder names above are the layout the format's own packer reads and its unpacker
+  writes (n counts a title's DLC from 0); names match without regard to case, as Windows file names do; the archive's
+  table-of-contents checksum isn't checked (every offset and size is checked against the file instead). When the app
+  opens a file inside the archive it unpacks just that file into a temporary file (in %TEMP%\ns2dig_nup) that Windows
+  deletes when the app closes it. The spec's table of record fields puts the 64-bit fields of the package and file
+  records off their natural boundaries; real .nup files (made by the format's tools) have them on natural boundaries
+  (a file record: name, size, data offset, stored size, SHA-256, codec). Real files are read that way first, and files
+  laid out exactly as the spec's table second - whichever makes every record check out.
+  A NUP also holds the package's own files beside exefs and romfs, which are read too: control\control.nacp (game
+  details: name and publisher in each language, version, IDs), meta\*.cnmt (the content list: whether the package is
+  the game, an update or DLC, its title ID and version, and the content archives it was made of - laid out like a Switch 1
+  content meta, so the content-type names are the Switch 1 ones), logo\ pictures (PNG, and the GIF startup animation:
+  frames and length are listed; the Textures button shows its first frame) and the legal / support pages' PNG and JPEG
+  pictures (Textures button).
+  "Open ROM" on something inside a NUP: Explorer can't look inside the archive, so that file (or folder) is unpacked
+  into a temporary folder that mirrors its place in the archive (%TEMP%\ns2dig_nup\open\<archive name>\...) and shown
+  there; a folder over 200 MB asks first. The temporary folder is emptied when ns2dig closes.
 
 BROWSE
   The tree on the left shows the current scan; click a file to view its JSON.
@@ -768,6 +790,13 @@ VOXEL TERRAIN
   The batch writes batch_log.txt into the folder: one line per item (saved or not, the memory the program is using
   afterwards, the GDI and USER handles in use, the file, and why if it wasn't saved). It stops by itself when the
   computer gets low on memory (under 1.5 GB free or 90% in use), or when 10 in a row couldn't be saved.
+  The same menu has "Export sounds as WAV..." and "Export videos as WebM..." for the selected sound files (.bwav /
+  .bars) and videos (.webm), greyed when none are selected. No window opens: each file is written straight into the
+  folder you choose - every sound of a file as a WAV (named as the sound player's "Save as WAV..." names it: a .bars
+  sound by its own name, a .bwav by its file's; a .bars sound that holds only the start gets its full sound from the
+  Stream folder, as the player plays it), each video as the game's own WebM, not re-encoded. Files of the same name
+  are replaced. Sounds and videos inside an archive are left out (the players only read loose files). It writes
+  batch_log.txt, and stops on low memory or 10 failures in a row, as above.
   "Height map" (the world's terrain view only): the whole world's heights stitched from every .hght tile into one
   16-bit greyscale PNG - choose 4096, 8192, 16384 or full detail (the finest tiles' spacing, ~0.49 units a pixel;
   very large and slow). The game's own height values (0-65535 = 0 to 2000 units), column 0 = the smallest x, row 0
@@ -807,9 +836,31 @@ VOXEL TERRAIN
   archive folder, then "3D view" (or right-click > "Open 3D view of this voxel object"). Each
   .vgeob layer (Rock_Type_.., Soil_Type_.., Dummy000...) shows as one material. The grid size comes
   from Voxel\Geometry\<name>.alsarc.zs in the same scan, so that folder needs to be extracted too.
+  Some of these archives also hold a .hgeob file: the object's surface as edge crossings with a normal at each
+  (Hermite data - what a mesh with sharp edges is built from). The extractor reads it into JSON (how many surface
+  cells and crossings); the 3D view still builds the surface from the .vgeob files.
 
   Layer maps (Donkey Kong Bananza): select a stage's placement file, romfs\StageData\<stage>.alsarc.zs
-  (e.g. HillLevelStage.alsarc.zs - the folder or the .byml inside), then "3D view". The whole layer
+  (e.g. HillLevelStage.alsarc.zs - the folder or the .byml inside), then "3D view". Any file in StageData opens this
+  way, cutscenes (Demo...) and prefabs too. Those have no terrain (no VoxelField): only their placed objects are shown,
+  each where the file places it. A cutscene's actors and scenery are its DemoObjList; the file puts every one of them at
+  0, 0, 0 (where each really stands comes from the cutscene's animation, which isn't read), so they're drawn on top of
+  each other there. The cutscene itself (its animations and
+  camera moves) isn't played. The info box says "Note: this stage has no terrain".
+  About 110 stages (challenge, Versus and Bonus stages, e.g. AppearLavaStage) name a voxel field that isn't in the dump
+  (no Voxel\Const folder for it): the game builds their terrain when the stage loads, from the stage's VoxelObjList.
+  For those the app draws that list instead - its "write" shapes (CubeWrite, HexPrismWrite...) as solid shapes the size
+  of their Scale in their MaterialType's colour (a box for a cube; anything else as a cylinder - our stand-in), and its
+  voxel parts. Its erase / dig shapes (CubeErase, SphereDig...) are NOT cut away - they're in the list as "Not applied:
+  ...", unticked, so you can see where they would cut. So the terrain is approximate; the info box says so.
+  Some enemies are a model on a voxel body whose size the game sets from the placement (their pack's voxel part says
+  IsAssignSizeByProgram - e.g. BattanWall). For those the Scale is the body's size: the model is drawn at its own size
+  and the body as a box that size, standing on the placement point, in its MaterialType's colour (listed as
+  "Object: <name> (voxel body)"). Where the model sits on the body is our reading.
+  A voxel part whose pack says the game generates its shape (InitShapeType Primitive, PrimitiveType Cylinder / Box -
+  e.g. the Canyon's turning rock pillars, WildLevelFragmentRotateParts00 / 01) is drawn as that shape the size of its
+  Scale, standing on its placement point - even when a voxel object of the same name is in the dump (that one is the
+  editor's stand-in, labelled unused). The size and where it stands are our reading. The whole layer
   opens in one piece:
     - the terrain: every voxel field the stage places (Voxel\Const\<scenario>\<field>), each at its
       place and turn from the stage file. The game has already built the layer's pieces, digs and
@@ -820,6 +871,18 @@ VOXEL TERRAIN
     - the list has three categories: Material, Collectable and Object (Surface object too, when the layer has
       them). Right-click a category or sub-category for everything it draws: each entry with the game names
       of what it draws, in a window you can copy from (as for a single entry).
+    - How much of each material the layer holds: hover over a Material entry for its volume in m³ (voxels times
+      their size, in game units): as terrain voxels, as a terrain voxel's second material, and in voxel objects'
+      layers. Each terrain voxel holds a material and most hold a second one too; only the first is drawn. The info box lists the second materials, biggest first, and voxel-object layers left
+      with no cell of their own (another layer fills the same place). A material found only that way is in the list
+      as "(blended only)" or "(inside other layers)" - there's nothing of it to draw, so ticking it changes nothing.
+      Our reading: what the second material is for isn't known - two of Lagoon's biggest second materials are
+      labelled in the game's files "for adjusting priority" and "high priority", so it may decide which material
+      shows where two meet. The volumes count every voxel that holds some material, not how full it is.
+    - Hovering over a Material entry also shows the material's own label from the game (its
+      Voxel\VoxelMaterial\<name>.vmat: e.g. 【貯水湖の階層】土01_珊瑚), our English for it ("[Reservoir layer] soil01,
+      coral") and its material type. The English is ours: a word-for-word table of the words these labels use
+      (dkb_jp.h), with the layers named literally (Reservoir layer = Lagoon); a word not in the table is left in Japanese.
     - Material groups the game's materials under plain names - Gold (Money...), Dirt (Soil...),
       Wood (Tree...), Boom rock (Bomb...), Water (Water / HardWater), Bedrock (BaseRock), and the
       game's own name for the rest (Grass, Rock, Mud, Sand, Crystal, Apple...). The grouping and
@@ -899,6 +962,16 @@ VOXEL TERRAIN
       file isn't in the dump you're told which. Files are looked for in the update, then the base game, then each
       DLC's romfs (dlc\<id>\<version>\romfs) - DK Island's stage is in the update but its terrain
       (Voxel\Const\IslandLevelStageScenario01...) and other files are in the DLC's folder. Double-click / R goes back to the chosen sublayer's view.
+      The sinkhole stages are in the box too, as "> Interval<From><To>Stage" (their file names), each placed between the
+      sublayers it takes you from and to (your choice of placement). Which two layers each joins is read from its name -
+      our reading; the stage files don't say. IntervalStaffroll / StaffrollReverse aren't listed (their names don't say
+      what they join). Choosing one opens its whole map.
+      The first sinkhole's two cutscene stages, "> DemoSinkholeFirst" and "> DemoUnderground", are listed after SL10:
+      from Ingot Isle Cave-In the first sinkhole plays these two, then you're in the Lagoon Layer (SL100) - checked in the game.
+      "> DemoPaulineTakeAway" is listed after SL1204 (the cutscene where the eel takes Pauline to the Groove Layer, SL1300 -
+      checked in the game).
+      "> IntervalSkyDivingBossStage" follows it: the sky-dive inside the eel's stomach that carries on from that cutscene
+      (checked in the game).
     - "Walk the layer" (under the list, as "Walk the world" for Mario Kart World): see the layer from inside it with
       the same controls - click the view, mouse to look, WASD, Space / Shift, Ctrl, the scroll wheel or "Walking
       speed" (1x at first here), "Player height", "Jump height", "Collisions (C)", Space twice to fly, the x / y / z
@@ -1204,6 +1277,57 @@ Walking Ingot Isle (SL1): its backdrop GroundLevelOnOffDistantView02 to 05 (far 
 ticked the same way (your choice, .331).
 Walking the Lagoon (SL100): LakeLevelDistantView10 (cloud sea) and LakeLevelOnOffDistantView00 (the monkey floating
 islands) are ticked the same way (your choice, .333).
+Walking the Freezer (SL500s), The Divide (SL400) and the Forest (SL600s): their backdrops are ticked the same way
+(your choice, .353) - IceLevelOnOffDistantView00-02, BranchLevelDistantView00 / 01, ForestLevelOnOffDistantView00, 02,
+04 and 05. Not the Forest's 01 / 03 (the middle and lower levels' backdrops - their rock covers other floors, .354).
+Walking the Tempest: StormLevelOnOffDistantView00 / 01 are ticked the same way (your choice, .358); their flat, wide
+parts with no colour texture (00's large floor) are left out - our rule.
+A model part that only casts a shadow (its material name has "Shadow" and it has no textures - the Landfill's
+ArenaLevelModel00 wraps its tower in one, Mt_WallShadow) is left out - our reading (.358).
+Material switches (SwitchMaterial / SwitchMaterialLarge, model MaterialSwitch / MaterialSwitchLarge): the placement names
+two materials, MaterialA and MaterialB (the Racing layer's: Grass and Mud). The switch's Mt_Replace parts take MaterialA
+and its Mt_Replace2 parts MaterialB, by the shapes' own names (MaterialA__Mt_Replace, MaterialB__Mt_Replace2) - the
+game's; the ring of blocks round its top is half of each (.358).
+Primitive boxes of one kind placed in different materials (the Racing layer's start / finish line: glass cubes,
+LevelCommonParts33, Crystal slot 1 and 2 alternating - a checkerboard) get one entry per material,
+"Object: <name> (<material>)"; before .359 every box took the first one's material.
+The Groove (.360): soft shades (Mt_Shade - only a see-through map) are left out; lights with no textures (Mt_Light,
+Mt_LightPlate, Mt_FarPlate) are a pale warm white; the record's edge (RecordPlayer Mt_RecordSide) uses the record's face
+texture; the gold / rubber bars (SoundLevelPrisonGridMaterialChange...) are drawn gold (Money000) - the game switches
+them, nothing in the files says which comes first. All our readings.
+Walking the Feast: MeltLevelOnOffDistantView00, 01, 03 and 04 are ticked the same way (your choice, .361; not 02, the
+abyss). The Feast's boiling oil (Mt_OilSurface, no colour texture) is drawn in its material's base colour, golden
+yellow (the game's basecolor_const), solid.
+Walking Planet Core: CoreLevelOnOffDistantView00 / 01 are ticked the same way (your choice, .362).
+Walking New Donk City: CityLevelDistantView00 / 07 are ticked the same way (your choice, .362). Its CityLevelModel
+entries (but 00, 09, 21) and a few demo / boss objects start ticked (your choice).
+New Donk City's rising abyss (VoxelRisingAbyss, model CityLevelModel20): its haze sheet (Mt_Moya00, 16 km wide) has
+texture coordinates running once across the whole sheet - its texture is repeated every 32 m instead (our guess, .362).
+Not ForestLevelDistantView00-03: they're named "for shadows only" (影専用) and aren't seen in the game.
+The Freezer's abyss (IceLevelOnOffDistantView00's Mt_Abyss00, a large flat floor with no colour texture) is its own
+entry, "Object: ... (abyss)", unticked and not ticked for walking; drawn cloudy lavender (our colour, .356).
+Walking the Canyon (SL300s): WildLevelDistantView08 / 11 are ticked the same way. Each Canyon floor has its own cloud sea in its own backdrop (the game switches them per floor):
+WildLevelOnOffDistantView00's Mt_Black00 at -40 and 01's Mt_Black at -238 - split off as "Object: ... (cloud sea)",
+unticked and not ticked for walking (.358: the -40 one covered the floors below). The Canyon sky's texture
+(WildLevelSkySunset01_Hdr) is near-black below the horizon glow - the game hides it with clouds and fog; that part is
+filled with the colour just above it, dimmed - a red-brown floor, our colours (.358). The Tempest sky's texture
+(StormLevelSky00Sky00_Hdr) is flat white below the horizon - drawn dark purple storm cloud there instead, our colour (.359). The
+Canyon's Mt_Black parts have no colour texture (the game colours them with its fog); drawn dusky red through the shared
+cloud mask - our colours, from your screenshot. The Canyon's ceiling clouds (WildLevelDistantView08) have a rainbow
+colour texture (WildLevelCommonRainbowCloud01_Alb) that the game recolours in its shader; drawn by their opacity map
+between a dusky red and orange-brown - our colours (.357). The Divide's black sky (LevelCommonSkyBlack00) is drawn a
+plain blue-teal like its cloud floor, unlit - our colour (.356 / .357).
+A sky's parts with no colour texture of their own (the Resort sky's sun glow, ResortLevelSky00Sun00 / Sun01 - the
+game blends them in softly; drawn solid they were a giant grey disc) are left out - our choice (.357).
+Fruit (FruitSmall / FruitMedium / FruitLarge - strawberry, orange, pear): the whole fruit is drawn from its voxel body
+(the pack's VoxelPartsMap FruitDefault) in the voxels' own materials, as the placements say (UseMaterialFromVoxelBinary);
+the pieces it breaks into aren't drawn. The model's parts with no colour texture are left out - our reading (.357).
+The fruit's stem (FruitSwitch; the watermelon's FruitSwitchExtraLarge - a sub-actor that takes the fruit's place) is
+drawn on the fruit's top - the fruit stands on its place, its geometry box running from 0 up (.359; at the place itself
+it was under the ground) - our reading. The giant watermelon (FruitExtraLarge) names its whole fruit "Default", not
+"FruitDefault"; for any Fruit actor the first part that isn't a break-apart piece is used (.358).
+A model part with no colour texture but a glow texture (the Forest backdrop's canopy-sky, Mt_FarCeiling00) is drawn
+from its glow texture, brightened; a far ring with no textures at all (Mt_FarAround02) is left out - our reading.
 Ingot Isle's backdrop colours (.331): the far red trees (GroundLevelOnOffDistantView03, Mt_Leaves) are their grey leaf
 texture times the material's red (basecolor_const 0.39 0.05 0.05 - the game's), cut out by their opacity map; the far
 sea (DistantView02's Mt_Sea00, no colour texture - the game reflects the sky in it) is a deep night blue-purple (our

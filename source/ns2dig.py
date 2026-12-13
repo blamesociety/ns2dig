@@ -15,7 +15,7 @@ Scans EVERY file under the input folder and identifies it by content, not extens
 
 Usage:
   pip install zstandard   (not needed on Python 3.14 or newer: zstd is built in)
-  python ns2dig.py <romfs folder | file> [output folder]
+  python ns2dig.py <romfs folder | dump folder | .nup archive | file> [output folder]
 
 Output mirrors the RomFS layout: romfs/Pack/A.pack.zs -> <output>/Pack/A.pack.zs/<inner files>.json
 Default output folder: alsarc_out
@@ -671,8 +671,8 @@ def read_npdm(b):
 #   v (voxels): 8 or 5 bytes per voxel (block = 4096 or 2560 bytes) - byte 0 fill (0 empty, 255 solid,
 #               between = surface), bytes 1-2 material ids (MaterialTable.bin), the rest unknown
 #   e (edges):  9 bytes per voxel  - probably surface crossings on the voxel's 3 edges + their normals
-SPECIAL_EXTS = ("vgeob", "bphsh", "bflan", "bflyt", "bntx", "npdm", "bars", "bwav", "bnvib", "bfttf", "bfotf", "bfcpx", "bffnt", "bfres", "asb", "baev", "bfevfl", "bnsh", "sharcb", "bfsha", "gsh", "pck", "bphcl", "bphsc", "baglcube", "baglfila", "msbp", "bphhb", "baatn", "baroc", "baudc", "baacl", "bprojgfxbase", "bssprojgfxbase", "baglblm", "bagldof", "baglccr", "baglenv", "baglenvset", "baglsky", "baglshpp", "bgenv", "listing", "rsizetable", "bgapkginfo", "bgapkglist", "bgmsconf", "bptclconf", "bagst", "belnk", "bslnk", "bgsdw", "baglvolm", "baglmf", "bofx", "bushvt", "bin", "raw", "glsl", "hght", "norm", "mate", "extm", "tscb", "ainb", "ghost", "bcul", "bbox", "bgrd", "dapg", "pccg", "dalp", "dlpl", "dlpa", "dlpg", "dlpr", "bkls", "dcgm", "xtx", "sharc", "baatarc")
-SPECIAL_EXTS = set(SPECIAL_EXTS) | {"dat", "gswg", "bwr", "bkprmb", "bkprb", "bkprcb", "otf", "win", "tree3", "rs", "csv", "txt2"}   # (NSSR)
+SPECIAL_EXTS = ("vgeob", "hgeob", "bphsh", "bflan", "bflyt", "bntx", "npdm", "bars", "bwav", "bnvib", "bfttf", "bfotf", "bfcpx", "bffnt", "bfres", "asb", "baev", "bfevfl", "bnsh", "sharcb", "bfsha", "gsh", "pck", "bphcl", "bphsc", "baglcube", "baglfila", "msbp", "bphhb", "baatn", "baroc", "baudc", "baacl", "bprojgfxbase", "bssprojgfxbase", "baglblm", "bagldof", "baglccr", "baglenv", "baglenvset", "baglsky", "baglshpp", "bgenv", "listing", "rsizetable", "bgapkginfo", "bgapkglist", "bgmsconf", "bptclconf", "bagst", "belnk", "bslnk", "bgsdw", "baglvolm", "baglmf", "bofx", "bushvt", "bin", "raw", "glsl", "hght", "norm", "mate", "extm", "tscb", "ainb", "ghost", "bcul", "bbox", "bgrd", "dapg", "pccg", "dalp", "dlpl", "dlpa", "dlpg", "dlpr", "bkls", "dcgm", "xtx", "sharc", "baatarc")
+SPECIAL_EXTS = set(SPECIAL_EXTS) | {"png", "jpg", "jpeg", "gif", "nacp", "cnmt"} | {"dat", "gswg", "bwr", "bkprmb", "bkprb", "bkprcb", "otf", "win", "tree3", "rs", "csv", "txt2"}   # (NSSR)
 VOXEL_FILES = ("info.bin", "vhead.bin", "vbody.bin", "ehead.bin", "ebody.bin", "materialtable.bin")
 # MaterialTable.bin (in the stage scenario folder): u16 version, u16 count, then count x 40-byte names.
 # A voxel's material id is an index into this list.
@@ -773,7 +773,17 @@ def read_bnvib(b):
     out["samples"] = samples
     if rate:
         out["seconds"] = round(samples / rate, 3)
-    if 4 + info_size + 4 + data_size != len(b):
+    end = 4 + info_size + 4 + data_size
+    extra = len(b) - end
+    if extra > 0 and extra % 4 == 0:
+        # (Cmn_PresetDoka_delay20ms, Pl_LandNormal02 - user 12:20: 4 / 3 more samples after the size the header gives,
+        #  all 00 6a 00 8a - the same "no rumble" sample the patterns use for silence elsewhere)
+        tail = b[end:]
+        out["samples_after_the_data_size"] = extra // 4
+        out["_note"] += (" This file has %d more sample(s) after the data size its header gives%s; "
+                         "they're listed here, not counted in samples." % (extra // 4, " - all silent (00 6a 00 8a)"
+                         if tail == b"\x00\x6a\x00\x8a" * (extra // 4) else ""))
+    elif end != len(b):
         out["_warning"] = "sizes in the header don't add up to the file size (%d vs %d)" % (8 + info_size + data_size, len(b))
     return out
 
@@ -1061,9 +1071,30 @@ def read_vgeob(b):
                     "bounding box are in Voxel/Geometry/<object>.al__gen__VoxelGeometry (GridNum, AABBMin/Max, "
                     "CellSize). Empty space is skipped and solid interiors are run-length coded.",
            "records": n}
-    if 9 + n * 9 != len(b):
-        out["_warning"] = "record count doesn't match the file size"
+    if 9 + n * 9 > len(b):
+        out["_warning"] = "record count doesn't match the file size (shorter than its records)"
         return out
+    extra = len(b) - 9 - n * 9
+    if extra:
+        # (VersusGororoCParts01 / Iron_Type_00 - user 12:24: 79,064 records counted (0.7 MB, covering 725,475 cells), then
+        #  37 MB more: read as 9-byte records, 3.76 million all-zero ones, then 0.38 million mostly one-cell records with
+        #  other values. Its grid (Voxel/Geometry/VersusGororoCParts01: GridNum 285 x 9 x 285 = 731,025 cells, user 12:26)
+        #  is already filled by the counted records (the last 5,550 cells empty), so the rest can't be part of it: left
+        #  over in the file, unused. The counted records are read, as the app's 3D view does; the rest is described)
+        info = {"bytes": extra}
+        if extra % 9 == 0:
+            m = extra // 9; zr = 0; e127 = 0
+            for i in range(m):
+                q = b[9 + (n + i) * 9: 9 + (n + i + 1) * 9]
+                if not any(q): zr += 1
+                elif q[0] == 127: e127 += 1
+            info.update({"as_9_byte_records": m, "all_zero_records": zr, "records_of_value_127_empty": e127,
+                         "other_records": m - zr - e127})
+        out["after_the_counted_records"] = info
+        out["_note"] += (" This file has %d more bytes after the records its header counts (mostly zeros, then more "
+                         "records); only the counted records are read. The counted records already cover the object's whole grid "
+                         "(checked on one such file, VersusGororoCParts01: 285 x 9 x 285 cells), so the rest is left "
+                         "over in the file, not part of the shape." % extra)
     pos = 0; inside = 0; outside = 0; vmin = 127; vmax = -128
     for i in range(n):
         v, skip, rep = struct.unpack_from("<bII", b, 9 + i * 9)
@@ -1075,6 +1106,48 @@ def read_vgeob(b):
     out["cells_inside"] = inside
     out["cells_near_surface_outside"] = outside
     out["distance_range"] = [vmin, vmax]
+    return out
+
+
+def read_hgeob(b):
+    """HGEOB (beside a voxel object's .vgeob files, one per object in ObjectData/Voxel/*.alsarc): Hermite data of the
+    object's surface - the kind of data dual contouring builds a mesh with. "HGEOB", then one record per grid cell
+    the surface passes through, to the end of the file (no count):
+        u32 x, u32 y, u32 z    the cell
+        u8 ex, ey, ez          where the surface crosses the cell's edge along x / y / z, 1-255 = 1/256ths of the
+                               edge (0 = it doesn't cross that edge)
+        then for each edge it crosses (in x, y, z order): s8 nx, ny, nz - the surface normal there (length ~127)
+    Worked out from AmiiboNPCBody / VoxelNPC000 and Hopper / Dummy000 (user 12:20): both files read to the last byte
+    and every normal is ~127 long."""
+    import math
+    out = {"_binary_format": "HGEOB (surface edge crossings and normals of a voxel object - Hermite data)",
+           "_note": "For each grid cell the object's surface passes through: where it crosses the cell's x, y and z "
+                    "edges (0-255 along the edge; 0 = no crossing) and the surface's direction (normal) at each "
+                    "crossing. A mesh with sharp edges can be built from this (dual contouring); the matching .vgeob "
+                    "files hold the distance field per material. Grid size: Voxel/Geometry/<object>."
+                    "al__gen__VoxelGeometry (GridNum)."}
+    i = 5; cells = 0; cross = [0, 0, 0]; mx = [0, 0, 0]; odd = 0
+    while i + 15 <= len(b):
+        x, y, z = struct.unpack_from("<III", b, i)
+        e = b[i + 12:i + 15]
+        k = sum(1 for c in e if c)
+        if k == 0 or i + 15 + 3 * k > len(b):
+            break
+        for t in range(k):
+            nx, ny, nz = struct.unpack_from("<bbb", b, i + 15 + 3 * t)
+            if not 90 <= math.sqrt(nx * nx + ny * ny + nz * nz) <= 160:
+                odd += 1
+        for a in range(3):
+            if e[a]: cross[a] += 1
+        mx = [max(mx[0], x), max(mx[1], y), max(mx[2], z)]
+        i += 15 + 3 * k; cells += 1
+    out["surface_cells"] = cells
+    out["edge_crossings"] = {"x": cross[0], "y": cross[1], "z": cross[2]}
+    out["largest_cell"] = {"x": mx[0], "y": mx[1], "z": mx[2]}
+    if i != len(b):
+        out["_warning"] = "stopped at byte %d of %d (a record that doesn't fit this layout)" % (i, len(b))
+    elif odd:
+        out["_warning"] = "%d normals aren't about 127 long" % odd
     return out
 
 
@@ -5085,12 +5158,96 @@ def read_nacp(b):
     return r
 
 
+def gif_frames(b):
+    """-> (frame count, total delay in 1/100 s) of a GIF"""
+    import struct
+    o = 13
+    if b[10] & 0x80: o += 3 << ((b[10] & 7) + 1)            # global colour table
+    frames = delay = 0
+    while o < len(b):
+        c = b[o]
+        if c == 0x3B: break                                    # trailer
+        if c == 0x21:                                          # extension: graphic control holds the frame delay
+            if o + 1 < len(b) and b[o + 1] == 0xF9 and o + 6 < len(b): delay += struct.unpack_from("<H", b, o + 4)[0]
+            o += 2
+            while o < len(b) and b[o]: o += b[o] + 1
+            o += 1
+        elif c == 0x2C:                                        # an image
+            frames += 1
+            flags = b[o + 9] if o + 9 < len(b) else 0
+            o += 10
+            if flags & 0x80: o += 3 << ((flags & 7) + 1)       # local colour table
+            o += 1                                             # LZW code size
+            while o < len(b) and b[o]: o += b[o] + 1
+            o += 1
+        else: break
+    return frames, delay
+
+
+_CNMT_TYPES = {1: "system program", 2: "system data", 3: "system update", 4: "boot image package", 5: "boot image package (safe)",
+               0x80: "game (application)", 0x81: "update (patch)", 0x82: "DLC (add-on content)", 0x83: "update delta", 0x84: "DLC update (data patch)"}
+_CNMT_CONTENT = {0: "meta (this list)", 1: "program (exefs + romfs)", 2: "data", 3: "control (name, icons: control.nacp)",
+                 4: "HTML documents (manual, support pages)", 5: "legal information (licence notices)", 6: "delta fragment"}
+
+
+def read_cnmt(b):
+    """*.cnmt (meta/): the package's content list - what it is (game / update / DLC), its title ID and version, and the
+    content archives (NCAs) it's made of. Laid out like a Switch 1 packaged content meta."""
+    import struct
+    tid, ver, typ = struct.unpack_from("<QIB", b, 0)
+    ext_sz, n_content, n_meta = struct.unpack_from("<HHH", b, 0x0E)
+    req_dl, = struct.unpack_from("<I", b, 0x18)
+    o = 0x20
+    r = {"_binary_format": "Content list (CNMT)",
+         "_note": "What this package is and the content archives (NCAs) it was made of. Laid out like a Switch 1 packaged content "
+                  "meta (the content-type names are the Switch 1 ones).",
+         "kind": _CNMT_TYPES.get(typ, "type %d" % typ), "title ID": "%016X" % tid,
+         "version": ver, "release number (version / 65536)": ver >> 16}
+    if req_dl: r["needs system version (download)"] = req_dl
+    if ext_sz >= 16 and o + ext_sz <= len(b):
+        e = b[o:o + ext_sz]
+        if typ == 0x80:
+            r["update title ID"] = "%016X" % struct.unpack_from("<Q", e, 0)[0]
+            r["needs system version"], r["needs game version"] = struct.unpack_from("<II", e, 8)
+        elif typ == 0x81:
+            r["game title ID"] = "%016X" % struct.unpack_from("<Q", e, 0)[0]
+            r["needs system version"], = struct.unpack_from("<I", e, 8)
+        elif typ == 0x82:
+            r["game title ID"] = "%016X" % struct.unpack_from("<Q", e, 0)[0]
+            r["needs game version"], = struct.unpack_from("<I", e, 8)
+        else:
+            r["extended header"] = e.hex(" ")
+    o += ext_sz
+    contents = []
+    for i in range(n_content):
+        q = o + i * 0x38
+        if q + 0x38 > len(b): break
+        size = int.from_bytes(b[q + 0x30:q + 0x36], "little")
+        ct, idoff = b[q + 0x36], b[q + 0x37]
+        contents.append({"type": _CNMT_CONTENT.get(ct, "type %d" % ct), "NCA ID": b[q + 0x20:q + 0x30].hex(),
+                         "size": size, "SHA-256": b[q:q + 0x20].hex()} | ({"ID offset": idoff} if idoff else {}))
+    r["contents"] = contents
+    o += n_content * 0x38
+    metas = []
+    for i in range(n_meta):
+        q = o + i * 0x10
+        if q + 0x10 > len(b): break
+        mt, mv, mty = struct.unpack_from("<QIB", b, q)
+        metas.append({"title ID": "%016X" % mt, "version": mv, "kind": _CNMT_TYPES.get(mty, "type %d" % mty)})
+    if metas: r["other packages listed"] = metas
+    return r
+
+
 def read_picture(b, name):
     """A plain JPEG / PNG picture (MKW control\\icon_<language>.dat = the HOME Menu icon for one language)."""
     import struct
     w = h = None
+    frames = None
     if b[:8] == b"\x89PNG\r\n\x1a\n":
         kind, (w, h) = "PNG", struct.unpack_from(">II", b, 16)
+    elif b[:6] in (b"GIF87a", b"GIF89a"):
+        kind, (w, h) = "GIF", struct.unpack_from("<HH", b, 6)
+        frames, delay = gif_frames(b)
     else:
         kind, o = "JPEG", 2
         while o + 9 < len(b):
@@ -5103,6 +5260,11 @@ def read_picture(b, name):
             o += 2 + ln
     r = {"_binary_format": "%s picture" % kind, "width": w, "height": h,
          "_note": "Select this file and click \"Textures\" to see it and save it as PNG."}
+    if frames is not None:
+        r["frames"] = frames
+        if frames > 1:
+            r["animation length (seconds)"] = round(delay / 100, 2)
+            r["_note"] = "An animated picture: select this file and click \"Textures\" to see its first frame and save it as PNG."
     m = re.match(r"icon_(.+)\.dat$", name, re.I)
     if m:
         r["what it is"] = "The game's HOME Menu icon for " + re.sub(r"(?<=[a-z])(?=[A-Z])", " ", m.group(1))
@@ -5115,6 +5277,8 @@ def identify_special(label, blob, head):
     name = label.rsplit("/", 1)[-1].lower()
     if blob is not None and blob[:5] == b"VGEOB" and len(blob) >= 9:
         return read_vgeob(blob)
+    if blob is not None and blob[:5] == b"HGEOB":
+        return read_hgeob(blob)
     try:
         r = identify_nssr(label, blob, ext, name)
         if r is not None:
@@ -5149,9 +5313,11 @@ def identify_special(label, blob, head):
                 return r
         if blob is not None and name.endswith("_tbl.bin") and blob[:2] == b"\x20\x00":
             return read_char_table(blob)
-        if blob is not None and ext == "nacp" and len(blob) == 0x4000:
+        if blob is not None and ext == "nacp" and len(blob) >= 0x3100:
             return read_nacp(blob)
-        if blob is not None and (blob[:3] == b"\xff\xd8\xff" or blob[:8] == b"\x89PNG\r\n\x1a\n"):
+        if blob is not None and ext == "cnmt" and len(blob) >= 0x20:
+            return read_cnmt(blob)
+        if blob is not None and (blob[:3] == b"\xff\xd8\xff" or blob[:8] == b"\x89PNG\r\n\x1a\n" or blob[:6] in (b"GIF87a", b"GIF89a")):
             return read_picture(blob, label.rsplit("/", 1)[-1])
     except Exception as e:
         tag = blob[:4].decode("latin-1") if blob else ""
@@ -5325,7 +5491,7 @@ def identify_special(label, blob, head):
 
 
 # ---------- identification ----------
-LONG_MAGICS = (b"VGEOB",)
+LONG_MAGICS = (b"VGEOB", b"HGEOB")
 
 
 def kind_of(head):
@@ -5726,6 +5892,175 @@ def find_dictionaries(dumper, paths, root_dir):
             print("Could not load dictionary %s: %s" % (p, e))
 
 
+# --- NUP archives (.nup: the open container for decrypted Switch 1 / Switch 2 dumps, github.com/a55uka/nup, MIT spec
+# v1.0-draft) are read in place: the archive looks like the folder layout its packer reads and its unpacker writes -
+# base/..., updates/<version>/..., dlc/<16 hex title id>/<n>/... (n counts a title's DLC packages from 0 - our choice,
+# the layout of the packer). Each file is stored raw or as one zstd frame; nothing is encrypted, so no keys are needed.
+# Names match without regard to case (as on Windows); the TOC's SHA-256 isn't checked (offsets and sizes are).
+class NupArchive:
+    def __init__(self, path):
+        self.path = os.path.abspath(path)
+        self.files = {}          # lower-case "a/b/c" -> (display path, size, offset, stored size, codec)
+        self.dirs = {""}
+        self.file_size = os.path.getsize(self.path)
+        with _real_open(self.path, "rb") as f:
+            sb = f.read(0x80)
+            if len(sb) < 0x80 or sb[:4] != b"NUP\x01":
+                raise ValueError("not a NUP archive (version 1)")
+            hsz, = struct.unpack_from("<H", sb, 4)
+            toc_off, toc_sz = struct.unpack_from("<QQ", sb, 8)
+            blob, fsz = struct.unpack_from("<QQ", sb, 0x38)
+            npk, flags = struct.unpack_from("<II", sb, 0x48)
+            if hsz < 0x80 or toc_off != hsz or toc_sz < 0x30 or blob < toc_off + toc_sz or fsz != self.file_size or not npk or flags:
+                raise ValueError("NUP header doesn't match the file")
+            f.seek(toc_off); toc = f.read(toc_sz)
+        if toc[:4] != b"TOC\x01" or struct.unpack_from("<I", toc, 4)[0] != npk:
+            raise ValueError("NUP table of contents is damaged")
+        nd, nf, s_off, s_sz = struct.unpack_from("<QQQQ", toc, 8)
+        if s_off + s_sz > len(toc):
+            raise ValueError("NUP string pool out of range")
+
+        # the spec's offset table puts the 64-bit fields of the package and file records off their natural boundaries (and
+        # makes the package record 0x44 bytes against its stated 0x40); the files the format's own tools write have them
+        # on natural boundaries in 0x40 / 0x50 byte records (a real file, .341): those first, then the table
+        def layout(P, al):
+            fo_size, fo_off, fo_esz, fo_codec = (0x08, 0x10, 0x18, 0x40) if al else (0x0C, 0x34, 0x3C, 0x44)
+            fixed = 0x30 + P * npk + 0x18 * nd + 0x50 * nf
+            if s_off < fixed or (s_off - fixed) % 4: return 0
+            nch = (s_off - fixed) // 4; d_off = 0x30 + P * npk; tot = 0
+            for i in range(nd):
+                no, nl, fc, cc = struct.unpack_from("<IIII", toc, d_off + i * 0x18)
+                if no + nl > s_sz or fc + cc > nch: return 0
+                tot += cc
+            if tot > nch or nch - tot > 3: return 0
+            for i in range(npk):
+                o = 0x30 + i * P
+                rd, ex, ro = struct.unpack_from("<III", toc, o + 8)
+                if rd >= nd or toc[o + 0x18] > 4 or toc[o + 0x19] > 1 or toc[o + 0x1A] or toc[o + 0x1B]: return 0
+                if (al and (struct.unpack_from("<I", toc, o + 0x1C)[0] or struct.unpack_from("<I", toc, o + 0x2C)[0])) or (not al and struct.unpack_from("<I", toc, o + 0x28)[0]): return 0
+                if (ex != 0xFFFFFFFF and ex >= nd) or (ro != 0xFFFFFFFF and ro >= nd): return 0
+            f0 = d_off + 0x18 * nd
+            for i in range(nf):
+                o = f0 + i * 0x50
+                size, = struct.unpack_from("<Q", toc, o + fo_size); off, = struct.unpack_from("<Q", toc, o + fo_off); esz, = struct.unpack_from("<Q", toc, o + fo_esz)
+                codec = toc[o + fo_codec]
+                if codec > 3 or (esz and (off < blob or off + esz > self.file_size)) or (codec == 0 and esz != size): return 0
+            return 2 if tot == nch else 1
+        best, (P, al) = 0, (0x40, 1)
+        for cand in ((0x40, 1), (0x40, 0), (0x44, 0)):
+            r = layout(*cand)
+            if r > best: best, (P, al) = r, cand
+        if not best:
+            raise ValueError("NUP table of contents doesn't add up")
+        fo_size, fo_off, fo_esz, fo_codec = (0x08, 0x10, 0x18, 0x40) if al else (0x0C, 0x34, 0x3C, 0x44)
+        d_off = 0x30 + P * npk; f_off = d_off + 0x18 * nd; c_off = f_off + 0x50 * nf
+
+        def name(no, nl):
+            n = toc[s_off + no:s_off + no + nl].decode("utf-8")
+            if "/" in n or "\\" in n: raise ValueError("NUP name with a path separator")
+            return n
+
+        def add_tree(di, prefix, depth=0):
+            if depth > 64: raise ValueError("NUP folders nest too deep")
+            _no, _nl, fc, cc = struct.unpack_from("<IIII", toc, d_off + di * 0x18)
+            for k in range(cc):
+                nid = struct.unpack_from("<I", toc, c_off + (fc + k) * 4)[0]
+                if nid < nd:
+                    no, nl = struct.unpack_from("<II", toc, d_off + nid * 0x18)
+                    sub = prefix + "/" + name(no, nl)
+                    self.dirs.add(sub.lower()); add_tree(nid, sub, depth + 1)
+                else:
+                    fo = f_off + (nid - nd) * 0x50
+                    no, nl = struct.unpack_from("<II", toc, fo)
+                    size, = struct.unpack_from("<Q", toc, fo + fo_size)
+                    off, = struct.unpack_from("<Q", toc, fo + fo_off); esz, = struct.unpack_from("<Q", toc, fo + fo_esz)
+                    codec = toc[fo + fo_codec]
+                    if codec > 1: raise ValueError("NUP file stored with a codec this version can't read (%d)" % codec)
+                    if esz and (off < blob or off + esz > self.file_size): raise ValueError("NUP file data out of range")
+                    rel = prefix + "/" + name(no, nl)
+                    self.files.setdefault(rel.lower(), (rel, size, off, esz, codec))
+
+        dlc_n = {}
+        for i in range(npk):
+            o = 0x30 + i * P
+            tid, = struct.unpack_from("<Q", toc, o)
+            root, = struct.unpack_from("<I", toc, o + 8)
+            ver, = struct.unpack_from("<I", toc, o + 0x14)
+            kind = toc[o + 0x18]
+            if kind == 0: top = "base"
+            elif kind in (1, 3): top = "updates/%d" % ver
+            elif kind == 2:
+                n = dlc_n.get(tid, 0); dlc_n[tid] = n + 1
+                top = "dlc/%016x/%d" % (tid, n)
+            else: continue
+            parts = top.split("/")
+            for j in range(1, len(parts) + 1): self.dirs.add("/".join(parts[:j]).lower())
+            add_tree(root, top)
+        self._last = (None, None)
+
+    def key(self, p):
+        """the archive path of a file system path through this archive, or None"""
+        p = os.path.abspath(p[4:] if p.startswith("\\\\?\\") else p)
+        base = os.path.normcase(self.path)
+        q = os.path.normcase(p)
+        if q == base: return ""
+        if not q.startswith(base + os.sep): return None
+        return p[len(self.path) + 1:].replace(os.sep, "/").lower()
+
+    def read(self, k):
+        if self._last[0] == k: return self._last[1]
+        rel, size, off, esz, codec = self.files[k]
+        if not esz: data = b""
+        else:
+            with _real_open(self.path, "rb") as f:
+                f.seek(off); raw = f.read(esz)
+            data = raw if codec == 0 else _zstd_dec(raw, size)
+        self._last = (k, data)
+        return data
+
+    def paths(self):
+        return [os.path.join(self.path, rel.replace("/", os.sep)) for rel, *_ in self.files.values()]
+
+
+_real_open = open
+_nup = None
+
+
+def _nup_install(arc):
+    """route reads of paths through the archive to it"""
+    global _nup
+    _nup = arc
+    import builtins, io
+    real_getsize, real_exists, real_isfile, real_isdir = os.path.getsize, os.path.exists, os.path.isfile, os.path.isdir
+
+    def nopen(file, mode="r", *a, **kw):
+        k = arc.key(file) if isinstance(file, str) else None
+        if k is None: return _real_open(file, mode, *a, **kw)
+        if any(c in mode for c in "wax+"): raise PermissionError("a NUP archive is read-only: %s" % file)
+        if k not in arc.files: raise FileNotFoundError(2, "not in the NUP archive", file)
+        b = io.BytesIO(arc.read(k))
+        return b if "b" in mode else io.TextIOWrapper(b, encoding=kw.get("encoding") or "utf-8", errors=kw.get("errors"))
+
+    def getsize(p):
+        k = arc.key(p)
+        if k is None: return real_getsize(p)
+        if k in arc.files: return arc.files[k][1]
+        raise FileNotFoundError(2, "not in the NUP archive", p)
+
+    def exists(p):
+        k = arc.key(p); return real_exists(p) if k is None else (k in arc.files or k in arc.dirs)
+
+    def isfile(p):
+        k = arc.key(p); return real_isfile(p) if k is None else k in arc.files
+
+    def isdir(p):
+        k = arc.key(p); return real_isdir(p) if k is None else k in arc.dirs
+
+    builtins.open = nopen
+    os.path.getsize, os.path.exists, os.path.isfile, os.path.isdir = getsize, exists, isfile, isdir
+    globals()["open"] = nopen
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -5739,7 +6074,20 @@ def main():
     # folders never scanned: our own output (all scans live in its parent) and Windows system folders
     skip = {os.path.normcase(out_root), os.path.normcase(os.path.dirname(out_root))}
     skip_names = {"$recycle.bin", "system volume information"}
-    if os.path.isdir(src):
+    nup = None
+    if os.path.isfile(src):
+        with open(src, "rb") as f:
+            if f.read(4) == b"NUP\x01":
+                try:
+                    nup = NupArchive(src)
+                except (ValueError, struct.error, UnicodeDecodeError, OSError) as e:
+                    sys.exit("ERROR: couldn't read the NUP archive %s: %s" % (src, e))
+    if nup is not None:
+        root_dir = nup.path
+        paths = nup.paths()
+        print("NUP archive: %d files read in place (%s)" % (len(paths), os.path.basename(src)))
+        _nup_install(nup)
+    elif os.path.isdir(src):
         root_dir = src
         paths = []
         for root, dirs, names in os.walk(src):
