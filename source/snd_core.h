@@ -7,6 +7,10 @@
 //          u32 loop flag, u32 loop end (FFFFFFFF = no loop), u32 loop start, u16 ps, s16 hist1, s16 hist2
 //        Offsets are from the start of the BWAV. u16 0x0C = 1 with a smaller prefetch sample count means only
 //        the start is stored (Mario Kart World BARS); the full sound is a separate stream BWAV.
+//        (.369) codec 2 = Opus (MKW's longer music, Stream\BGM_...): each channel's data is a Nintendo Opus stream -
+//          u32 0x80000001, u32 header size, u8 version, u8 channels, u16 frame size, u32 rate, u32 data offset (from
+//          the 0x80000001), u32 -, u32 context offset, u16 pre-skip; at the data offset u32 0x80000004, u32 size, then
+//          packets: u32 BE size, u32 BE final range, the Opus packet. Decoded with libopus (opus\, BSD licence).
 // BARS:  "BARS", u32 size, BOM, u16 version, u32 count, count x u32 name hashes,
 //        then count x (u32 AMTA offset, u32 BWAV offset). AMTA + 0x24: u32 offset (from that field) of the name.
 #ifndef SND_CORE_H
@@ -16,6 +20,7 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "opus/include/opus.h"
 #define SND_MAX_CH 8
 typedef struct {
     char name[128];
@@ -25,6 +30,7 @@ typedef struct {
     uint32_t stored;              // samples actually stored here (less than samples for a prefetch-only BWAV)
     int prefetch;                 // 1 = only the start is stored; the rest is in a stream file (Stream\<name>.bwav)
     int ok;
+    uint32_t chOff[SND_MAX_CH];   // each channel's data, from the BWAV's start
 } SndEntry;
 
 typedef struct {
@@ -47,19 +53,26 @@ static int SndParseBwav(const unsigned char *d, size_t size, size_t base, SndEnt
     uint32_t le = SndU32(c + 0x3C), ls = SndU32(c + 0x40);
     e->loopEnd = (le == 0xFFFFFFFFu || le > e->samples || ls >= le) ? 0 : le;
     e->loopStart = e->loopEnd ? ls : 0;
-    if (e->codec != 0 && e->codec != 1) return 0;
+    if (e->codec != 0 && e->codec != 1 && e->codec != 2) return 0;
     if (e->rate < 1000 || e->rate > 192000 || !e->samples) return 0;
     // prefetch-only (MKW BARS): u16 at 0x0C = 1 and the channel's prefetch sample count is smaller
     uint32_t ps = SndU32(c + 0x0C);
     e->prefetch = (SndU16(d + base + 0x0C) == 1 && ps > 0 && ps < e->samples);
     e->stored = e->prefetch ? ps : e->samples;
+    // DSP: 8-byte frames of 14 samples; the last frame is stored only as far as it is used
+    size_t rem = e->stored % 14;
+    size_t need = e->codec == 1 ? (size_t)(e->stored / 14) * 8 + (rem ? 1 + (rem + 1) / 2 : 0) : (size_t)e->stored * 2;
+    uint32_t off0 = SndU32(d + base + 0x10 + 0x30);
     for (int ch = 0; ch < nch; ch++) {           // every channel's data must fit
         const unsigned char *cc = d + base + 0x10 + ch * 0x4C;
         uint32_t off = SndU32(cc + 0x30);
-        // DSP: 8-byte frames of 14 samples; the last frame is stored only as far as it is used
-        size_t rem = e->stored % 14;
-        size_t need = e->codec == 1 ? (size_t)(e->stored / 14) * 8 + (rem ? 1 + (rem + 1) / 2 : 0) : (size_t)e->stored * 2;
+        /* (.368) a prefetch-only BWAV (DKB's Atmos... ambient loops): the channels' offsets after the first are where they
+           sit in the full stream file; here each channel's start follows the one before (the first's offset + ch x its
+           size) - with the stream's offsets none of the sounds could be read (user, AtmosAmbArena.bars) */
+        if (e->codec == 2) { if (base + off + 0x28 > size || SndU32(d + base + off) != 0x80000001u) return 0; e->chOff[ch] = off; continue; }   // (.369: Opus)
+        if (e->prefetch && ch > 0 && base + off + need > size) off = off0 + (uint32_t)(ch * ((need + 0x1F) & ~(size_t)0x1F));
         if (base + off + need > size) return 0;
+        e->chOff[ch] = off;
     }
     e->ok = 1;
     return 1;
@@ -109,9 +122,30 @@ static void SndClose(SndFile *f) { free(f->data); free(f->e); memset(f, 0, sizeo
 // decode one channel to s16
 static void SndDecodeChannel(const SndFile *f, const SndEntry *e, int ch, int16_t *out) {
     const unsigned char *c = f->data + e->base + 0x10 + ch * 0x4C;
-    const unsigned char *src = f->data + e->base + SndU32(c + 0x30);
-    uint32_t ns = e->samples;
+    const unsigned char *src = f->data + e->base + e->chOff[ch];
+    uint32_t ns = e->stored;   // (.368: only what is here - a prefetch-only BWAV holds just its start)
     if (e->codec == 0) { for (uint32_t i = 0; i < ns; i++) out[i] = (int16_t)SndU16(src + i * 2); return; }
+    if (e->codec == 2) {                     // (.369) Nintendo Opus: one stream per channel
+        uint32_t got = 0; const unsigned char *endAll = f->data + f->size;
+        int sch = src[9] ? src[9] : 1, skip = SndU16(src + 0x1C);
+        const unsigned char *dch = src + SndU32(src + 0x10);
+        if (dch + 8 <= endAll && SndU32(dch) == 0x80000004u) {
+            const unsigned char *p = dch + 8, *end = p + SndU32(dch + 4); if (end > endAll) end = endAll;
+            int err = 0; OpusDecoder *dec = opus_decoder_create(48000, sch, &err);
+            int16_t *buf = dec ? (int16_t *)malloc(5760 * sizeof(int16_t) * sch) : NULL;
+            while (dec && buf && p + 8 <= end && got < ns) {
+                uint32_t psz = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; p += 8;
+                if (!psz || p + psz > end) break;
+                int n = opus_decode(dec, p, (opus_int32)psz, buf, 5760, 0); p += psz;
+                if (n < 0) continue;
+                int s0 = 0; if (skip > 0) { s0 = skip < n ? skip : n; skip -= s0; }
+                for (int k = s0; k < n && got < ns; k++) out[got++] = buf[k * sch];
+            }
+            free(buf); if (dec) opus_decoder_destroy(dec);
+        }
+        while (got < ns) out[got++] = 0;
+        return;
+    }
     int16_t coef[16];
     for (int k = 0; k < 16; k++) coef[k] = (int16_t)SndU16(c + 0x10 + k * 2);
     int h1 = 0, h2 = 0;

@@ -17,6 +17,12 @@ for %%f in (vpx_scale\vpx_scale_rtcd.c vpx_mem\vpx_mem.c vp9\vp9_dx_iface.c vp9\
 %PY% -m ziglang ar rcs ..\libvpx_win.a *.o || (popd & goto :err)
 del *.o >nul 2>nul
 popd
+echo Compiling the Opus audio decoder (libopus, takes a minute)...
+pushd opus
+for /f %%f in (sources.txt) do %CC% -w -DOPUS_BUILD -DUSE_ALLOCA -DHAVE_LRINTF -DHAVE_LRINT -Iinclude -Icelt -Isilk -Isilk\float -c %%f -o %%~nf.o || (popd & goto :err)
+%PY% -m ziglang ar rcs ..\libopus_win.a *.o || (popd & goto :err)
+del *.o >nul 2>nul
+popd
 echo Compiling the 3D view and sound player...
 %CC% -municode -Wall -Wno-macro-redefined -c vox3d_win.c -o vox3d_win.o || goto :err
 %CC% -municode -Wall -Wno-macro-redefined -c snd_win.c -o snd_win.o || goto :err
@@ -34,8 +40,8 @@ echo Compiling the layout, font, lighting and event viewers...
 %PY% -m ziglang c++ -target x86_64-windows-gnu -O2 -w -It2d -c t2d\bcn.cpp -o t2d_bcn.o || goto :err
 %PY% -m ziglang c++ -target x86_64-windows-gnu -O2 -w -It2d -c t2d\t2d_c.cpp -o t2d_c.o || goto :err
 echo Linking...
-%PY% -m ziglang c++ -target x86_64-windows-gnu -O2 -municode -Wl,--subsystem,windows -Wl,--gc-sections -Wall -Wno-macro-redefined -x c alsarc_gui.c -x none vox3d_win.o snd_win.o tex_win.o lyt_win.o font_view.o lgt_view.o evt_view.o vid_view.o ui_skin.o nupfs.o libvpx_win.a t2d_astc.o t2d_bcn.o t2d_c.o zstd_win.o app.rc -o ..\ns2dig.exe -lcomdlg32 -lshell32 -lshlwapi -lole32 -lcomctl32 -lgdi32 -luser32 -lkernel32 -lopengl32 -lwinmm -lmsimg32 || goto :err
-del libvpx_win.a zstd_win.o vox3d_win.o snd_win.o tex_win.o lyt_win.o font_view.o lgt_view.o evt_view.o vid_view.o ui_skin.o nupfs.o t2d_astc.o t2d_bcn.o t2d_c.o >nul 2>nul
+%PY% -m ziglang c++ -target x86_64-windows-gnu -O2 -municode -Wl,--subsystem,windows -Wl,--gc-sections -Wall -Wno-macro-redefined -x c alsarc_gui.c -x none vox3d_win.o snd_win.o tex_win.o lyt_win.o font_view.o lgt_view.o evt_view.o vid_view.o ui_skin.o nupfs.o libvpx_win.a libopus_win.a t2d_astc.o t2d_bcn.o t2d_c.o zstd_win.o app.rc -o ..\ns2dig.exe -lcomdlg32 -lshell32 -lshlwapi -lole32 -lcomctl32 -lgdi32 -luser32 -lkernel32 -lopengl32 -lwinmm -lmsimg32 || goto :err
+del libvpx_win.a libopus_win.a zstd_win.o vox3d_win.o snd_win.o tex_win.o lyt_win.o font_view.o lgt_view.o evt_view.o vid_view.o ui_skin.o nupfs.o t2d_astc.o t2d_bcn.o t2d_c.o >nul 2>nul
 copy /y ns2dig.py ..\ns2dig.py >nul
 echo.
 echo Built: %~dp0..\ns2dig.exe

@@ -1173,7 +1173,11 @@ SOUND PLAYER
     "Loop" repeats music at the game's own loop points (only sounds with loop points can loop)
     "Save as WAV..." saves the selected sound as a normal .wav file
   Like the 3D view, it reads the sound from your original game dump, so nothing extra is made at
-  extraction. Handles DSP-ADPCM and PCM sounds, mono, stereo and more channels (mixed to stereo).
+  extraction. Handles DSP-ADPCM, PCM and Opus sounds (.369: MKW's longer music in Stream\ - the ending, staff roll,
+  Jukebox outros - is Opus, decoded with libopus 1.5.2 from xiph.org, BSD licence: source\opus\COPYING_opus), mono,
+  stereo and more channels (mixed to stereo).
+  A .bars sound that holds only its start (the rest in Stream\<name>.bwav) plays in full from that file; .368 reads
+  such starts whose channels sit one after another (DKB's ambient loops, e.g. AtmosAmbArena.bars).
 
 MSBT control tags appear as [group:type PARAMS] ... [/group:type].
 The RomFS folder, last scan, recent searches, last ZIP folder and window layout are remembered
