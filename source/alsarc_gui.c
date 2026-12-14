@@ -998,6 +998,7 @@ static void TreeMenuDump(HMENU m, const wchar_t *path, BOOL isDir, wchar_t *dump
     if (*dumpKind == 0) AppendMenuW(m, MF_STRING, 14, known ? L"Choose a different game dump folder..." : L"Locate the game dump folder...");
 }
 static void ZipSelectedDump(void);
+static void ZipTreeSel(int mode);
 static void ForgetSearch(void);
 static void CopyAllResults(void);
 // right-click on the results list away from any result (e.g. a search with no matches): the list-wide commands
@@ -1225,6 +1226,11 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         }
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         TreeMenuDump(m, path, isDir, dumpPath, &dumpKind, dumpHead, PATHBUF + 64, 0);
+        if (g_nmsel > 1) {   // (.367) several items selected: both Create ZIP commands take them all, as Bulk ZIP would (user)
+            wchar_t zt[160]; UINT gz = g_zipping ? MF_GRAYED : 0;
+            swprintf(zt, 160, L"Create ZIP of the %d selected items...", g_nmsel); ModifyMenuW(m, 5, MF_BYCOMMAND | MF_STRING | gz, 5, zt);
+            swprintf(zt, 160, L"Create ZIP of the %d selected items' originals...", g_nmsel); ModifyMenuW(m, 13, MF_BYCOMMAND | MF_STRING | gz, 13, zt);
+        }
         if (VoxPartOutDir(path, isDir, buf0)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this terrain part"); }
         else if (VoxObjOutDir(path, isDir, NULL, NULL)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this voxel object"); }
         else if (IsPhiveOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this collision shape"); }
@@ -1281,7 +1287,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 2) { ScanRelPath(path, isDir, buf, PATHBUF); CopyText(buf); SetStatus(L"Path within scan copied."); }
     else if (cmd == 3) ShowInExplorer(path, isDir);
     else if (cmd == 4) CopyAllResults();
-    else if (cmd == 5) { if (isResult) ZipSelectedResults(); else ZipTreePath(path, isDir); }
+    else if (cmd == 5) { if (isResult) ZipSelectedResults(); else if (g_nmsel > 1) ZipTreeSel(1); else ZipTreePath(path, isDir); }
     else if (cmd == 10) StopZip();
     else if (cmd >= 31 && cmd <= 34) { HTREEITEM one = b3one; Batch3DStart(1, cmd - 30, b3items == g_msel ? g_msel : &one, b3count); }
     else if (cmd == 36 || cmd == 37) { HTREEITEM one = b3one; Batch3DStart(cmd == 36 ? 2 : 3, 0, b3items == g_msel ? g_msel : &one, b3count); }
@@ -1290,7 +1296,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 42) { g_bav.stop = 1; SetStatus(L"Stopping the batch export after this one..."); }
     else if (cmd == 11) { CopyText(dumpPath); SetStatus(L"ROM path copied."); }
     else if (cmd == 12) ShowInExplorer(dumpPath, dumpKind == 2);
-    else if (cmd == 13) ZipTreePath(dumpPath, dumpKind == 2);
+    else if (cmd == 13) { if (!isResult && g_nmsel > 1) ZipTreeSel(2); else ZipTreePath(dumpPath, dumpKind == 2); }
     else if (cmd == 14) AskDumpFolder();
     else if (cmd == 15) ZipSelectedDump();
     else if (cmd == 16) OpenTex(path);
@@ -3911,15 +3917,15 @@ static void BulkNote(wchar_t **note, size_t *cap, const wchar_t *line, const wch
     if (need > *cap) { size_t nc = need * 2; wchar_t *n2 = (wchar_t *)xalloc(nc * sizeof(wchar_t)); if (!n2) return; if (*note) { wcscpy(n2, *note); xfree(*note); } else n2[0] = 0; *note = n2; *cap = nc; }
     swprintf(*note + have, *cap - have, L"%ls  (%ls)\n", line, why);
 }
-// mode 1 = JSON, 2 = ROM, 3 = both
-static void BulkZip(HWND dlg, int mode) {
+// mode 1 = JSON, 2 = ROM, 3 = both; given: the paths (one per line) instead of the box's text (.367: the file tree's selection)
+static void BulkZip(HWND dlg, int mode, const wchar_t *given) {
     if (!g_root[0]) { MessageBoxW(dlg, L"Open a scan first (pick it from the Scan name list).", L"Bulk ZIP", MB_ICONINFORMATION); return; }
     if (g_zipping) { MessageBoxW(dlg, L"A ZIP file is still being made. Wait for it to finish first.", L"Bulk ZIP", MB_ICONINFORMATION); return; }
-    HWND ed = GetDlgItem(dlg, BZ_EDIT);
-    int tl = GetWindowTextLengthW(ed);
+    HWND ed = given ? NULL : GetDlgItem(dlg, BZ_EDIT);
+    int tl = given ? (int)wcslen(given) : GetWindowTextLengthW(ed);
     if (tl <= 0) { MessageBoxW(dlg, L"Paste some file paths into the box first.", L"Bulk ZIP", MB_ICONINFORMATION); return; }
     wchar_t *txt = (wchar_t *)xalloc((tl + 2) * sizeof(wchar_t)); if (!txt) return;
-    GetWindowTextW(ed, txt, tl + 1);
+    if (given) wcscpy(txt, given); else GetWindowTextW(ed, txt, tl + 1);
     ZipJob *j = (ZipJob *)xalloc(sizeof(ZipJob)); if (!j) { xfree(txt); return; }
     wchar_t scan[PATHBUF], src[PATHBUF] = L""; ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
     size_t dl = wcslen(src); while (dl > 3 && src[dl - 1] == L'\\') src[--dl] = 0;
@@ -3975,6 +3981,14 @@ static void BulkZip(HWND dlg, int mode) {
     wchar_t sug[MAX_PATH]; swprintf(sug, MAX_PATH, L"%.80ls - %ls.zip", scan, mode == 1 ? L"JSON" : mode == 2 ? L"ROM" : L"JSON and ROM");
     if (!AskZipPath(sug, j->out)) { FreeZipJob(j); return; }
     StartZip(j);
+}
+/* (.367) the file tree's selection (Shift / Ctrl clicks) as one ZIP - the same as pasting their full paths into Bulk ZIP:
+   mode 1 = their JSON files (folders: everything in them), 2 = their originals in the game dump */
+static void ZipTreeSel(int mode) {
+    size_t cap = (size_t)g_nmsel * PATHBUF + 8; wchar_t *t = (wchar_t *)xalloc(cap * sizeof(wchar_t)); if (!t) return;
+    size_t o = 0; t[0] = 0;
+    for (int i = 0; i < g_nmsel; i++) { wchar_t p[PATHBUF]; ItemPath(g_msel[i], p, PATHBUF); if (!p[0]) continue; o += (size_t)swprintf(t + o, cap - o, L"%ls\r\n", p); }
+    BulkZip(g_wnd, mode, t); xfree(t);
 }
 // pasting: text copied from a web page often has bare line feeds, which an edit box shows as one long line -
 // paste it with Windows line ends instead
@@ -4040,9 +4054,9 @@ static LRESULT CALLBACK BulkDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: { MINMAXINFO *mm = (MINMAXINFO *)lp; mm->ptMinTrackSize.x = S(520); mm->ptMinTrackSize.y = S(300); return 0; }
     case WM_COMMAND:
         switch (LOWORD(wp)) {
-        case BZ_JSON: BulkZip(hwnd, 1); return 0;
-        case BZ_ROM:  BulkZip(hwnd, 2); return 0;
-        case BZ_BOTH: BulkZip(hwnd, 3); return 0;
+        case BZ_JSON: BulkZip(hwnd, 1, NULL); return 0;
+        case BZ_ROM:  BulkZip(hwnd, 2, NULL); return 0;
+        case BZ_BOTH: BulkZip(hwnd, 3, NULL); return 0;
         case BZ_CLEAR: SetWindowTextW(GetDlgItem(hwnd, BZ_EDIT), L""); SetFocus(GetDlgItem(hwnd, BZ_EDIT)); return 0;
         case IDCANCEL: DestroyWindow(hwnd); return 0;
         }

@@ -149,6 +149,8 @@ ZIP FILES
     "ZIP JSON"  their JSON files from the scan's output folder
     "ZIP ROM"   their original files from the game dump (a file that was inside an archive: the archive)
     "ZIP both"  both, in folders JSON and ROM
+  With several items selected in the file tree (Shift / Ctrl click), right-click > Create ZIP (JSON or ROM) ZIPs them
+  all, the same as pasting their paths into Bulk ZIP (.367).
   Lines that aren't paths (headings such as "Send JSON") are ignored. Paths that can't be found are listed when
   the ZIP is done; everything else is still zipped.
 
@@ -1303,6 +1305,19 @@ Walking New Donk City: CityLevelDistantView00 / 07 are ticked the same way (your
 entries (but 00, 09, 21) and a few demo / boss objects start ticked (your choice).
 New Donk City's rising abyss (VoxelRisingAbyss, model CityLevelModel20): its haze sheet (Mt_Moya00, 16 km wide) has
 texture coordinates running once across the whole sheet - its texture is repeated every 32 m instead (our guess, .362).
+Smashin' Stats (.364): under Show all / Hide all, a DKB layer map lists the game's Smashin' Stats for the layer and the
+scenario shown (all its sublayers) - the name the game shows, the objects that hold it (click a row: a list of them,
+each with its number of copies and cubic metres; picking one flies the view to it - its biggest copy, or the nearest
+when they're all the same size; "Terrain (whole layer)" frames the map) and its cubic metres, most first. The rows:
+every stat the wiki (mariowiki.com, Smashin' Stats) lists for the layers, plus any other the layer holds; the empty
+ones last, in the wiki's order. From the game: the names (Mals USen Glossary/Material.msbt) by each voxel material's
+NameForFocus or material type, and which types can't be broken (Voxel\VoxelMaterialType: those aren't counted).
+Our readings: volumes are voxels x their size (objects: as filled before overlaps, at the placement's scale);
+Money and the Emerald materials count as Gold; NameForFocus UseNature (the Feast's salt rocks) = the type's name
+(Stone); models that break but hold no voxels (ParameterClassName with "Break") are listed with a dash under their
+placement's material, or with none under Inorganic Matter (ObjectDefault).
+Right-click the table: List as text - the whole table, tab-delimited (material, object, copies, cubic metres; a
+"(total)" line per stat), to select and copy (.365).
 Not ForestLevelDistantView00-03: they're named "for shadows only" (影専用) and aren't seen in the game.
 The Freezer's abyss (IceLevelOnOffDistantView00's Mt_Abyss00, a large flat floor with no colour texture) is its own
 entry, "Object: ... (abyss)", unticked and not ticked for walking; drawn cloudy lavender (our colour, .356).

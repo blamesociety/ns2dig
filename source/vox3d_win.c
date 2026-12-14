@@ -93,7 +93,7 @@ const wchar_t *Vox3DBatchWhy(void) { return g_v3b.why; }   // (.340) why the las
 #define V3_TIMER_WALK 6
 #define V3_TIMER_HMAP 8           // Height map: its progress in the info box
 #define V3_TIMER_WATER 7          // moving water ripples: a redraw about 30 times a second while water is on screen
-enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL, V3_PNGALL, V3_HMAP, V3_FACE, V3_SCN, V3_SUBL };
+enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL, V3_PNGALL, V3_HMAP, V3_FACE, V3_SCN, V3_SUBL, V3_STLBL, V3_STLIST };
 
 /* placed objects of the MKW world (Banc\World_Game03 + World_Game03-Free), read once per dump and kept: */
 typedef struct { char nm[96]; float T[3], R[3], S[3]; unsigned char gridify, resident, sphere, prefab, isl; } V3Act;   // sphere: the PrimitiveType - 0 none / other (Cone, Camera...), 1 Sphere, 2 Cylinder(HighRes), 3 Cube; prefab: from a course placed whole (Rainbow Road)
@@ -144,7 +144,15 @@ typedef struct {
     HWND scnCb; int scnN; char scnLbl[12][96]; int dkbNF, dkbBan, dkbBanW, dkbFos; char dkbVox[128], dkbErr[300]; char (*dkbTip)[200]; int dkbObj, dkbObjModels, dkbNoModel, dkbNoModelKinds, dkbVoxEd; char dkbNoModelEx[200]; struct V3DkbNm { float T[3]; char nm[64]; } *dkbNmPt; int dkbNm, dkbNmCap; int dkbSurf, dkbSurfSkip, dkbSurfKinds, dkbSurfFile; float dkbFieldLo[3], dkbFieldHi[3];
     int dkbRained, dkbRainN, dkbGameCol; struct { int e; char m[48]; } dkbBoxMat[16]; int dkbNBoxMat; struct { int e, sl; } dkbVt[256]; int dkbNVt, dkbTexMats; struct { char nm[48]; uint16_t sl; } dkbFitC[64]; int dkbNFitC, dkbFitParts; int dkbWaterE[64], dkbNWaterE, dkbFallE, dkbFalls, dkbCollMdl; float dkbStart[3]; int dkbHaveStart;
     struct V3Src { size_t v0, v1; char nm[72]; float T[3]; } *dkbSrc; int dkbNSrc, dkbSrcCap;   /* what made each run of vertices (Objects near here: the surface clicked) */
-    HWND slCb; int dkbLinkedObj; int dkbWantFloor; struct { int f; float T[3], S[3]; } dkbFlr[32]; int dkbNFlr; VoxMatVol *dkbMv; struct V3MatLab { char nm[48]; char jp[160]; char en[240]; char type[40]; } *matLab; int nMatLab, capMatLab; struct V3DkbArea { float T[3], R[3], S[3]; } dkbWorldEnd[4]; int dkbNWorldEnd; struct { float a[3], b[3]; } dkbZip[32]; int dkbNZip;   /* zip line cables: post to post */   /* the sublayer box (user 10:44); the stage's map boxes per sublayer */ char dkbUntex[3200]; int dkbNUntex; char dkbReplMiss[1200]; int dkbNReplMiss; struct { char o[40], pt[48]; uint16_t sl; unsigned char fit; } dkbFigP[1024]; int dkbNFigP; char dkbFigTxt[2400]; char dkbPreK[8][24], dkbPreV[8][64]; int dkbNPre;   // (stage pack: material preset per key)
+    HWND slCb; int dkbLinkedObj; int dkbWantFloor; struct { int f; float T[3], S[3]; } dkbFlr[32]; int dkbNFlr; VoxMatVol *dkbMv; struct V3MatLab { char nm[48]; char jp[160]; char en[240]; char type[40]; char nff[32]; } *matLab; int nMatLab, capMatLab; struct V3DkbArea { float T[3], R[3], S[3]; } dkbWorldEnd[4]; int dkbNWorldEnd; struct { float a[3], b[3]; } dkbZip[32]; int dkbNZip;   /* zip line cables: post to post */   /* the sublayer box (user 10:44); the stage's map boxes per sublayer */ char dkbUntex[3200]; int dkbNUntex; char dkbReplMiss[1200]; int dkbNReplMiss; struct { char o[40], pt[48]; uint16_t sl; unsigned char fit; } dkbFigP[1024]; int dkbNFigP; char dkbFigTxt[2400]; char dkbPreK[8][24], dkbPreV[8][64]; int dkbNPre;   // (stage pack: material preset per key)
+    /* (.364) Smashin' Stats (the game's destruction tally, per layer and scenario): under Show all / Hide all, one row per
+       stat - its English name (Mals\USen Glossary/Material.msbt, by the voxel material's NameForFocus or its material type),
+       the objects that hold it (a list on click: picking one flies there) and its cubic metres */
+    HWND stLbl, stList; struct V3StRec { char obj[48]; short row; float T[3]; double m3; } *stRec; int nStRec, capStRec;
+    struct V3StRow { wchar_t nm[40]; double m3; int nItem, item0; unsigned char dash; } stRow[96]; int nStRow; int stOrd[96];
+    struct V3StItem { char obj[48]; int copies; double m3; } *stItem; int nStItem, capStItem;
+    struct V3StNm { char key[40]; wchar_t en[40]; } *stNm; int nStNm, stNmTried; struct { char t[40]; unsigned char unb; } stTy[128]; int nStTy, stTyTried;
+    char dkbCurObj[48]; double stTerr[96];
     unsigned char *dkbPreArc, *dkbNatArc; size_t dkbPreArcN, dkbNatArcN; int dkbArcTried; char dkbSky[64]; char dkbStg[48]; char dkbDummyMat[48]; int batch, batchDone, batchOk; int dkbSkyE; float dkbSkyR, dkbSkyC[3]; float dkbFarR; struct V3DkbSlotC { char k[64]; char nm[48]; } dkbSlotC[128]; int dkbNSlotC;   // dkbTip: per marker (cinst), its hover text                      // DKB layer maps: the scenario list (geom "dkblayer:<n>", n from 1)
     HWND ovlCb; int ovlSel, ovlFromParent, viewPending;          // MKW terrain: "Ground: ..." - colour the ground by another layer (VOV_...)
     int hasWater, waterOff;          // MKW terrain with water / lava surfaces: the cloth check box becomes "Show water and lava"
@@ -222,6 +230,7 @@ typedef struct {
     size_t capV, capT;                                       // terrain load: room in the part's vertex / triangle arrays (V3Reserve)
     HWND ldText, ldBar; volatile long ldProg, ldDone, ldN, ldBase, ldSpan; wchar_t ldStage[160]; DWORD busyT0; int busyOn, busyMarq;
 } V3;
+static void V3StReset(V3 *v); static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3); static void V3StBuild(V3 *v, VoxPart *p);
 static void V3BatchFinish(V3 *v, int ok) {
     if (v->batchDone) return; v->batchDone = 1;
     if (ok) g_v3b.why[0] = 0; else if (!g_v3b.why[0]) swprintf(g_v3b.why, 300, L"%ls", v->status[0] ? v->status : L"(no reason given)");
@@ -4579,6 +4588,13 @@ static int V3DkbVoxPut(V3 *v, VoxPart *p, const V3VoxOne *o, const char *placeMa
             v->dkbMv->obj[e] += (double)o->q->rawCount[i] * c3;
             if (!o->q->matCount[i]) v->dkbMv->objHid[e] += (double)o->q->rawCount[i] * c3;
         }
+        // (.364) Smashin' Stats: this copy's share of each material (cells as filled before overlaps: what the object holds)
+        for (int i = 0; i < 256 && i < o->q->nmat; i++) {
+            if (!o->q->rawCount[i]) continue;
+            if (placeMat && i < ownFrom) snprintf(ln, sizeof ln, "%s", placeMat);
+            else { V3DkbLayerName(v, o->q->matName[i], ln, sizeof ln); if (v->dkbDummyMat[0] && !strncmp(ln, "Dummy", 5)) snprintf(ln, sizeof ln, "%s", v->dkbDummyMat); }
+            V3StAdd(v, v->dkbCurObj, ln, T, (double)o->q->rawCount[i] * c3);
+        }
     }
     float M[9]; VoxRotDeg(R, M);
     if (!VoxLayerGrow(p, vm->nv, nt)) return 0;
@@ -4854,6 +4870,7 @@ static int V3PackVoxBody(V3 *v, const char *actor, char geo[64], char outer[48],
 }
 static void V3GrowNpcVoxels(V3 *v, VoxPart *p, wchar_t roots[][1024], int nr, const VoxPart *m, const float *wo, const float R[3], const float S[3], const float T[3]) {
     V3VoxK vk; memset(&vk, 0, sizeof vk);
+    snprintf(v->dkbCurObj, sizeof v->dkbCurObj, "GrowNpc");
     if (V3DkbVoxLoad(v, roots, nr, "GrowNpcStem", &vk, 0)) for (int g = 0; g < vk.n; g++) V3DkbVoxPut(v, p, &vk.k[g], NULL, 0, R, S, T);
     V3DkbVoxFree(&vk);
     if (!wo) return;
@@ -5343,7 +5360,7 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                         if (L > 0.1f && cIv > 0.5f) { for (int c = 0; c < 3; c++) cDir[c] = (T1[c] - T[c]) / L; nCopy = (int)(L / cIv) + 1; if (nCopy > 64) nCopy = 64; } } }
                 for (int cp = 0; cp < nCopy; cp++) {
                 for (int c = 0; c < 3; c++) T[c] = Tc0[c] + cDir[c] * cIv * cp;
-                    size_t vxV0 = p->ntv;
+                    size_t vxV0 = p->ntv; snprintf(v->dkbCurObj, sizeof v->dkbCurObj, "%s", a[q].on ? a[q].on : "");
                     for (int g = 0; g < vk.n; g++) {
                         V3VoxOne *o = &vk.k[g]; V3PaintUndo un; memset(&un, 0, sizeof un);
                         int nm0 = o->q->nmat; uint64_t mc0[256]; memcpy(mc0, o->q->matCount, sizeof mc0);
@@ -5845,6 +5862,14 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
                     v->dkbFigP[v->dkbNFigP].sl = fs3; v->dkbFigP[v->dkbNFigP].fit = fit[k]; v->dkbNFigP++; }
             for (int k = 0; k < 256; k++) if (partE[k] >= 0) { p->matCount[partE[k]]++; break; }
             p->matCount[e]++; v->dkbObj++;
+            snprintf(v->dkbCurObj, sizeof v->dkbCurObj, "%s", a[q].on ? a[q].on : "");
+            {   /* (.364) Smashin' Stats: a model that breaks (ParameterClassName ...Break...: BreakMapParts, BlowBreakMapParts...) and
+                   holds no voxels here: listed with no volume, under its placement's material - none: Inorganic Matter (ObjectDefault) */
+                const char *pc = BymlStr(y, BymlGet(y, a[q].o, "ParameterClassName"));
+                if (!fruitK.n && pc && strstr(pc, "Break") && !strstr(pc, "Fragment")) {
+                    const char *mt2 = BymlStr(y, BymlGet(y, a[q].o, "MaterialType")); char vm2[48] = "ObjectDefault";
+                    if (mt2 && mt2[0] && strcmp(mt2, "Invalid")) { if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), mt2, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), vm2, sizeof vm2)) snprintf(vm2, sizeof vm2, "%s", mt2); }
+                    float T0[3]; V3BymlVec(y, a[q].o, "Translate", T0); V3StAdd(v, v->dkbCurObj, vm2, T0, -1); } }
             if (a[i].on && !strcmp(a[i].on, "GrowNpc")) V3GrowNpcVoxels(v, p, roots, nr, m, growW, R, S, T);
             if (isFrag) {   // the placement's material for it (MatName_Type: MoneyCheap -> its preset's voxel material)
                 char fm[48] = ""; const char *ty = fragP[0] ? BymlStr(y, BymlGet(y, a[q].o, fragP)) : NULL;
@@ -6106,6 +6131,7 @@ static int V3LoadDkbLayer(V3 *v) {
     v->dkbNSrc = 0; v->dkbRained = v->dkbRainN = 0; v->dkbNSlotC = 0; v->dkbNBoxMat = 0; v->dkbNVt = 0; v->dkbTexMats = 0; v->dkbNFitC = 0; v->dkbFitParts = 0; v->dkbNWaterE = 0; v->dkbFallE = -1; v->dkbFalls = 0;
     v->ncoll = 0; v->ncinst = 0; memset(v->matList, -1, sizeof v->matList); free(v->cinst); v->cinst = NULL; free(v->corig); v->corig = NULL; free(v->dkbTip); v->dkbTip = NULL;
     if (!v->dkbMv) v->dkbMv = (VoxMatVol *)calloc(1, sizeof(VoxMatVol)); else memset(v->dkbMv, 0, sizeof(VoxMatVol));   // (.344)
+    V3StReset(v);                                                // (.364: Smashin' Stats)
     // terrain: every VoxelField
     BymlNode vf = BymlGet(&y, sc, "VoxelField");
     int nField = BymlCount(&y, vf), okField = 0; char ferr[300] = "";
@@ -6189,6 +6215,7 @@ static int V3LoadDkbLayer(V3 *v) {
         }
     }
     if (p->ttex) for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (p->ttex[t] >= v->nmtex || v->mtexTex[p->ttex[t]] < 0)) p->ttex[t] = 0xFFFF;   // (a texture not found: plain colour)
+    if (!v->cancel) V3StBuild(v, p);                             // (.364: Smashin' Stats)
     {   size_t L = 0; v->dkbFigTxt[0] = 0;                           // the figures' plain parts, and why
         for (int f = 0; f < v->dkbNFigP; f++) { uint16_t sl = v->dkbFigP[f].sl; char w[200];
             if (sl == 0xFFFF) snprintf(w, sizeof w, "%s %s (no texture given)", v->dkbFigP[f].o, v->dkbFigP[f].pt);
@@ -10801,7 +10828,7 @@ static void V3EntryTipEx(V3 *v, int row, wchar_t *out, int n, int maxNames) {
 /* (.344) a DKB voxel material's label and type from its Voxel\VoxelMaterial\<name>.vmat (a SARC holding
    <name>.al__VoxelMaterial.bgyml: Label - Japanese, e.g. 【貯水湖の階層】土01_珊瑚 - and MaterialType), with our English for
    the label. Remembered per name; NULL if there's no such file (placement names, objects' own layers) */
-typedef struct { const char *want; char jp[160]; char type[40]; int ok; } V3VmatFind;
+typedef struct { const char *want; char jp[160]; char type[40]; char nff[32]; int ok; } V3VmatFind;
 static int V3VmatLabCb(const char *name, const unsigned char *d, size_t n, void *u) {
     V3VmatFind *f = (V3VmatFind *)u;
     if (!strstr(name, ".al__VoxelMaterial.bgyml")) return 0;
@@ -10809,12 +10836,18 @@ static int V3VmatLabCb(const char *name, const unsigned char *d, size_t n, void 
     const char *lb = BymlStr(&y, BymlGet(&y, r, "Label")), *mt = BymlStr(&y, BymlGet(&y, r, "MaterialType"));
     if (lb) { snprintf(f->jp, sizeof f->jp, "%s", lb); f->ok = 1; }
     if (mt) V3DkbBase(mt, f->type, sizeof f->type);
+    const char *nf = BymlStr(&y, BymlGet(&y, r, "NameForFocus")); if (nf) snprintf(f->nff, sizeof f->nff, "%s", nf);   // (.364: the Smashin' Stats name key)
     return 1;
 }
+static const struct V3MatLab *V3VmatLabKey(V3 *v, const char *key);
 static const struct V3MatLab *V3MatLabel(V3 *v, const char *entry) {
     if (strncmp(entry, "Material: ", 10)) return NULL;
     const char *nm = entry + 10, *c; while ((c = strstr(nm, ": ")) != NULL) nm = c + 2;     // the last part: the game's material name
     char key[48]; snprintf(key, sizeof key, "%s", nm); char *sp = strstr(key, " ("); if (sp) *sp = 0;
+    return V3VmatLabKey(v, key);
+}
+// a voxel material's label / type / NameForFocus by its name (Rock131); NULL: not a material name, or no such file
+static const struct V3MatLab *V3VmatLabKey(V3 *v, const char *key) {
     int dig = 0; for (const char *q = key; *q; q++) { if (*q >= '0' && *q <= '9') dig = 1; if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9'))) return NULL; }
     if (!dig || !key[0]) return NULL;
     for (int i = 0; i < v->nMatLab; i++) if (!strcmp(v->matLab[i].nm, key)) return v->matLab[i].jp[0] ? &v->matLab[i] : NULL;
@@ -10825,10 +10858,287 @@ static const struct V3MatLab *V3MatLabel(V3 *v, const char *entry) {
     size_t n; unsigned char *b = V3ReadUnz(f, &n); if (!b) return NULL;
     V3VmatFind q; memset(&q, 0, sizeof q); q.want = key; ArcSarcEach(b, n, V3VmatLabCb, &q); free(b);
     if (!q.ok) return NULL;
-    snprintf(L->jp, sizeof L->jp, "%s", q.jp); snprintf(L->type, sizeof L->type, "%s", q.type);
+    snprintf(L->jp, sizeof L->jp, "%s", q.jp); snprintf(L->type, sizeof L->type, "%s", q.type); snprintf(L->nff, sizeof L->nff, "%s", q.nff);
     DkbJpLabel(L->jp, L->en, sizeof L->en);
     return L;
 }
+/* ------------------------------------------------------------------ Smashin' Stats (.364)
+   The game's destruction tally per layer: every voxel smashed counts under a name. That name is the English text
+   (Mals\<USen...>.Product.*.sarc.zs: Glossary/Material.msbt) for the voxel material's NameForFocus (Voxel\VoxelMaterial
+   \<name>.vmat: WatermelonGreen, Strawberry, Bread...) or else for its material type (Rock -> Stone, Soil -> Dirt, Healing
+   -> Apple). Our readings: Money and the Emerald materials count as Gold (the Emerald Rush's emeralds replace the gold;
+   Money is the one type whose destruction label changes); NameForFocus UseNature = the type's name; RawBanana = Banana;
+   types marked HardnessType Unbreakable (Voxel\VoxelMaterialType.alsarc.zs) aren't counted; model objects that break
+   (ParameterClassName ...Break...) but hold no voxels have no volume (a dash) - under their placement's material, or with
+   none "Inorganic Matter" (ObjectDefault, the game's type for objects). The rows: every stat the wiki lists for the
+   layers (mariowiki.com Smashin' Stats, in its order) - the user's wish - plus any other counted name a layer holds. */
+static const char *const g_stAll[] = { "Gold", "Banandium Melon", "Apple", "Fractonium", "Switcheroo Goo", "Shifty Stone", "Passage Stone",
+    "Crumbly Crust", "Sand", "Dirt", "Crystal", "Thorns", "Grass", "Mud", "Snow", "Fresh Snow", "Water", "Salt", "Fragile Rubber", "Stone",
+    "Boom Rock", "Ice", "Lava", "Obsidian", "Glow Stone", "Wood", "Liftoff Ore", "Concrete", "Spiked Concrete", "Shade Ore", "Bright Ore",
+    "Shade Cloud", "Eggshell", "Muck", "Cheese", "Grated Cheese", "Melty Cheese", "Potato", "Ketchup", "Bacon", "Lettuce", "Tomato", "Meat",
+    "Bread", "Strawberry", "Orange", "Pear", "Melon", "White Melon Rind", "Green Melon Rind", "Banandium Mush", "Pure Banandium",
+    "Inorganic Matter" };
+#define V3_NSTALL ((int)(sizeof g_stAll / sizeof g_stAll[0]))
+typedef struct { unsigned char *d; size_t n; } V3StMsg;
+static int V3StMsgCb_(const char *name, const unsigned char *d, size_t n, void *u) {
+    V3StMsg *q = (V3StMsg *)u; if (q->d || strcmp(name, "Glossary/Material.msbt")) return 0;
+    q->d = (unsigned char *)malloc(n + 1); if (q->d) { memcpy(q->d, d, n); q->n = n; } return 1;
+}
+static void V3StNames(V3 *v) {          // Glossary/Material.msbt: label (type / NameForFocus) -> English, newest English archive
+    if (v->stNmTried) return; v->stNmTried = 1;
+    wchar_t roots[12][1024]; int nr = V3RomfsRoots(v->dir, roots);
+    static const wchar_t *langs[3] = { L"USen", L"EUen", L"AUen" };
+    wchar_t best[1200] = L""; int bv = -1, bl = 9;
+    for (int r = 0; r < nr; r++) for (int l = 0; l < 3; l++) {
+        wchar_t pat[1200]; swprintf(pat, 1200, L"%ls\\Mals\\%ls.Product.*.sarc.zs", roots[r], langs[l]);
+        WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) continue;
+        do { const wchar_t *pv = wcsstr(fd.cFileName, L".Product."); int ver = pv ? _wtoi(pv + 9) : 0;
+             if (l < bl || (l == bl && ver > bv)) { bl = l; bv = ver; swprintf(best, 1200, L"%ls\\Mals\\%ls", roots[r], fd.cFileName); } } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (!best[0]) return;
+    size_t n; unsigned char *b = ArcReadAll(best, &n); if (!b) return;
+    size_t sn; unsigned char *sarc = ArcUnzstd(b, n, &sn); if (!sarc) return;
+    V3StMsg q; memset(&q, 0, sizeof q); ArcSarcEach(sarc, sn, V3StMsgCb_, &q); free(sarc);
+    if (!q.d) return;
+    Msbt m; if (MsbtParse(&m, q.d, q.n)) {
+        v->stNm = (struct V3StNm *)calloc(m.n + 1, sizeof *v->stNm);
+        for (int e = 0; v->stNm && e < m.n; e++) { if (!m.e[e].label || !m.e[e].b) continue;
+            struct V3StNm *o = &v->stNm[v->nStNm]; snprintf(o->key, sizeof o->key, "%s", m.e[e].label);
+            int at = 0; const unsigned char *u = m.e[e].b;
+            for (int k = 0; k + 1 < m.e[e].nb && at < 39; ) {      // the text, without tags
+                unsigned ch = u[k] | (u[k + 1] << 8);
+                if (ch == 0x0E && k + 8 <= m.e[e].nb) { k += 8 + (u[k + 6] | (u[k + 7] << 8)); continue; }
+                if (ch == 0x0F && k + 6 <= m.e[e].nb) { k += 6; continue; }
+                if (ch == 0 || ch == '\n') break;
+                o->en[at++] = (wchar_t)ch; k += 2; }
+            o->en[at] = 0; if (at) v->nStNm++; }
+        MsbtFree(&m);
+    }
+    free(q.d);
+}
+static int V3StTyCb_(const char *name, const unsigned char *d, size_t n, void *u) {
+    V3 *v = (V3 *)u; const char *al = strstr(name, ".al__VoxelMaterialType"); if (!al || v->nStTy >= 128) return 0;
+    Byml y; BymlNode r = BymlOpen(&y, d, n); const char *h = BymlStr(&y, BymlGet(&y, r, "HardnessType"));
+    const char *s0 = strrchr(name, '/'); s0 = s0 ? s0 + 1 : name;
+    snprintf(v->stTy[v->nStTy].t, 40, "%.*s", (int)(al - s0) < 39 ? (int)(al - s0) : 39, s0);
+    v->stTy[v->nStTy].unb = h && !strcmp(h, "Unbreakable"); v->nStTy++;
+    return 0;
+}
+static void V3StTypes(V3 *v) {          // Voxel\VoxelMaterialType.alsarc.zs: which types can't be broken
+    if (v->stTyTried) return; v->stTyTried = 1;
+    wchar_t f[1024]; if (!V3DkbFile(v, L"Voxel\\VoxelMaterialType.alsarc.zs", f)) return;
+    size_t n; unsigned char *b = V3ReadUnz(f, &n); if (!b) return;
+    ArcSarcEach(b, n, V3StTyCb_, v); free(b);
+}
+// a material (a voxel material's name - Rock131 -, or a material type's - Rock -) -> its Smashin' Stats name; 0: not counted
+static int V3StatOf(V3 *v, const char *mat, wchar_t out[40]) {
+    V3StNames(v); V3StTypes(v);
+    char key[48]; snprintf(key, sizeof key, "%s", mat); char *sp = strstr(key, " ("); if (sp) *sp = 0;
+    char type[40] = "", nff[32] = "";
+    int dig = 0; for (const char *q = key; *q; q++) if (*q >= '0' && *q <= '9') dig = 1;
+    if (dig) { const struct V3MatLab *L = V3VmatLabKey(v, key);
+        if (L) { snprintf(type, sizeof type, "%s", L->type); snprintf(nff, sizeof nff, "%s", L->nff); }
+        else { snprintf(type, sizeof type, "%s", key); size_t l = strlen(type); while (l && type[l - 1] >= '0' && type[l - 1] <= '9') type[--l] = 0; } }
+    else snprintf(type, sizeof type, "%s", key);
+    if (!type[0] || !strncmp(type, "Dummy", 5)) return 0;
+    for (int i = 0; i < v->nStTy; i++) if (!strcmp(v->stTy[i].t, type)) { if (v->stTy[i].unb) return 0; break; }
+    const char *k = nff[0] && strcmp(nff, "UseNature") ? nff : type;
+    if (!strcmp(k, "RawBanana")) { wcscpy(out, L"Banana"); return 1; }
+    if (!strcmp(k, "Emerald") || !strcmp(k, "Money")) k = "MoneyCheap";
+    for (int i = 0; i < v->nStNm; i++) if (!strcmp(v->stNm[i].key, k)) {
+        if (v->stNm[i].en[0] == L'?' || v->stNm[i].en[0] == L'[') return 0;
+        wcsncpy(out, v->stNm[i].en, 39); out[39] = 0; return 1; }
+    return 0;
+}
+static void V3StReset(V3 *v) {
+    v->nStRec = 0; v->nStItem = 0; v->nStRow = 0;
+    for (int i = 0; i < V3_NSTALL && i < 96; i++) { memset(&v->stRow[i], 0, sizeof v->stRow[i]); swprintf(v->stRow[i].nm, 40, L"%hs", g_stAll[i]); v->nStRow++; }
+    for (int i = 0; i < 96; i++) v->stTerr[i] = 0;
+    v->dkbCurObj[0] = 0;
+}
+static int V3StRowFor(V3 *v, const wchar_t *nm) {
+    for (int i = 0; i < v->nStRow; i++) if (!wcscmp(v->stRow[i].nm, nm)) return i;
+    if (v->nStRow >= 96) return -1;
+    memset(&v->stRow[v->nStRow], 0, sizeof v->stRow[0]); wcsncpy(v->stRow[v->nStRow].nm, nm, 39); return v->nStRow++;
+}
+// one placed object's share of a material (m3 < 0: it holds none we can measure - a model)
+static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3) {
+    wchar_t nm[40]; if (!mat || !mat[0] || !V3StatOf(v, mat, nm)) return;
+    int row = V3StRowFor(v, nm); if (row < 0) return;
+    if (!obj || !obj[0]) obj = "(voxel object)";
+    for (int i = v->nStRec - 1; i >= 0 && i >= v->nStRec - 64; i--) {    // the same copy (same place): added together
+        struct V3StRec *r = &v->stRec[i];
+        if (r->row == row && !strcmp(r->obj, obj) && r->T[0] == T[0] && r->T[1] == T[1] && r->T[2] == T[2]) {
+            if (m3 >= 0) r->m3 = r->m3 < 0 ? m3 : r->m3 + m3; return; } }
+    if (v->nStRec >= v->capStRec) { int nc = v->capStRec ? v->capStRec * 2 : 1024; struct V3StRec *x = (struct V3StRec *)realloc(v->stRec, (size_t)nc * sizeof *x); if (!x) return; v->stRec = x; v->capStRec = nc; }
+    struct V3StRec *r = &v->stRec[v->nStRec++]; snprintf(r->obj, sizeof r->obj, "%s", obj); r->row = (short)row; memcpy(r->T, T, 12); r->m3 = m3;
+}
+// after a layer has loaded: the terrain's share (field voxels, by entry), then each row's objects and total
+static void V3StBuild(V3 *v, VoxPart *p) {
+    if (v->dkbMv) for (int e = 0; e < p->nmat && e < VOX_MAXMAT; e++) {
+        if (v->dkbMv->first[e] <= 0 || strncmp(p->matName[e], "Material: ", 10)) continue;
+        const char *nm = p->matName[e] + 10, *c; while ((c = strstr(nm, ": ")) != NULL) nm = c + 2;
+        wchar_t sn[40]; if (!V3StatOf(v, nm, sn)) continue;
+        int row = V3StRowFor(v, sn); if (row >= 0) v->stTerr[row] += v->dkbMv->first[e];
+    }
+    v->nStItem = 0;
+    for (int r = 0; r < v->nStRow; r++) {
+        struct V3StRow *R = &v->stRow[r]; R->item0 = v->nStItem; R->nItem = 0; R->m3 = 0; R->dash = 0;
+        #define V3ST_ITEM() (v->nStItem < v->capStItem || ((v->capStItem = v->capStItem ? v->capStItem * 2 : 256), (v->stItem = (struct V3StItem *)realloc(v->stItem, (size_t)v->capStItem * sizeof *v->stItem)) != NULL))
+        if (v->stTerr[r] > 0 && V3ST_ITEM()) { struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "Terrain (whole layer)"); it->copies = 0; it->m3 = v->stTerr[r]; R->m3 += it->m3; R->nItem++; }
+        int i0 = v->nStItem;
+        for (int i = 0; i < v->nStRec; i++) { const struct V3StRec *q = &v->stRec[i]; if (q->row != r) continue;
+            int k = i0; for (; k < v->nStItem; k++) if (!strcmp(v->stItem[k].obj, q->obj)) break;
+            if (k == v->nStItem) { if (!V3ST_ITEM()) break; struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "%s", q->obj); it->copies = 0; it->m3 = -1; R->nItem++; }
+            struct V3StItem *it = &v->stItem[k]; it->copies++;
+            if (q->m3 >= 0) { it->m3 = it->m3 < 0 ? q->m3 : it->m3 + q->m3; R->m3 += q->m3; } }
+        #undef V3ST_ITEM
+        for (int a = i0; a < v->nStItem; a++) for (int b2 = a + 1; b2 < v->nStItem; b2++)   // the objects: biggest first, models (no volume) last
+            if (v->stItem[b2].m3 > v->stItem[a].m3) { struct V3StItem t = v->stItem[a]; v->stItem[a] = v->stItem[b2]; v->stItem[b2] = t; }
+        R->dash = R->m3 <= 0 && R->nItem > 0;
+    }
+    int n = 0; for (int r = 0; r < v->nStRow; r++) v->stOrd[n++] = r;             // the rows: most first; the empty ones in the game's order
+    for (int a = 1; a < n; a++) { int x = v->stOrd[a], b2 = a - 1;
+        while (b2 >= 0 && v->stRow[v->stOrd[b2]].m3 < v->stRow[x].m3) { v->stOrd[b2 + 1] = v->stOrd[b2]; b2--; } v->stOrd[b2 + 1] = x; }
+}
+/* (.366) the table's top row fully under its header: after a fill or a resize (a new layer, scenario or resolution) the list
+   kept a few pixels' scroll (user .364 / .365) - scrolled back by the pixel, then nudged 1 px and back so it lays out again */
+static void V3StTop(V3 *v) {
+    if (!v->stList || !ListView_GetItemCount(v->stList)) return;
+    RECT ir; if (ListView_GetItemRect(v->stList, 0, &ir, LVIR_BOUNDS)) { HWND hd = ListView_GetHeader(v->stList); RECT hr = { 0, 0, 0, 0 }; if (hd) GetWindowRect(hd, &hr);
+        int want = hr.bottom - hr.top; if (ir.top != want && ListView_GetTopIndex(v->stList) == 0) ListView_Scroll(v->stList, 0, ir.top - want); }
+    ListView_EnsureVisible(v->stList, 0, FALSE);
+    RECT r; GetWindowRect(v->stList, &r); POINT p0 = { r.left, r.top }; ScreenToClient(GetParent(v->stList), &p0);
+    SetWindowPos(v->stList, NULL, p0.x, p0.y, r.right - r.left, r.bottom - r.top - 1, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(v->stList, NULL, p0.x, p0.y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(v->stList, NULL, TRUE);
+}
+static void V3StNum(wchar_t *out, int n, double x) {   // 182340.5 -> "182,340.5"
+    wchar_t t[64]; swprintf(t, 64, L"%.1f", x); int L = (int)wcslen(t), dot = L - 2, o = 0;
+    for (int i = 0; i < L && o < n - 1; i++) { if (i > 0 && i < dot && (dot - i) % 3 == 0 && t[i - 1] != L'-') out[o++] = L','; out[o++] = t[i]; }
+    out[o] = 0;
+}
+static const char *V3StLayerName(V3 *v) {
+    for (int i = 0; i < V3_NSUBL; i++) if (!_stricmp(g_subl[i].stage, v->dkbStg) && g_subl[i].lbl[0] != '>') { const char *c = strstr(g_subl[i].lbl, ": "); return c ? c + 2 : g_subl[i].lbl; }   // (.365: DK Island too - floor 0)
+    return v->dkbStg;
+}
+static void V3StFill(V3 *v) {
+    if (!v->stList) return;
+    int sc = _wtoi(v->geom + 9); const char *sl = sc >= 1 && sc <= 12 ? v->scnLbl[sc - 1] : "";
+    wchar_t h[300]; swprintf(h, 300, L"Smashin' Stats - %hs%hs%hs", V3StLayerName(v), sl[0] ? ", " : "", sl);
+    SetWindowTextW(v->stLbl, h);
+    ListView_DeleteAllItems(v->stList);   // (.366: no WM_SETREDRAW - with it the list kept a few pixels' scroll, user .365)
+    for (int i = 0; i < v->nStRow; i++) {
+        const struct V3StRow *R = &v->stRow[v->stOrd[i]];
+        LVITEMW it; ZeroMemory(&it, sizeof it); it.mask = LVIF_TEXT; it.iItem = i; it.pszText = (LPWSTR)R->nm;
+        SendMessageW(v->stList, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        wchar_t c1[64] = L"", c2[64]; if (R->nItem) swprintf(c1, 64, L"%d object%ls  \x25BE", R->nItem, R->nItem > 1 ? L"s" : L"");
+        if (R->dash) wcscpy(c2, L"\x2014"); else V3StNum(c2, 64, R->m3);
+        it.iSubItem = 1; it.pszText = c1; SendMessageW(v->stList, LVM_SETITEMTEXTW, i, (LPARAM)&it);
+        it.iSubItem = 2; it.pszText = c2; SendMessageW(v->stList, LVM_SETITEMTEXTW, i, (LPARAM)&it);
+    }
+    V3StTop(v);
+}
+// fly the view to one of a row's objects: the biggest copy, or (all the same size) the one nearest the view
+static void V3StFly(V3 *v, int row, int item) {
+    const struct V3StItem *it = &v->stItem[v->stRow[row].item0 + item];
+    if (v->walk) { swprintf(v->status, 256, L"Leave walking (Esc) to fly to %hs.", it->obj); V3UpdateInfo(v); return; }
+    if (!strcmp(it->obj, "Terrain (whole layer)")) { V3ResetView(v); InvalidateRect(v->gl, NULL, FALSE); return; }
+    float cy = cosf(v->yaw * 3.14159265f / 180), sy = sinf(v->yaw * 3.14159265f / 180), cp = cosf(v->pitch * 3.14159265f / 180), sp = sinf(v->pitch * 3.14159265f / 180);
+    int best = -1, same = 1; double bm = -2, m0 = -3; float bd = 1e30f;
+    for (int i = 0; i < v->nStRec; i++) { const struct V3StRec *q = &v->stRec[i]; if (q->row != row || strcmp(q->obj, it->obj)) continue;
+        if (m0 < -2) m0 = q->m3; else if (fabs(q->m3 - m0) > 0.005 * (fabs(m0) + 1)) same = 0; }
+    for (int i = 0; i < v->nStRec; i++) { const struct V3StRec *q = &v->stRec[i]; if (q->row != row || strcmp(q->obj, it->obj)) continue;
+        float P[3]; for (int c = 0; c < 3; c++) P[c] = q->T[c] - v->drawCentre[c];
+        float x1 = P[0] * cy + P[2] * sy, z1 = -P[0] * sy + P[2] * cy, y2 = P[1] * cp - z1 * sp, z2 = P[1] * sp + z1 * cp;
+        float d = (x1 + v->panx) * (x1 + v->panx) + (y2 + v->pany) * (y2 + v->pany) + (z2 - v->dist) * (z2 - v->dist);   // (from the eye)
+        if (same ? d < bd : q->m3 > bm) { best = i; bd = d; bm = q->m3; } }
+    if (best < 0) return;
+    const struct V3StRec *q = &v->stRec[best];
+    float P[3]; for (int c = 0; c < 3; c++) P[c] = q->T[c] - v->drawCentre[c];
+    float x1 = P[0] * cy + P[2] * sy, z1 = -P[0] * sy + P[2] * cy, y2 = P[1] * cp - z1 * sp, z2 = P[1] * sp + z1 * cp;
+    float sz = q->m3 > 0 ? cbrtf((float)q->m3) : 12; if (sz < 6) sz = 6; if (sz > 400) sz = 400;
+    float fit = sz * 3.0f + 10;
+    v->panx = -x1; v->pany = -y2; v->dist = fit + z2; v->zoomHint = fit;
+    wchar_t m3[64]; if (q->m3 >= 0) V3StNum(m3, 64, q->m3); else wcscpy(m3, L"\x2014");
+    swprintf(v->status, 256, L"%hs (%ls): %ls m\x00B3 at %.1f, %.1f, %.1f%ls", it->obj, v->stRow[row].nm, m3, q->T[0], q->T[1], q->T[2],
+             it->copies > 1 ? (same ? L" - the copy nearest the view" : L" - the biggest copy") : L"");
+    V3UpdateInfo(v); InvalidateRect(v->gl, NULL, FALSE);
+}
+static void V3ShowText(V3 *v, const wchar_t *title, const wchar_t *text);
+// (.365) right-click: the whole table as tab-delimited text - per stat a total line, then its objects
+static void V3StText(V3 *v) {
+    size_t cap = 4096 + (size_t)(v->nStRow + v->nStItem) * 200; wchar_t *t = (wchar_t *)malloc(cap * sizeof *t); if (!t) return;
+    int sc = _wtoi(v->geom + 9); const char *sl = sc >= 1 && sc <= 12 ? v->scnLbl[sc - 1] : "";
+    size_t o = (size_t)swprintf(t, cap, L"Smashin' Stats - %hs%hs%hs\r\nMaterial\tObject\tCopies\tm\x00B3\r\n", V3StLayerName(v), sl[0] ? ", " : "", sl);
+    for (int i = 0; i < v->nStRow && o < cap - 400; i++) {
+        const struct V3StRow *R = &v->stRow[v->stOrd[i]];
+        if (R->dash) o += swprintf(t + o, cap - o, L"%ls\t(total)\t\t-\r\n", R->nm); else o += swprintf(t + o, cap - o, L"%ls\t(total)\t\t%.1f\r\n", R->nm, R->m3);
+        for (int k = 0; k < R->nItem && o < cap - 300; k++) { const struct V3StItem *it = &v->stItem[R->item0 + k];
+            wchar_t cp[16] = L""; if (it->copies) swprintf(cp, 16, L"%d", it->copies);
+            if (it->m3 >= 0) o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t%.1f\r\n", R->nm, it->obj, cp, it->m3);
+            else o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t-\r\n", R->nm, it->obj, cp); }
+    }
+    wchar_t tt[200]; swprintf(tt, 200, L"Smashin' Stats - %hs (tab-delimited: select, Ctrl+A, Ctrl+C)", V3StLayerName(v));
+    V3ShowText(v, tt, t); free(t);
+}
+/* a row clicked: its objects in a dark drop-down list under the Objects cell (.366: our own pop-up list box - the menu
+   used before didn't scroll with the mouse wheel, user .365); a click / Enter picks (flown to), Esc / a click elsewhere closes */
+static int g_stDropDone, g_stDropPick;
+static LRESULT CALLBACK V3StDropProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_COMMAND:
+        return 0;   // (.367: a click is caught on the button's release, in V3StClick's loop)
+    case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE) g_stDropDone = 1; return 0;
+    case WM_SIZE: { HWND lb = GetDlgItem(h, 1); if (lb) MoveWindow(lb, 0, 0, LOWORD(lp), HIWORD(lp), TRUE); return 0; }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static void V3StClick(V3 *v, int disp) {
+    if (v->loading || disp < 0 || disp >= v->nStRow) return;
+    int row = v->stOrd[disp]; const struct V3StRow *R = &v->stRow[row]; if (!R->nItem) return;
+    static int reg = 0;
+    if (!reg) { WNDCLASSEXW wc; ZeroMemory(&wc, sizeof wc); wc.cbSize = sizeof wc; wc.lpfnWndProc = V3StDropProc; wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.lpszClassName = L"Ns2digStatDrop"; wc.style = CS_DROPSHADOW; RegisterClassExW(&wc); reg = 1; }
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"Ns2digStatDrop", L"", WS_POPUP | WS_BORDER, 0, 0, 10, 10, v->wnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (!h) return;
+    HWND lb = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+                              0, 0, 10, 10, h, (HMENU)1, GetModuleHandleW(NULL), NULL);
+    SendMessageW(lb, WM_SETFONT, (WPARAM)v->font, TRUE);
+    int wmax = 0; HDC dc = GetDC(lb); HGDIOBJ of = SelectObject(dc, v->font);
+    for (int k = 0; k < R->nItem; k++) { const struct V3StItem *it = &v->stItem[R->item0 + k];
+        wchar_t m3[64], t[200]; if (it->m3 >= 0) V3StNum(m3, 64, it->m3); else wcscpy(m3, L"\x2014");
+        if (it->copies > 1) swprintf(t, 200, L"%hs \x00D7%d  -  %ls m\x00B3", it->obj, it->copies, m3); else swprintf(t, 200, L"%hs  -  %ls m\x00B3", it->obj, m3);
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)t);
+        SIZE sz; if (GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz) && sz.cx > wmax) wmax = sz.cx; }
+    SelectObject(dc, of); ReleaseDC(lb, dc);
+    UiSkinWindow(h);                                                  // (dark rows - its owner-drawn list box)
+    int rowH = (int)SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0); if (rowH < 8) rowH = V3S(v, 24);
+    RECT rc; ListView_GetSubItemRect(v->stList, disp, 1, LVIR_BOUNDS, &rc); POINT pt = { rc.left, rc.bottom }; ClientToScreen(v->stList, &pt);
+    int w = wmax + V3S(v, 40) + GetSystemMetrics(SM_CXVSCROLL); if (w < rc.right - rc.left) w = rc.right - rc.left;
+    int shown = R->nItem < 20 ? R->nItem : 20, hgt = shown * rowH + 2;
+    MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+    if (pt.y + hgt > mi.rcWork.bottom) { POINT up = { rc.left, rc.top }; ClientToScreen(v->stList, &up); pt.y = up.y - hgt; if (pt.y < mi.rcWork.top) pt.y = mi.rcWork.top; }
+    if (pt.x + w > mi.rcWork.right) pt.x = mi.rcWork.right - w; if (pt.x < mi.rcWork.left) pt.x = mi.rcWork.left;
+    SetWindowPos(h, HWND_TOP, pt.x, pt.y, w, hgt, SWP_SHOWWINDOW);
+    SetFocus(lb);
+    g_stDropDone = 0; g_stDropPick = -1;
+    MSG m;
+    while (!g_stDropDone && GetMessageW(&m, NULL, 0, 0)) {
+        if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) { g_stDropDone = 1; break; }
+        if (m.message == WM_KEYDOWN && m.wParam == VK_RETURN) { g_stDropPick = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0); g_stDropDone = 1; break; }
+        if ((m.message == WM_LBUTTONDOWN || m.message == WM_RBUTTONDOWN || m.message == WM_NCLBUTTONDOWN) && m.hwnd != lb && GetParent(m.hwnd) != h && m.hwnd != h) { g_stDropDone = 1; break; }   // (a click elsewhere: closes; not passed on)
+        if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); break; }
+        TranslateMessage(&m); DispatchMessageW(&m);
+        if (m.message == WM_LBUTTONUP && m.hwnd == lb) {   // (.367: a click on a row picks it - user .366: it needed Enter too)
+            LRESULT r2 = SendMessageW(lb, LB_ITEMFROMPOINT, 0, m.lParam);
+            if (!HIWORD(r2)) { g_stDropPick = (int)LOWORD(r2); g_stDropDone = 1; } }
+    }
+    DestroyWindow(h);
+    if (g_stDropPick >= 0 && g_stDropPick < R->nItem) V3StFly(v, row, g_stDropPick);
+}
+
 // one entry's game names (lm: its part entry)
 static void V3EntryTipId(V3 *v, int lm, wchar_t *out, int n, int maxNames) {
     out[0] = 0; VoxPart *p = &v->part;
@@ -11151,8 +11461,18 @@ static void V3Layout(V3 *v) {
     int helpH = v->walk ? V3S(v, 22) + rh + V3S(v, 4) : V3S(v, 40);     // (walking: the walking line + the x / y / z boxes)
     int bw = (pw - gap) / 2;
     int listH = rc.bottom - y - m - rh - gap - helpH - gap; if (listH < V3S(v, 60)) listH = V3S(v, 60);
+    int stOn = v->stList && V3IsDkbLayer(v) && v->partOk, stH = 0;   // (.364: Smashin' Stats under the buttons - the list gets half)
+    if (stOn) { int a2 = listH - rh - gap; listH = a2 / 2; stH = a2 - listH - gap; if (listH < V3S(v, 60)) listH = V3S(v, 60); if (stH < V3S(v, 60)) stH = V3S(v, 60); }
+    ShowWindow(v->stLbl, stOn ? SW_SHOW : SW_HIDE); ShowWindow(v->stList, stOn ? SW_SHOW : SW_HIDE);
     MoveWindow(v->list, m, y, pw, listH, TRUE); y += listH + gap;
     MoveWindow(v->all, m, y, bw, rh, TRUE); MoveWindow(v->none, m + bw + gap, y, bw, rh, TRUE); y += rh + gap;
+    if (stOn) {
+        MoveWindow(v->stLbl, m, y + V3S(v, 3), pw, rh - V3S(v, 3), TRUE); y += rh;
+        MoveWindow(v->stList, m, y, pw, stH, TRUE); y += stH + gap;
+        int s2 = V3S(v, 86), s0 = (pw - s2 - V3S(v, 24)) * 45 / 100, s1 = pw - s2 - s0 - V3S(v, 24);
+        ListView_SetColumnWidth(v->stList, 0, s0); ListView_SetColumnWidth(v->stList, 1, s1); ListView_SetColumnWidth(v->stList, 2, s2);
+        V3StTop(v);
+    }
     if (v->walk && v->wEd[0]) {                           // walking: the walking line, then the x / y / z warp boxes
         MoveWindow(v->coord, m, y, pw, V3S(v, 22), TRUE);
         int ly = y + V3S(v, 22) + V3S(v, 4), lw = V3S(v, 14), cw = (pw - 3 * lw - 2 * gap) / 3;
@@ -11532,6 +11852,15 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           c.mask |= LVCF_FMT; c.fmt = LVCFMT_RIGHT; c.cx = 80; c.pszText = (LPWSTR)L"Voxels"; SendMessageW(v->list, LVM_INSERTCOLUMNW, 2, (LPARAM)&c); }
         v->all  = V3Ctl(v, L"BUTTON", L"Show all", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_ALL);
         v->none = V3Ctl(v, L"BUTTON", L"Hide all", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_NONE);
+        // (.364) Smashin' Stats (DKB layer maps): a heading and a list - stat, its objects (click), cubic metres
+        v->stLbl = V3Ctl(v, L"STATIC", L"Smashin' Stats:", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, V3_STLBL); ShowWindow(v->stLbl, SW_HIDE);
+        v->stList = V3Ctl(v, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP, WS_EX_CLIENTEDGE, V3_STLIST);
+        ListView_SetExtendedListViewStyle(v->stList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        { LVCOLUMNW c; ZeroMemory(&c, sizeof(c)); c.mask = LVCF_WIDTH | LVCF_TEXT; c.cx = 120; c.pszText = (LPWSTR)L"Material";
+          SendMessageW(v->stList, LVM_INSERTCOLUMNW, 0, (LPARAM)&c);
+          c.cx = 120; c.pszText = (LPWSTR)L"Objects"; SendMessageW(v->stList, LVM_INSERTCOLUMNW, 1, (LPARAM)&c);
+          c.mask |= LVCF_FMT; c.fmt = LVCFMT_RIGHT; c.cx = 80; c.pszText = (LPWSTR)L"m\x00B3"; SendMessageW(v->stList, LVM_INSERTCOLUMNW, 2, (LPARAM)&c); }
+        ShowWindow(v->stList, SW_HIDE);
         v->help = V3Ctl(v, L"STATIC", L"", SS_LEFT, 0, V3_HELP);   // (kept hidden: the Controls window has the hints)
         v->ctlBtn = V3Ctl(v, L"BUTTON", L"Controls", BS_PUSHBUTTON | WS_TABSTOP, 0, V3_CTLBTN);
         v->coord = V3Ctl(v, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, V3_COORD);
@@ -11649,6 +11978,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int sc = _wtoi(v->geom + 9); if (sc < 1) sc = 1; if (sc > v->scnN) sc = v->scnN;
             SendMessageW(v->scnCb, CB_SETCURSEL, sc - 1, 0); ShowWindow(v->scnCb, v->scnN > 1 ? SW_SHOW : SW_HIDE);
             SendMessageW(v->slCb, CB_SETCURSEL, V3SublRow(v), 0); ShowWindow(v->slCb, SW_SHOW);
+            V3StFill(v);                                              // (.364: Smashin' Stats)
             for (int k = 0; k < v->part.nmat && k < VOX_MAXMAT; k++) {
                 v->hidden[k] = v->part.startHidden[k];
                 for (int q = 0; q < v->nkeep; q++) if (!strcmp(v->keepName[q], v->part.matName[k])) { v->hidden[k] = v->keepHidden[q]; break; }
@@ -12001,6 +12331,14 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOTIFY: {
         NMHDR *nh = (NMHDR *)lp;
         if (nh->hwndFrom == v->list && nh->code == NM_CUSTOMDRAW) return V3ListDraw(v, lp);
+        if (nh->hwndFrom == v->stList && (nh->code == NM_CLICK || nh->code == NM_RETURN)) {   // (.364: a Smashin' Stats row: its objects)
+            int it = nh->code == NM_CLICK ? ((NMITEMACTIVATE *)lp)->iItem : ListView_GetNextItem(v->stList, -1, LVNI_SELECTED);
+            V3StClick(v, it); return 0; }
+        if (nh->hwndFrom == v->stList && nh->code == NM_RCLICK && !v->loading) {   // (.365) right-click: List as text
+            HMENU mn = CreatePopupMenu(); if (mn) { AppendMenuW(mn, MF_STRING, 1, L"List as text"); POINT pt; GetCursorPos(&pt);
+                int pick = (int)TrackPopupMenu(mn, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, v->wnd, NULL); DestroyMenu(mn);
+                if (pick == 1) V3StText(v); }
+            return 0; }
         if (nh->hwndFrom == v->list && nh->code == LVN_GETINFOTIPW) {
             NMLVGETINFOTIPW *gt = (NMLVGETINFOTIPW *)lp;
             if (gt->pszText && gt->cchTextMax > 1) V3EntryTip(v, gt->iItem, gt->pszText, gt->cchTextMax);
