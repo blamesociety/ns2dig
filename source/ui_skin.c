@@ -187,10 +187,10 @@ static LRESULT CALLBACK SkEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
    While a drop-down's list is open, the hovered row whose text doesn't fit slides slowly left so it can be read
    (a pause, the slide, a pause at the end, then again); the same for the closed box while the mouse is over it.
    One at a time: item -2 = the closed box. */
-static struct { HWND combo; int item; DWORD t0; UINT_PTR timer; } sMq;
+static struct { HWND combo; int item; DWORD t0; UINT_PTR timer; int list; } sMq;   // (.374: list = a plain list box's hovered row)
 static void SkMqStop(void) { if (sMq.timer) KillTimer(NULL, sMq.timer); memset(&sMq, 0, sizeof sMq); }
 static int SkMqOffset(HWND h, int over) {
-    int speed = SkS(h, 45), pause = 900, endPause = 1300;               // pixels a second, milliseconds
+    int speed = SkS(h, 45), pause = sMq.list ? 1000 : 900, endPause = 1300;   // pixels a second, milliseconds (.374: a list's hovered row waits 1 s - user)
     int run = over * 1000 / (speed > 0 ? speed : 45);
     DWORD el = (GetTickCount() - sMq.t0) % (DWORD)(pause + run + endPause);
     if ((int)el < pause) return 0;
@@ -200,6 +200,13 @@ static int SkMqOffset(HWND h, int over) {
 static void CALLBACK SkMqTick(HWND hw, UINT m, UINT_PTR id, DWORD t) {
     (void)hw; (void)m; (void)id; (void)t;
     if (!sMq.combo || !IsWindow(sMq.combo)) { SkMqStop(); return; }
+    if (sMq.list) {                     // (.374) a list box row: while the mouse stays on it
+        HWND lb = sMq.combo; int it = sMq.item;
+        RECT r; BOOL ok = SendMessageW(lb, LB_GETITEMRECT, it, (LPARAM)&r) != LB_ERR;
+        if ((int)(INT_PTR)GetPropW(lb, L"ns2digHot") - 1 != it) { SkMqStop(); if (ok) InvalidateRect(lb, &r, FALSE); return; }
+        if (ok) InvalidateRect(lb, &r, FALSE);
+        return;
+    }
     int dropped = (int)SendMessageW(sMq.combo, CB_GETDROPPEDSTATE, 0, 0);
     if (sMq.item == -2) {
         POINT pt; GetCursorPos(&pt); RECT r; GetWindowRect(sMq.combo, &r);
@@ -301,6 +308,22 @@ static void SkDrawListRow(DRAWITEMSTRUCT *di, BOOL combo) {
             saved = SaveDC(dc); IntersectClipRect(dc, tr.left, rc.top, rc.right - SkS(di->hwndItem, 4), rc.bottom);
             tr.left -= SkMqOffset(di->hwndItem, over);
         } else if (sel && sMq.combo == di->hwndItem && sMq.item >= 0) SkMqStop();
+    } else if (GetPropW(di->hwndItem, L"ns2digEllip")) {
+        /* (.374) a list box that cuts long rows (the Smashin' Stats objects list): "..." at the edge; the row under the
+           mouse scrolls along after 1 s (user) */
+        SIZE ts; GetTextExtentPoint32W(dc, t, (int)wcslen(t), &ts);
+        int right = rc.right - SkS(di->hwndItem, 8), over = ts.cx - (right - tr.left);
+        BOOL hv = (int)(INT_PTR)GetPropW(di->hwndItem, L"ns2digHot") - 1 == (int)di->itemID;
+        if (over > 0 && hv) {
+            if (!(sMq.list && sMq.combo == di->hwndItem && sMq.item == (int)di->itemID)) {
+                SkMqStop(); sMq.combo = di->hwndItem; sMq.item = (int)di->itemID; sMq.list = 1; sMq.t0 = GetTickCount(); sMq.timer = SetTimer(NULL, 0, 30, SkMqTick); }
+            saved = SaveDC(dc); IntersectClipRect(dc, tr.left, rc.top, right, rc.bottom);
+            tr.left -= SkMqOffset(di->hwndItem, over);
+        } else if (over > 0) {
+            tr.right = right;
+            DrawTextW(dc, t, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, of); free(t); return;
+        }
     }
     DrawTextW(dc, t, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_EXPANDTABS);
     if (saved) RestoreDC(dc, saved);
@@ -367,7 +390,7 @@ static LRESULT CALLBACK SkListHoverProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, 
         TRACKMOUSEEVENT tm = { sizeof tm, TME_LEAVE, h, 0 }; TrackMouseEvent(&tm);
     } else if (msg == WM_MOUSELEAVE) SkLbHot(h, -1);
     else if (msg == WM_MOUSEWHEEL || msg == WM_VSCROLL) { LRESULT r = DefSubclassProc(h, msg, wp, lp); SkLbHot(h, -1); return r; }
-    else if (msg == WM_NCDESTROY) { RemovePropW(h, L"ns2digHot"); RemoveWindowSubclass(h, SkListHoverProc, 8); }
+    else if (msg == WM_NCDESTROY) { if (sMq.list && sMq.combo == h) SkMqStop(); RemovePropW(h, L"ns2digHot"); RemovePropW(h, L"ns2digEllip"); RemoveWindowSubclass(h, SkListHoverProc, 8); }
     return DefSubclassProc(h, msg, wp, lp);
 }
 

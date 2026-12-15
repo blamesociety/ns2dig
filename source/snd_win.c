@@ -47,14 +47,41 @@ typedef struct {
 static unsigned char *SPRead(const wchar_t *path, size_t *size, char *err, size_t errn);
 // first existing stream file for a prefetch-only entry (Stream\<name>.bwav(.zs) beside the .bars or one folder up); 0 if none
 static int SPFindStream(const SP *s, const char *name, int from, wchar_t *cand, int candN, int *idx);
+/* (.370) also Stream\<the BARS's folder name>\ one folder up (a BARS in ...\Addon\ -> ...\Stream\Addon\), and, for a BARS
+   in an update (updates\<id>\romfs\...), the same places in base\romfs\... - an update holds only what changed */
+#define SP_NCAND 10
+/* (.371) and <BARS name>_Stream\ beside it: DKB's Voice\Resource\<language>\Addon\DemoBananamondGet.bars.zs keeps its sounds
+   in Addon\DemoBananamondGet_Stream\<sound>.bwav (found by the user's search of the dump) */
 static int SPFindStreamAt(const wchar_t *path, const char *name, int from, wchar_t *cand, int candN, int *idx) {
-    wchar_t dir[2048]; swprintf(dir, 2048, L"%ls", path);
-    wchar_t *sl = wcsrchr(dir, L'\\'); if (sl) *sl = 0;
-    static const wchar_t *sub[] = { L"%ls\\Stream\\%hs.bwav", L"%ls\\Stream\\%hs.bwav.zs", L"%ls\\..\\Stream\\%hs.bwav", L"%ls\\..\\Stream\\%hs.bwav.zs",
-                                    L"%ls\\%hs.bwav", L"%ls\\%hs.bwav.zs" };
-    for (int k = from; k < 6; k++) {
-        swprintf(cand, candN, sub[k], dir, name);
-        if (GetFileAttributesW(cand) != INVALID_FILE_ATTRIBUTES) { if (idx) *idx = k; return (int)wcslen(dir) + 1; }
+    wchar_t dirs[2][2048]; int nd = 1;
+    swprintf(dirs[0], 2048, L"%ls", path);
+    wchar_t *sl = wcsrchr(dirs[0], L'\\'); if (sl) *sl = 0;
+    {   const wchar_t *u = NULL; for (const wchar_t *q = dirs[0]; *q; q++) if (!_wcsnicmp(q, L"\\updates\\", 9)) { u = q; break; }
+        const wchar_t *r = u ? wcsstr(u + 9, L"\\romfs") : NULL;
+        if (u && r) { swprintf(dirs[1], 2048, L"%.*ls\\base%ls", (int)(u - dirs[0]), dirs[0], r); nd = 2; } }
+    const wchar_t *leaf = wcsrchr(dirs[0], L'\\'); leaf = leaf ? leaf + 1 : dirs[0];
+    wchar_t bn[512]; { const wchar_t *f = wcsrchr(path, L'\\'); swprintf(bn, 512, L"%ls", f ? f + 1 : path);
+                       wchar_t *x = NULL; for (wchar_t *q = bn; *q; q++) if (!_wcsnicmp(q, L".bars", 5)) x = q; if (x) *x = 0; }
+    for (int k = from; k < SP_NCAND * nd; k++) {
+        const wchar_t *dir = dirs[k / SP_NCAND];
+        switch (k % SP_NCAND) {
+        case 0: swprintf(cand, candN, L"%ls\\Stream\\%hs.bwav", dir, name); break;
+        case 1: swprintf(cand, candN, L"%ls\\Stream\\%hs.bwav.zs", dir, name); break;
+        case 2: swprintf(cand, candN, L"%ls\\..\\Stream\\%hs.bwav", dir, name); break;
+        case 3: swprintf(cand, candN, L"%ls\\..\\Stream\\%hs.bwav.zs", dir, name); break;
+        case 4: swprintf(cand, candN, L"%ls\\..\\Stream\\%ls\\%hs.bwav", dir, leaf, name); break;
+        case 5: swprintf(cand, candN, L"%ls\\..\\Stream\\%ls\\%hs.bwav.zs", dir, leaf, name); break;
+        case 6: swprintf(cand, candN, L"%ls\\%hs.bwav", dir, name); break;
+        case 7: swprintf(cand, candN, L"%ls\\%hs.bwav.zs", dir, name); break;
+        case 8: swprintf(cand, candN, L"%ls\\%ls_Stream\\%hs.bwav", dir, bn, name); break;
+        default: swprintf(cand, candN, L"%ls\\%ls_Stream\\%hs.bwav.zs", dir, bn, name); break;
+        }
+        if (GetFileAttributesW(cand) != INVALID_FILE_ATTRIBUTES) {
+            if (idx) *idx = k;
+            // (shown as a path from the dump's top folder: what comes after the folder that holds updates \ base)
+            const wchar_t *top = NULL; for (const wchar_t *q = cand; *q; q++) if (!_wcsnicmp(q, L"\\updates\\", 9) || !_wcsnicmp(q, L"\\base\\romfs", 11)) { top = q; break; }
+            return top ? (int)(top - cand) + 1 : (int)wcslen(dir) + 1;
+        }
     }
     return 0;
 }
@@ -169,7 +196,7 @@ static void SPShowInfo(SP *s) {
         if (e->prefetch) {
             size_t l = wcslen(t);
             if (sel == s->cur && s->streamNote[0]) swprintf(t + l, 1400 - l, L"\r\n%ls", s->streamNote);
-            else swprintf(t + l, 1400 - l, L"\r\nThis file holds only the start of the sound; the full sound is read from the Stream folder when you play it.");
+            else swprintf(t + l, 1400 - l, e->stored ? L"\r\nThis file holds only the start of the sound; the full sound is read from the Stream folder when you play it." : L"\r\nThis file holds no sound data, only a reference: the sound is read from its Stream file when you play it.");
         }
     } else swprintf(t, 1400, L"%ls\r\n%d sound%ls in this file", s->title, s->file.n, s->file.n == 1 ? L"" : L"s");
     SetWindowTextW(s->info, t);
@@ -203,6 +230,12 @@ static int SPLoadSel(SP *s) {
                 }
             }
             SndClose(&sf);
+        }
+        if (!found && !e->stored) {          // (.370) nothing here to fall back on
+            SetCursor(old);
+            wchar_t m[700]; swprintf(m, 700, L"This file holds no sound data for %hs - only a reference to its Stream file, which wasn't found (looked for <this file's name>_Stream\\%hs.bwav beside it, Stream\\%hs.bwav nearby, and the same in base\\romfs for a file in an update).", e->name, e->name, e->name);
+            MessageBoxW(s->wnd, m, L"Sound player", MB_ICONINFORMATION);
+            return 0;
         }
         if (!found) {
             use.samples = e->stored;
@@ -314,7 +347,7 @@ static LRESULT CALLBACK SPProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 wchar_t t[300], len[32], sfp[2300];
                 if (e->ok) {
                     SPFmtTime(len, 32, (double)e->samples / e->rate);
-                    swprintf(t, 300, L"%hs    (%ls, %ls%ls%ls)", e->name, len, e->nch == 1 ? L"mono" : e->nch == 2 ? L"stereo" : L"multi-channel", e->loopEnd ? L", loops" : L"", !e->prefetch ? L"" : SPFindStream(s, e->name, 0, sfp, 2300, NULL) ? L", full sound in Stream folder" : L", only the start - full sound missing");
+                    swprintf(t, 300, L"%hs    (%ls, %ls%ls%ls)", e->name, len, e->nch == 1 ? L"mono" : e->nch == 2 ? L"stereo" : L"multi-channel", e->loopEnd ? L", loops" : L"", !e->prefetch ? L"" : SPFindStream(s, e->name, 0, sfp, 2300, NULL) ? L", full sound in Stream folder" : (e->stored ? L", only the start - full sound missing" : L", only a reference - its Stream file wasn't found"));
                 } else swprintf(t, 300, L"%hs    (can't be read)", e->name);
                 SendMessageW(s->list, LB_ADDSTRING, 0, (LPARAM)t);
             }
@@ -487,7 +520,7 @@ int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar
     SndFile f; memset(&f, 0, sizeof f);
     if (!SndOpenData(&f, d, n)) { swprintf(why, whyN, L"%hs", f.err[0] ? f.err : "not a sound file this version reads"); SndClose(&f); return 0; }
     const wchar_t *leaf = wcsrchr(dumpFile, L'\\'); leaf = leaf ? leaf + 1 : dumpFile;
-    int saved = 0, partial = 0, bad = 0; *total = f.n;
+    int saved = 0, partial = 0, bad = 0, missing = 0; *total = f.n;
     for (int i = 0; i < f.n; i++) {
         SndEntry *e = &f.e[i];
         if (!e->ok) { bad++; continue; }
@@ -502,6 +535,7 @@ int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar
                 if (SndOpenData(&sf, sd, sn) && sf.n >= 1 && sf.e[0].ok && !sf.e[0].prefetch) { pcm = SndDecode(&sf, &sf.e[0], &pch); if (pcm) use = sf.e[0]; }
                 SndClose(&sf);
             }
+            if (!pcm && !e->stored) { bad++; missing++; continue; }   // (.370) only a reference, and its Stream file wasn't found
             if (!pcm) { use.samples = e->stored; if (use.loopEnd > use.samples) { use.loopEnd = 0; use.loopStart = 0; } partial++; }
         }
         if (!pcm) pcm = SndDecode(&f, &use, &pch);
@@ -515,8 +549,9 @@ int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar
         free(pcm);
     }
     SndClose(&f);
-    if (bad || partial) swprintf(why, whyN, L"%d of %d sounds saved%ls%ls", saved, *total, bad ? L"; some couldn't be decoded or written" : L"",
-                                 partial ? L"; full sound not found in a Stream folder for some - only their start was saved" : L"");
+    if (bad || partial) swprintf(why, whyN, L"%d of %d sounds saved%ls%ls%ls", saved, *total, bad > missing ? L"; some couldn't be decoded or written" : L"",
+                                 partial ? L"; full sound not found in a Stream folder for some - only their start was saved" : L"",
+                                 missing ? L"; some are only a reference to a Stream file that wasn't found" : L"");
     return saved;
 }
 
@@ -534,16 +569,15 @@ unsigned char *SndThumbnail(const wchar_t *dumpFile, int boxW, int boxH, int *ow
     SndEntry e = f.e[sel];
     int16_t *pcm = NULL; int ch = 1; size_t frames = 0; int rate = e.rate;
     if (e.prefetch) {                       // look for the full sound beside the BARS, as the player does
-        wchar_t dir[2048]; swprintf(dir, 2048, L"%ls", dumpFile); wchar_t *sl = wcsrchr(dir, L'\\'); if (sl) *sl = 0;
-        const wchar_t *sub[] = { L"%ls\\Stream\\%hs.bwav", L"%ls\\Stream\\%hs.bwav.zs", L"%ls\\..\\Stream\\%hs.bwav", L"%ls\\..\\Stream\\%hs.bwav.zs" };
-        for (int k = 0; k < 4 && !pcm; k++) {
-            wchar_t cand[2300]; swprintf(cand, 2300, sub[k], dir, e.name);
-            if (GetFileAttributesW(cand) == INVALID_FILE_ATTRIBUTES) continue;
+        wchar_t cand[2300]; int k = 0;      // (.370: the same places the player looks)
+        while (!pcm && SPFindStreamAt(dumpFile, e.name, k, cand, 2300, &k) > 0) {
+            k++;
             size_t sn = 0; unsigned char *sd = SPRead(cand, &sn, err, sizeof err); if (!sd) continue;
             SndFile sf;
             if (SndOpenData(&sf, sd, sn) && sf.n >= 1 && sf.e[0].ok && !sf.e[0].prefetch) { pcm = SndDecode(&sf, &sf.e[0], &ch); frames = sf.e[0].samples; rate = sf.e[0].rate; }
             SndClose(&sf);
         }
+        if (!pcm && !e.stored) { SndClose(&f); return NULL; }
         if (!pcm) { e.samples = e.stored; if (e.loopEnd > e.samples) e.loopEnd = 0; }
     }
     if (!pcm) { pcm = SndDecode(&f, &e, &ch); frames = e.samples; }

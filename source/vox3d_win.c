@@ -83,6 +83,7 @@ static struct { int on, mode, fmt, opened; wchar_t dir[2048]; HWND notify; UINT 
 void Vox3DBatchBegin(int mode, int fmt, const wchar_t *dir, HWND notify, UINT msg) {
     g_v3b.on = 1; g_v3b.mode = mode; g_v3b.fmt = fmt; swprintf(g_v3b.dir, 2048, L"%ls", dir); g_v3b.notify = notify; g_v3b.msg = msg; }
 void Vox3DBatchEnd(void) { g_v3b.on = 0; }
+void Vox3DBatchSetDir(const wchar_t *dir) { swprintf(g_v3b.dir, 2048, L"%ls", dir); }   // (.370) per item: a folder export that keeps the folder structure
 int Vox3DBatchOpened(void) { return g_v3b.opened; }
 const wchar_t *Vox3DBatchWhy(void) { return g_v3b.why; }   // (.340) why the last item wasn't saved (for the batch log)   // (how many batch windows were made: the main window sees whether an open worked)
 #define V3_TIMER_REBUILD 1
@@ -148,11 +149,13 @@ typedef struct {
     /* (.364) Smashin' Stats (the game's destruction tally, per layer and scenario): under Show all / Hide all, one row per
        stat - its English name (Mals\USen Glossary/Material.msbt, by the voxel material's NameForFocus or its material type),
        the objects that hold it (a list on click: picking one flies there) and its cubic metres */
-    HWND stLbl, stList; struct V3StRec { char obj[48]; short row; float T[3]; double m3; } *stRec; int nStRec, capStRec;
+    HWND stLbl, stList; struct V3StRec { char obj[48]; short row; float T[3]; double m3; char desc[400]; } *stRec; int nStRec, capStRec;
     struct V3StRow { wchar_t nm[40]; double m3; int nItem, item0; unsigned char dash; } stRow[96]; int nStRow; int stOrd[96];
-    struct V3StItem { char obj[48]; int copies; double m3; } *stItem; int nStItem, capStItem;
+    struct V3StItem { char obj[48]; int copies; double m3; char desc[400]; } *stItem; int nStItem, capStItem;
     struct V3StNm { char key[40]; wchar_t en[40]; } *stNm; int nStNm, stNmTried; struct { char t[40]; unsigned char unb; } stTy[128]; int nStTy, stTyTried;
     char dkbCurObj[48]; double stTerr[96];
+    int colTried; char colKey[256][32]; struct V3ColC { char a[64]; unsigned char n, k[12]; } *colC; int nColC, capColC;   // (.372) collision materials
+    char colName[256][40], colLbl[256][160]; unsigned char colBrk[256];   // (.373) each one's name, its label in English, breakable
     unsigned char *dkbPreArc, *dkbNatArc; size_t dkbPreArcN, dkbNatArcN; int dkbArcTried; char dkbSky[64]; char dkbStg[48]; char dkbDummyMat[48]; int batch, batchDone, batchOk; int dkbSkyE; float dkbSkyR, dkbSkyC[3]; float dkbFarR; struct V3DkbSlotC { char k[64]; char nm[48]; } dkbSlotC[128]; int dkbNSlotC;   // dkbTip: per marker (cinst), its hover text                      // DKB layer maps: the scenario list (geom "dkblayer:<n>", n from 1)
     HWND ovlCb; int ovlSel, ovlFromParent, viewPending;          // MKW terrain: "Ground: ..." - colour the ground by another layer (VOV_...)
     int hasWater, waterOff;          // MKW terrain with water / lava surfaces: the cloth check box becomes "Show water and lava"
@@ -231,6 +234,8 @@ typedef struct {
     HWND ldText, ldBar; volatile long ldProg, ldDone, ldN, ldBase, ldSpan; wchar_t ldStage[160]; DWORD busyT0; int busyOn, busyMarq;
 } V3;
 static void V3StReset(V3 *v); static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3); static void V3StBuild(V3 *v, VoxPart *p);
+static int V3ColKeys(V3 *v, const char *actor, const char *keys[8], char desc[8][400]);
+static void V3StAddD(V3 *v, const char *obj, const char *mat, const float T[3], double m3, const char *desc);
 static void V3BatchFinish(V3 *v, int ok) {
     if (v->batchDone) return; v->batchDone = 1;
     if (ok) g_v3b.why[0] = 0; else if (!g_v3b.why[0]) swprintf(g_v3b.why, 300, L"%ls", v->status[0] ? v->status : L"(no reason given)");
@@ -5865,11 +5870,19 @@ static void V3DkbObjects(V3 *v, VoxPart *p, const Byml *y, BymlNode sc) {
             snprintf(v->dkbCurObj, sizeof v->dkbCurObj, "%s", a[q].on ? a[q].on : "");
             {   /* (.364) Smashin' Stats: a model that breaks (ParameterClassName ...Break...: BreakMapParts, BlowBreakMapParts...) and
                    holds no voxels here: listed with no volume, under its placement's material - none: Inorganic Matter (ObjectDefault) */
+                /* (.372) or, with no material on its placement, what its collision is made of (any object with no voxels, broken
+                   or not - Pauline can target and copy it, user): its shape's collision materials' names - CollisionTree05 ->
+                   "Mushroom", TreeCol -> Wood (see V3ColKeys); with none, a breakable model stays Inorganic Matter */
                 const char *pc = BymlStr(y, BymlGet(y, a[q].o, "ParameterClassName"));
-                if (!fruitK.n && pc && strstr(pc, "Break") && !strstr(pc, "Fragment")) {
-                    const char *mt2 = BymlStr(y, BymlGet(y, a[q].o, "MaterialType")); char vm2[48] = "ObjectDefault";
-                    if (mt2 && mt2[0] && strcmp(mt2, "Invalid")) { if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), mt2, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), vm2, sizeof vm2)) snprintf(vm2, sizeof vm2, "%s", mt2); }
-                    float T0[3]; V3BymlVec(y, a[q].o, "Translate", T0); V3StAdd(v, v->dkbCurObj, vm2, T0, -1); } }
+                int brk = pc && strstr(pc, "Break") && !strstr(pc, "Fragment");
+                if (!fruitK.n && a[q].on) {
+                    const char *mt2 = BymlStr(y, BymlGet(y, a[q].o, "MaterialType")); char vm2[48] = "";
+                    if (brk && mt2 && mt2[0] && strcmp(mt2, "Invalid")) { if (!V3DkbSlot(v, BymlStr(y, BymlGet(y, a[q].o, "MaterialPresetKeyName")), mt2, (int)BymlFloat(BymlGet(y, a[q].o, "MaterialTypeSlotId"), 0), vm2, sizeof vm2)) snprintf(vm2, sizeof vm2, "%s", mt2); }
+                    float T0[3]; V3BymlVec(y, a[q].o, "Translate", T0);
+                    const char *ck[8]; static char cd[8][400]; int nk = vm2[0] ? 0 : V3ColKeys(v, a[q].on, ck, cd);
+                    if (vm2[0]) V3StAdd(v, v->dkbCurObj, vm2, T0, -1);
+                    else if (nk) for (int c = 0; c < nk; c++) V3StAddD(v, v->dkbCurObj, ck[c], T0, -1, cd[c]);
+                    else if (brk) V3StAdd(v, v->dkbCurObj, "ObjectDefault", T0, -1); } }
             if (a[i].on && !strcmp(a[i].on, "GrowNpc")) V3GrowNpcVoxels(v, p, roots, nr, m, growW, R, S, T);
             if (isFrag) {   // the placement's material for it (MatName_Type: MoneyCheap -> its preset's voxel material)
                 char fm[48] = ""; const char *ty = fragP[0] ? BymlStr(y, BymlGet(y, a[q].o, fragP)) : NULL;
@@ -10951,6 +10964,135 @@ static int V3StatOf(V3 *v, const char *mat, wchar_t out[40]) {
         wcsncpy(out, v->stNm[i].en, 39); out[39] = 0; return 1; }
     return 0;
 }
+/* (.372) what an object with no voxels is made of - its collision (found with the user's files, 15 Dec):
+   Phive\Shape\Dcc\<actor>.Nin_Ounce_NVN2.bphsh.zs ("Phive" header; u32 at 0x10 = its material table, u32 at 0x14 = the end):
+   16-byte entries, u32 physics material, u32 sub-material - an index into DKB's PhiveConfig SubMaterialCollection
+   (CollisionTree05, CollisionRock00, ...) -> Material\CollisionMaterial.alsarc.zs <name>.al__CollisionMaterial.bgyml:
+   NameForFocus (the name shown when it's targeted, in Glossary/Material.msbt: TreeCol = Wood, Mushroom = Mushroom, Metal
+   ...), or with none its MaterialType (a voxel material type, e.g. Rock). OUR reading: the shape file named after the actor
+   (the game finds it through the actor's PhysicsParam / ControllerSet, which we don't follow) */
+/* (.373) a collision material's internal label (Japanese, from the game) in English - OUR translation, part by part:
+   【prefix】 then "_"-separated parts (base material, layer, detail). A part we don't have is kept as it is */
+static void V3ColLblEn(const char *jp, char *out, size_t on) {
+    static const char *const T[][2] = {
+        { "【デフォルト】", "Default: " }, { "【性質】", "Property: " }, { "【オブジェ】", "Object: " },
+        { "NDC", "New Donk City" }, { "お金", "money" }, { "はしご", "ladder" }, { "ガラス", "glass" }, { "ガラスすべる", "glass, slippery" },
+        { "キノコ", "mushroom" }, { "コンクリート", "concrete" }, { "ジャンク", "junk" }, { "タル大砲", "barrel cannon" },
+        { "タンブルボール", "tumble ball" }, { "ダークゴールド", "dark gold" }, { "チャレコすべらない", "challenge course, non-slip" },
+        { "チャレコすべる", "challenge course, slippery" }, { "チョコレート", "chocolate" }, { "デフォルトキャラクター", "default character" },
+        { "デフォルトコリジョンLv1", "default collision Lv1" }, { "デフォルトコリジョンLv2", "default collision Lv2" },
+        { "デフォルトコリジョン破壊不能", "default collision, unbreakable" }, { "トゲ", "spikes" }, { "トロッコレール", "mine-cart rail" },
+        { "ハードエッジゴム", "hard-edge rubber" }, { "バイオシード", "bio seed" }, { "バイオソーン葉", "bio thorn leaf" },
+        { "バナナモンド", "Banandium Gem" }, { "パイプ", "pipe" }, { "ビニール", "vinyl" }, { "ペグ", "peg" }, { "ペグ封印", "peg seal" },
+        { "ボイド", "void" }, { "ポテト", "potato" }, { "マグマ", "magma" }, { "一方通行ドア", "one-way door" }, { "光鉱石", "glow ore" },
+        { "厚い", "thick" }, { "厚い板", "thick board" }, { "原生林", "Forest" }, { "回復ボクセルアイテム", "healing voxel item" },
+        { "土", "soil" }, { "壊れない茨", "unbreakable brambles" }, { "大きい", "large" }, { "天井つかまり", "ceiling-grab" },
+        { "奈落", "abyss" }, { "岩", "rock" }, { "岩盤", "bedrock" }, { "布", "cloth" }, { "引っこ抜きオブジェ", "pull-out object" },
+        { "当たり抜け", "pass-through" }, { "撹拌機", "stirrer" }, { "柵", "fence" }, { "樹木", "trees/wood" }, { "毒", "poison" },
+        { "毒の滝", "poison waterfall" }, { "水", "water" }, { "水が流れる", "water flows over it" }, { "氷", "ice" }, { "氷河", "Freezer" },
+        { "油", "oil" }, { "油が流れる", "oil flows over it" }, { "泥", "mud" }, { "溶けたチョコレート", "melted chocolate" },
+        { "溶けたチーズ", "melted cheese" }, { "溶解", "Feast" }, { "滝", "waterfall" }, { "無反応", "no reaction" }, { "爆弾", "bomb" },
+        { "畳", "tatami" }, { "石板", "stone tablet" }, { "砂", "sand" }, { "硬質プラスチック", "hard plastic" }, { "穴あき", "perforated" },
+        { "茨", "brambles" }, { "草", "grass" }, { "荒野", "Canyon" }, { "薄い", "thin" }, { "薄い板", "thin board" },
+        { "薄い穴あき", "thin, perforated" }, { "薄い（下に厚い金属）", "thin (thick metal underneath)" }, { "貯水湖", "Lagoon" },
+        { "金属ではない", "not metal" }, { "金網", "wire mesh" }, { "鉄", "iron" }, { "鉄すべらない", "iron, non-slip" }, { "鉄すべる", "iron, slippery" },
+        { "階層共通", "all layers" }, { "雪", "snow" }, { "電気", "electricity" }, { "音の階層", "Groove" } };
+    const int NT = (int)(sizeof T / sizeof T[0]);
+    size_t o = 0; out[0] = 0; const char *p = jp;
+    for (int k = 0; k < 3; k++) { size_t l = strlen(T[k][0]); if (!strncmp(p, T[k][0], l)) { o += (size_t)snprintf(out + o, on - o, "%s", T[k][1]); p += l; break; } }
+    int first = 1;
+    while (*p && o < on - 1) {
+        const char *e = strchr(p, '_'); size_t l = e ? (size_t)(e - p) : strlen(p);
+        const char *en = NULL; for (int k = 3; k < NT; k++) if (strlen(T[k][0]) == l && !strncmp(p, T[k][0], l)) { en = T[k][1]; break; }
+        o += (size_t)snprintf(out + o, on - o, "%s%.*s", first ? "" : ", ", (int)(en ? strlen(en) : l), en ? en : p);
+        if (o >= on) { out[on - 1] = 0; break; }
+        first = 0; p += l; if (*p == '_') p++;
+    }
+}
+typedef struct { char nm[200][40]; char key[200][32]; char lbl[200][160]; char mt[200][48]; int n; } V3ColCm;
+static int V3ColCmCb_(const char *name, const unsigned char *d, size_t n, void *u) {
+    V3ColCm *c = (V3ColCm *)u; const char *al = strstr(name, ".al__CollisionMaterial"); if (!al || c->n >= 200) return 0;
+    const char *s0 = strrchr(name, '/'); s0 = s0 ? s0 + 1 : name;
+    snprintf(c->nm[c->n], 40, "%.*s", (int)(al - s0) < 39 ? (int)(al - s0) : 39, s0);
+    Byml y; BymlNode r = BymlOpen(&y, d, n);
+    const char *f = BymlStr(&y, BymlGet(&y, r, "NameForFocus")); c->key[c->n][0] = 0;
+    {   const char *lb = BymlStr(&y, BymlGet(&y, r, "Label")); snprintf(c->lbl[c->n], 160, "%s", lb ? lb : "");
+        const char *mt0 = BymlStr(&y, BymlGet(&y, r, "MaterialType")); c->mt[c->n][0] = 0; if (mt0) V3DkbBase(mt0, c->mt[c->n], 48); }
+    if (f && f[0]) snprintf(c->key[c->n], 32, "%s", f);
+    else { const char *mt = BymlStr(&y, BymlGet(&y, r, "MaterialType"));      // a voxel material type - not the default ones
+        if (mt) { char b2[48]; V3DkbBase(mt, b2, sizeof b2); if (strncmp(b2, "Collision", 9) && strncmp(b2, "Character", 9)) snprintf(c->key[c->n], 32, "%s", b2); } }
+    c->n++; return 0;
+}
+// DKB's PhiveConfig: where it is in the dump (Phive\Config\ - user; else Phive\..., else looked for under the romfs, two folders deep)
+static int V3ColFindCfg(V3 *v, wchar_t out[1024]) {
+    static const wchar_t *cand[] = { L"Phive\\Config\\PhiveConfig.byml.zs", L"Phive\\Config\\PhiveConfig.byml", L"Phive\\PhiveConfig.byml.zs", L"Phive\\PhiveConfig.byml", L"System\\PhiveConfig.byml.zs", L"System\\Phive\\PhiveConfig.byml.zs" };
+    for (int i = 0; i < 6; i++) if (V3DkbFile(v, cand[i], out)) return 1;
+    wchar_t roots[12][1024]; int nr = V3RomfsRoots(v->dir, roots);
+    for (int r = 0; r < nr; r++) {
+        wchar_t pat[1100]; swprintf(pat, 1100, L"%ls\\*", roots[r]);
+        WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) continue;
+        do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+             for (int z = 0; z < 2; z++) { swprintf(out, 1024, L"%ls\\%ls\\PhiveConfig.byml%ls", roots[r], fd.cFileName, z ? L"" : L".zs");
+                 if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) { FindClose(h); return 1; } }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return 0;
+}
+static void V3ColLoad(V3 *v) {
+    if (v->colTried) return; v->colTried = 1;
+    V3StTypes(v);                       // (.373: which voxel types can't be broken - the collision material's type says if it can)
+    memset(v->colKey, 0, sizeof v->colKey);
+    wchar_t f[1024]; if (!V3ColFindCfg(v, f)) return;
+    size_t n; unsigned char *b = V3ReadUnz(f, &n); if (!b) return;
+    V3ColCm *c = (V3ColCm *)calloc(1, sizeof *c);
+    wchar_t cm[1024]; size_t cn = 0; unsigned char *cb = c && V3DkbFile(v, L"Material\\CollisionMaterial.alsarc.zs", cm) ? V3ReadUnz(cm, &cn) : NULL;
+    if (cb) { ArcSarcEach(cb, cn, V3ColCmCb_, c); free(cb); }
+    Byml y; BymlNode r = BymlOpen(&y, b, n), L = BymlGet(&y, r, "SubMaterialCollection");
+    int k = BymlCount(&y, L);
+    for (int i = 0; i < k && i < 256 && c; i++) {
+        const char *nm = BymlStr(&y, BymlAt(&y, L, i)); if (!nm) continue;
+        snprintf(v->colName[i], 40, "%s", nm);
+        for (int j = 0; j < c->n; j++) if (!strcmp(c->nm[j], nm)) { snprintf(v->colKey[i], 32, "%s", c->key[j]);
+            V3ColLblEn(c->lbl[j], v->colLbl[i], sizeof v->colLbl[i]);
+            int unb = 0; for (int t = 0; t < v->nStTy; t++) if (!strcmp(v->stTy[t].t, c->mt[j])) { unb = v->stTy[t].unb; break; }
+            v->colBrk[i] = (unsigned char)!unb; break; }
+    }
+    free(c); free(b);
+}
+// an actor's collision materials, as Glossary keys (TreeCol, Mushroom, Metal ...): how many (0: none / no shape file)
+static int V3ColKeys(V3 *v, const char *actor, const char *keys[8], char desc[8][400]) {
+    if (!actor || !actor[0]) return 0;
+    V3ColLoad(v);
+    int ci = -1;
+    for (int i = 0; i < v->nColC; i++) if (!strcmp(v->colC[i].a, actor)) { ci = i; break; }
+    if (ci < 0) {
+        if (v->nColC >= v->capColC) { int nc = v->capColC ? v->capColC * 2 : 256; struct V3ColC *x = (struct V3ColC *)realloc(v->colC, (size_t)nc * sizeof *x); if (!x) return 0; v->colC = x; v->capColC = nc; }
+        struct V3ColC *e = &v->colC[ci = v->nColC++]; memset(e, 0, sizeof *e); snprintf(e->a, sizeof e->a, "%s", actor);
+        wchar_t rel[300], f[1024]; swprintf(rel, 300, L"Phive\\Shape\\Dcc\\%hs.Nin_Ounce_NVN2.bphsh.zs", actor);
+        size_t n = 0; unsigned char *b = V3DkbFile(v, rel, f) ? V3ReadUnz(f, &n) : NULL;
+        if (b && n >= 0x18 && !memcmp(b, "Phive", 5)) {
+            uint32_t t0 = (uint32_t)(b[0x10] | b[0x11] << 8 | b[0x12] << 16 | (uint32_t)b[0x13] << 24), t1 = (uint32_t)(b[0x14] | b[0x15] << 8 | b[0x16] << 16 | (uint32_t)b[0x17] << 24);
+            for (uint32_t o = t0; o + 16 <= t1 && o + 16 <= n && e->n < 12; o += 16) {
+                uint32_t sm = (uint32_t)(b[o + 4] | b[o + 5] << 8 | b[o + 6] << 16 | (uint32_t)b[o + 7] << 24);
+                if (sm >= 256 || !v->colKey[sm][0]) continue;
+                int dup = 0; for (int j = 0; j < e->n; j++) if (e->k[j] == sm) dup = 1;
+                if (!dup) e->k[e->n++] = (unsigned char)sm;
+            }
+        }
+        free(b);
+    }
+    // (.373) one entry per name (several collision materials can share one - CollisionIron01 / 10 are both Metal), each
+    // with what it is: CollisionTree05 "Default: trees/wood, Lagoon, mushroom" breakable; ...
+    struct V3ColC *e = &v->colC[ci]; int nk = 0;
+    for (int j = 0; j < e->n; j++) {
+        int sm = e->k[j], s2 = 0; for (; s2 < nk; s2++) if (!strcmp(keys[s2], v->colKey[sm])) break;
+        if (s2 == nk) { if (nk >= 8) continue; keys[nk] = v->colKey[sm]; desc[nk][0] = 0; nk++; }
+        size_t l = strlen(desc[s2]);
+        snprintf(desc[s2] + l, 400 - l, "%s%s \"%s\" %s", l ? "; " : "", v->colName[sm], v->colLbl[sm][0] ? v->colLbl[sm] : "?", v->colBrk[sm] ? "breakable" : "unbreakable");
+    }
+    return nk;
+}
 static void V3StReset(V3 *v) {
     v->nStRec = 0; v->nStItem = 0; v->nStRow = 0;
     for (int i = 0; i < V3_NSTALL && i < 96; i++) { memset(&v->stRow[i], 0, sizeof v->stRow[i]); swprintf(v->stRow[i].nm, 40, L"%hs", g_stAll[i]); v->nStRow++; }
@@ -10963,7 +11105,9 @@ static int V3StRowFor(V3 *v, const wchar_t *nm) {
     memset(&v->stRow[v->nStRow], 0, sizeof v->stRow[0]); wcsncpy(v->stRow[v->nStRow].nm, nm, 39); return v->nStRow++;
 }
 // one placed object's share of a material (m3 < 0: it holds none we can measure - a model)
-static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3) {
+static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3) { V3StAddD(v, obj, mat, T, m3, NULL); }
+// (.373) desc: what it's made of (its collision materials), shown in the row's list instead of a volume
+static void V3StAddD(V3 *v, const char *obj, const char *mat, const float T[3], double m3, const char *desc) {
     wchar_t nm[40]; if (!mat || !mat[0] || !V3StatOf(v, mat, nm)) return;
     int row = V3StRowFor(v, nm); if (row < 0) return;
     if (!obj || !obj[0]) obj = "(voxel object)";
@@ -10973,6 +11117,7 @@ static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], d
             if (m3 >= 0) r->m3 = r->m3 < 0 ? m3 : r->m3 + m3; return; } }
     if (v->nStRec >= v->capStRec) { int nc = v->capStRec ? v->capStRec * 2 : 1024; struct V3StRec *x = (struct V3StRec *)realloc(v->stRec, (size_t)nc * sizeof *x); if (!x) return; v->stRec = x; v->capStRec = nc; }
     struct V3StRec *r = &v->stRec[v->nStRec++]; snprintf(r->obj, sizeof r->obj, "%s", obj); r->row = (short)row; memcpy(r->T, T, 12); r->m3 = m3;
+    snprintf(r->desc, sizeof r->desc, "%s", desc ? desc : "");
 }
 // after a layer has loaded: the terrain's share (field voxels, by entry), then each row's objects and total
 static void V3StBuild(V3 *v, VoxPart *p) {
@@ -10986,11 +11131,11 @@ static void V3StBuild(V3 *v, VoxPart *p) {
     for (int r = 0; r < v->nStRow; r++) {
         struct V3StRow *R = &v->stRow[r]; R->item0 = v->nStItem; R->nItem = 0; R->m3 = 0; R->dash = 0;
         #define V3ST_ITEM() (v->nStItem < v->capStItem || ((v->capStItem = v->capStItem ? v->capStItem * 2 : 256), (v->stItem = (struct V3StItem *)realloc(v->stItem, (size_t)v->capStItem * sizeof *v->stItem)) != NULL))
-        if (v->stTerr[r] > 0 && V3ST_ITEM()) { struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "Terrain (whole layer)"); it->copies = 0; it->m3 = v->stTerr[r]; R->m3 += it->m3; R->nItem++; }
+        if (v->stTerr[r] > 0 && V3ST_ITEM()) { struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "Terrain (whole layer)"); it->desc[0] = 0; it->copies = 0; it->m3 = v->stTerr[r]; R->m3 += it->m3; R->nItem++; }
         int i0 = v->nStItem;
         for (int i = 0; i < v->nStRec; i++) { const struct V3StRec *q = &v->stRec[i]; if (q->row != r) continue;
             int k = i0; for (; k < v->nStItem; k++) if (!strcmp(v->stItem[k].obj, q->obj)) break;
-            if (k == v->nStItem) { if (!V3ST_ITEM()) break; struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "%s", q->obj); it->copies = 0; it->m3 = -1; R->nItem++; }
+            if (k == v->nStItem) { if (!V3ST_ITEM()) break; struct V3StItem *it = &v->stItem[v->nStItem++]; snprintf(it->obj, sizeof it->obj, "%s", q->obj); snprintf(it->desc, sizeof it->desc, "%s", q->desc); it->copies = 0; it->m3 = -1; R->nItem++; }
             struct V3StItem *it = &v->stItem[k]; it->copies++;
             if (q->m3 >= 0) { it->m3 = it->m3 < 0 ? q->m3 : it->m3 + q->m3; R->m3 += q->m3; } }
         #undef V3ST_ITEM
@@ -11069,16 +11214,17 @@ static void V3StFly(V3 *v, int row, int item) {
 static void V3ShowText(V3 *v, const wchar_t *title, const wchar_t *text);
 // (.365) right-click: the whole table as tab-delimited text - per stat a total line, then its objects
 static void V3StText(V3 *v) {
-    size_t cap = 4096 + (size_t)(v->nStRow + v->nStItem) * 200; wchar_t *t = (wchar_t *)malloc(cap * sizeof *t); if (!t) return;
+    size_t cap = 4096 + (size_t)(v->nStRow + v->nStItem) * 640; wchar_t *t = (wchar_t *)malloc(cap * sizeof *t); if (!t) return;
     int sc = _wtoi(v->geom + 9); const char *sl = sc >= 1 && sc <= 12 ? v->scnLbl[sc - 1] : "";
-    size_t o = (size_t)swprintf(t, cap, L"Smashin' Stats - %hs%hs%hs\r\nMaterial\tObject\tCopies\tm\x00B3\r\n", V3StLayerName(v), sl[0] ? ", " : "", sl);
+    size_t o = (size_t)swprintf(t, cap, L"Smashin' Stats - %hs%hs%hs\r\nMaterial\tObject\tCopies\tm\x00B3\tMade of (collision)\r\n", V3StLayerName(v), sl[0] ? ", " : "", sl);
     for (int i = 0; i < v->nStRow && o < cap - 400; i++) {
         const struct V3StRow *R = &v->stRow[v->stOrd[i]];
         if (R->dash) o += swprintf(t + o, cap - o, L"%ls\t(total)\t\t-\r\n", R->nm); else o += swprintf(t + o, cap - o, L"%ls\t(total)\t\t%.1f\r\n", R->nm, R->m3);
-        for (int k = 0; k < R->nItem && o < cap - 300; k++) { const struct V3StItem *it = &v->stItem[R->item0 + k];
+        for (int k = 0; k < R->nItem && o < cap - 700; k++) { const struct V3StItem *it = &v->stItem[R->item0 + k];
             wchar_t cp[16] = L""; if (it->copies) swprintf(cp, 16, L"%d", it->copies);
-            if (it->m3 >= 0) o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t%.1f\r\n", R->nm, it->obj, cp, it->m3);
-            else o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t-\r\n", R->nm, it->obj, cp); }
+            wchar_t dw[420]; dw[0] = 0; if (it->desc[0]) MultiByteToWideChar(CP_UTF8, 0, it->desc, -1, dw, 420);
+            if (it->m3 >= 0) o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t%.1f\t\r\n", R->nm, it->obj, cp, it->m3);
+            else o += swprintf(t + o, cap - o, L"%ls\t%hs\t%ls\t\t%ls\r\n", R->nm, it->obj, cp, dw); }
     }
     wchar_t tt[200]; swprintf(tt, 200, L"Smashin' Stats - %hs (tab-delimited: select, Ctrl+A, Ctrl+C)", V3StLayerName(v));
     V3ShowText(v, tt, t); free(t);
@@ -11108,8 +11254,13 @@ static void V3StClick(V3 *v, int disp) {
     SendMessageW(lb, WM_SETFONT, (WPARAM)v->font, TRUE);
     int wmax = 0; HDC dc = GetDC(lb); HGDIOBJ of = SelectObject(dc, v->font);
     for (int k = 0; k < R->nItem; k++) { const struct V3StItem *it = &v->stItem[R->item0 + k];
-        wchar_t m3[64], t[200]; if (it->m3 >= 0) V3StNum(m3, 64, it->m3); else wcscpy(m3, L"\x2014");
-        if (it->copies > 1) swprintf(t, 200, L"%hs \x00D7%d  -  %ls m\x00B3", it->obj, it->copies, m3); else swprintf(t, 200, L"%hs  -  %ls m\x00B3", it->obj, m3);
+        /* (.373) "obj ×N - 1,234.5 m³"; a model (no voxels): "obj ×N - CollisionTree05 "Default: ..." breakable" (what it's
+           made of), or just "obj ×N"; ×1 too (user); the whole-layer terrain line has no count */
+        wchar_t m3[64], t[1024], dw[420]; dw[0] = 0; if (it->desc[0]) MultiByteToWideChar(CP_UTF8, 0, it->desc, -1, dw, 420);
+        wchar_t cn[24] = L""; if (it->copies > 0) swprintf(cn, 24, L" \x00D7%d", it->copies);
+        if (it->m3 >= 0) { V3StNum(m3, 64, it->m3); swprintf(t, 1024, L"%hs%ls  -  %ls m\x00B3", it->obj, cn, m3); }
+        else if (dw[0]) swprintf(t, 1024, L"%hs%ls  -  %ls", it->obj, cn, dw);
+        else swprintf(t, 1024, L"%hs%ls", it->obj, cn);
         SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)t);
         SIZE sz; if (GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz) && sz.cx > wmax) wmax = sz.cx; }
     SelectObject(dc, of); ReleaseDC(lb, dc);
@@ -11117,9 +11268,14 @@ static void V3StClick(V3 *v, int disp) {
     int rowH = (int)SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0); if (rowH < 8) rowH = V3S(v, 24);
     RECT rc; ListView_GetSubItemRect(v->stList, disp, 1, LVIR_BOUNDS, &rc); POINT pt = { rc.left, rc.bottom }; ClientToScreen(v->stList, &pt);
     int w = wmax + V3S(v, 40) + GetSystemMetrics(SM_CXVSCROLL); if (w < rc.right - rc.left) w = rc.right - rc.left;
+    /* (.374) no wider than 760 px (at 100 %) - long lines (what a model is made of) made it run off a 4K screen onto the
+       next (user .373); the rest of a line: "...", and the line under the mouse scrolls along after 1 s (ui_skin) */
+    { int cap = V3S(v, 760); if (w > cap) w = cap; }
+    SetPropW(lb, L"ns2digEllip", (HANDLE)1);
     int shown = R->nItem < 20 ? R->nItem : 20, hgt = shown * rowH + 2;
     MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
     if (pt.y + hgt > mi.rcWork.bottom) { POINT up = { rc.left, rc.top }; ClientToScreen(v->stList, &up); pt.y = up.y - hgt; if (pt.y < mi.rcWork.top) pt.y = mi.rcWork.top; }
+    if (w > mi.rcWork.right - mi.rcWork.left) w = mi.rcWork.right - mi.rcWork.left;   // (.374: and never wider than the screen)
     if (pt.x + w > mi.rcWork.right) pt.x = mi.rcWork.right - w; if (pt.x < mi.rcWork.left) pt.x = mi.rcWork.left;
     SetWindowPos(h, HWND_TOP, pt.x, pt.y, w, hgt, SWP_SHOWWINDOW);
     SetFocus(lb);

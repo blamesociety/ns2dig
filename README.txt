@@ -791,14 +791,23 @@ VOXEL TERRAIN
   one; "Stop the batch export" in the same menu stops after the current one.
   The batch writes batch_log.txt into the folder: one line per item (saved or not, the memory the program is using
   afterwards, the GDI and USER handles in use, the file, and why if it wasn't saved). It stops by itself when the
-  computer gets low on memory (under 1.5 GB free or 90% in use), or when 10 in a row couldn't be saved.
+  computer gets low on memory (under 1.5 GB free or 90% in use). An item that can't be saved is logged there and
+  the batch goes on with the next (.370: it no longer stops after 10 failures in a row).
   The same menu has "Export sounds as WAV..." and "Export videos as WebM..." for the selected sound files (.bwav /
   .bars) and videos (.webm), greyed when none are selected. No window opens: each file is written straight into the
   folder you choose - every sound of a file as a WAV (named as the sound player's "Save as WAV..." names it: a .bars
   sound by its own name, a .bwav by its file's; a .bars sound that holds only the start gets its full sound from the
   Stream folder, as the player plays it), each video as the game's own WebM, not re-encoded. Files of the same name
   are replaced. Sounds and videos inside an archive are left out (the players only read loose files). It writes
-  batch_log.txt, and stops on low memory or 10 failures in a row, as above.
+  batch_log.txt, and stops on low memory, as above.
+  Exports from a folder (.370): right-click a folder (or include folders in the selection) and choose any of these
+  exports; the folder and all its subfolders are looked through for every item of that kind (a folder that is itself
+  one item - a model's folder, a stage - counts as one and isn't looked inside). Before the save folder is asked for:
+  "Keep the folder structure" (each item's files go into the same subfolders as in the file tree, starting with the
+  right-clicked folder's own name) or "Put everything in one folder" (a file of the same name replaces an earlier
+  one). For sounds, when BARS files were found, also: "BWAV files only" (each .bwav as one WAV, the BARS files left
+  out) or "All sounds, including those in BARS files" (the .bwav files plus every sound the BARS files hold or refer
+  to). Those choices are OUR additions, not anything from the game files.
   "Height map" (the world's terrain view only): the whole world's heights stitched from every .hght tile into one
   16-bit greyscale PNG - choose 4096, 8192, 16384 or full detail (the finest tiles' spacing, ~0.49 units a pixel;
   very large and slow). The game's own height values (0-65535 = 0 to 2000 units), column 0 = the smallest x, row 0
@@ -1176,6 +1185,12 @@ SOUND PLAYER
   extraction. Handles DSP-ADPCM, PCM and Opus sounds (.369: MKW's longer music in Stream\ - the ending, staff roll,
   Jukebox outros - is Opus, decoded with libopus 1.5.2 from xiph.org, BSD licence: source\opus\COPYING_opus), mono,
   stereo and more channels (mixed to stereo).
+  (.370) A BARS whose sounds hold no data at all - DKB's Voice\Resource\<language>\Addon\Demo*.bars: each BWAV stores 0
+  samples, so it's only a reference to its Stream file - now opens; the sound is read from Stream\<name>.bwav(.zs) as
+  for the MKW prefetch BARS. Looked for (.371): <the BARS's name>_Stream\ beside it - where DKB keeps them, e.g.
+  Addon\DemoBananamondGet_Stream\Demo_BananamondGet_5Bananas_001.bwav, found by searching the dump - then a Stream folder beside the BARS, one folder up, Stream\<the BARS's folder
+  name>\ one folder up, and beside it; for a file in updates\<id>\romfs\ the same places in base\romfs\ too. That
+  search is OUR reading of where the game keeps them, not something the files say.
   A .bars sound that holds only its start (the rest in Stream\<name>.bwav) plays in full from that file; .368 reads
   such starts whose channels sit one after another (DKB's ambient loops, e.g. AtmosAmbArena.bars).
 
@@ -1320,6 +1335,25 @@ Our readings: volumes are voxels x their size (objects: as filled before overlap
 Money and the Emerald materials count as Gold; NameForFocus UseNature (the Feast's salt rocks) = the type's name
 (Stone); models that break but hold no voxels (ParameterClassName with "Break") are listed with a dash under their
 placement's material, or with none under Inorganic Matter (ObjectDefault).
+What objects with no voxels are made of (.372): any placed object with no voxels - broken or not, since Pauline can
+target and copy it - is listed (with a dash) under what its collision is made of, from the game files: its collision
+shape Phive\Shape\Dcc\<actor>.Nin_Ounce_NVN2.bphsh.zs tags each part with a collision material (an index into DKB's
+PhiveConfig - Phive\Config\PhiveConfig.byml.zs - SubMaterialCollection, e.g. CollisionTree05), and Material\CollisionMaterial.alsarc.zs gives that one's
+NameForFocus - the name shown when it's targeted (Glossary/Material.msbt: TreeCol = Wood, RockCol = Stone, Mushroom =
+Mushroom, Metal, ClothCol = Fiber, GlassCol = Quartz, Junk = Trash ...) - or, with none, its voxel material type. So
+new rows can appear (Mushroom, Metal, Fiber, Quartz, Trash, Hard Plastic, Leaf, Seed, Neptunite, Void Metal ...). A
+breakable model's own placement material still comes first; one with no collision stays Inorganic Matter; objects
+with no collision aren't listed. OUR reading: the shape file is the one named after the actor (the game reaches it
+through the actor's PhysicsParam, which we don't follow), and what Pauline's copy then makes isn't in the files (a
+mushroom's material, CollisionTree05, is labelled under trees/wood - 樹木 - but its name is Mushroom).
+In a row's list (.373), such an object shows what it's made of instead of a volume: its collision material(s) with
+that name, each with its internal label in English and whether it can be broken - e.g. LakeLevelDecoModel13 x29 -
+CollisionTree05 "Default: trees/wood, Lagoon, mushroom" breakable. From the game: the material's name, its
+Japanese label, and its voxel material type's HardnessType (Unbreakable or not). OUR translation of the labels, part
+by part (the layer parts: 貯水湖 Lagoon (the Lagoon layer), 音の階層 Groove, 溶解 Feast, 氷河 Freezer, 荒野 Canyon, 原生林 Forest,
+階層共通 all layers). Every object shows its copies, x1 too. List as text has a "Made of (collision)" column.
+The list is at most 760 px wide (at 100% scaling) and never wider than the screen; a longer line ends in "...", and
+the line under the mouse scrolls along to show the rest after 1 second (.374).
 Right-click the table: List as text - the whole table, tab-delimited (material, object, copies, cubic metres; a
 "(total)" line per stat), to select and copy (.365).
 Not ForestLevelDistantView00-03: they're named "for shadows only" (影専用) and aren't seen in the game.

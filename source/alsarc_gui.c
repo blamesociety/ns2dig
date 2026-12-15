@@ -1026,6 +1026,8 @@ static void ResultsBlankMenu(POINT pt) {
 void Vox3DBatchBegin(int mode, int fmt, const wchar_t *dir, HWND notify, UINT msg);
 void Vox3DBatchEnd(void);
 int Vox3DBatchOpened(void);
+void Vox3DBatchSetDir(const wchar_t *dir);   // (.370) the folder the next item is saved in
+int UiChoiceDialog(HWND owner, const wchar_t *title, const wchar_t *heading, const wchar_t *text, const wchar_t *const *titles, const wchar_t *const *descs, int n, int def);
 const wchar_t *Vox3DBatchWhy(void);
 BOOL UiPickFolder(HWND owner, const wchar_t *start, const wchar_t *title, wchar_t *out, size_t n);
 static HTREEITEM *g_msel; static int g_nmsel, g_cmsel; static HTREEITEM g_mselAnchor;
@@ -1055,8 +1057,100 @@ static void TreeMselClick(HWND h, HTREEITEM hit, HTREEITEM cur, BOOL ctl, BOOL s
     if (g_nmsel) { wchar_t t[96]; swprintf(t, 96, L"%d selected - right-click for batch export.", g_nmsel); SetStatus(t); }
 }
 
-static struct { int on, stop, lowMem, failRun, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; FILE *log; } g_b3;
-static struct /* (.346) the sound / video batch, below */ { int on, stop, lowMem, failRun, video, i, n, ok, fail, files; wchar_t dir[PATHBUF]; wchar_t **path; FILE *log; } g_bav;
+static struct { int on, stop, lowMem, failRun, mode, fmt, i, n, ok, fail; wchar_t dir[PATHBUF]; wchar_t **path; BOOL *isDir; wchar_t **sub; FILE *log; } g_b3;
+static struct /* (.346) the sound / video batch, below */ { int on, stop, lowMem, failRun, video, i, n, ok, fail, files; wchar_t dir[PATHBUF]; wchar_t **path; wchar_t **sub; FILE *log; } g_bav;
+/* (.370) exports from a folder (user): a folder in the selection that isn't itself something to export is looked through,
+   with all its subfolders, for every item of the kind chosen in the menu. Before the save folder is asked for, two
+   questions: keep the folder structure (each item's files go into the same subfolders under the chosen folder, starting
+   with the right-clicked folder's own name) or put everything in one folder; and for sounds, BWAV files only or also
+   every sound in the BARS files. A folder that is itself an item (a model's folder, a stage, ...) counts as one item
+   and isn't looked inside. */
+static void NupMakeDirs(const wchar_t *dir);
+typedef struct { wchar_t **p; BOOL *d; wchar_t **sub; int n, cap, folders; } BList;
+static void BListFree(BList *L) { for (int i = 0; i < L->n; i++) { free(L->p[i]); free(L->sub[i]); } free(L->p); free(L->d); free(L->sub); ZeroMemory(L, sizeof *L); }
+static void BListAdd(BList *L, const wchar_t *p, BOOL d, const wchar_t *sub) {
+    if (L->n == L->cap) {
+        int c = L->cap ? L->cap * 2 : 64;
+        wchar_t **np = (wchar_t **)realloc(L->p, c * sizeof *np); if (np) L->p = np;
+        BOOL *nd = (BOOL *)realloc(L->d, c * sizeof *nd); if (nd) L->d = nd;
+        wchar_t **ns = (wchar_t **)realloc(L->sub, c * sizeof *ns); if (ns) L->sub = ns;
+        if (!np || !nd || !ns) return;
+        L->cap = c;
+    }
+    L->p[L->n] = xwcsdup(p); L->d[L->n] = d; L->sub[L->n] = xwcsdup(sub ? sub : L""); L->n++;
+}
+static BOOL BatchAvFits(const wchar_t *p, BOOL isDir, int video);
+// kind 0 = has a 3D view, 1 = sound, 2 = video
+static BOOL BatchFits(int kind, const wchar_t *p, BOOL d) { return kind == 0 ? Open3DFor(p, d, FALSE) : BatchAvFits(p, d, kind == 2); }
+static void BatchWalk(BList *L, int kind, const wchar_t *dir, const wchar_t *sub, int depth) {
+    if (depth > 64) return;
+    wchar_t pat[PATHBUF + 8]; swprintf(pat, PATHBUF + 8, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"%ls\\%ls", dir, fd.cFileName);
+        BOOL d = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (BatchFits(kind, p, d)) BListAdd(L, p, d, sub);
+        else if (d) { wchar_t s2[PATHBUF]; swprintf(s2, PATHBUF, L"%ls%ls%ls", sub, sub[0] ? L"\\" : L"", fd.cFileName); BatchWalk(L, kind, p, s2, depth + 1); }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+/* the items to export from the selection, and the questions when a folder was looked through. FALSE if cancelled or
+   nothing was found (then a message says so) */
+static BOOL BatchCollect(int kind, HTREEITEM *items, int n, BList *L) {
+    ZeroMemory(L, sizeof *L);
+    HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    SetStatus(L"Looking through the folder...");
+    for (int i = 0; i < n; i++) {
+        wchar_t p[PATHBUF]; ItemPath(items[i], p, PATHBUF); BOOL d = TreeItemIsDir(items[i]);
+        if (BatchFits(kind, p, d)) BListAdd(L, p, d, L"");
+        else if (d) { const wchar_t *bs = wcsrchr(p, L'\\'); BatchWalk(L, kind, p, bs ? bs + 1 : p, 0); L->folders++; }
+    }
+    SetCursor(oc); SetStatus(L"");
+    static const wchar_t *what[3] = { L"items with a 3D view", L"sound files (BWAV / BARS)", L"videos (WebM)" };
+    if (!L->n) {
+        wchar_t m[200]; swprintf(m, 200, L"No %ls were found in %ls.", what[kind], L->folders ? L"this folder or its subfolders" : L"the selection");
+        MessageBoxW(g_wnd, m, L"Batch export", MB_OK | MB_ICONINFORMATION); BListFree(L); return FALSE;
+    }
+    if (!L->folders) return TRUE;
+    if (kind == 1) {                                     // sounds: BWAV files only, or the BARS files' sounds too
+        int nb = 0; for (int i = 0; i < L->n; i++) if (wcsstr(L->p[i], L".bars")) nb++;
+        if (nb) {
+            wchar_t head[160], tb[160], tc[200];
+            swprintf(head, 160, L"%d BWAV file%ls and %d BARS file%ls were found.", L->n - nb, L->n - nb == 1 ? L"" : L"s", nb, nb == 1 ? L"" : L"s");
+            swprintf(tb, 160, L"Each BWAV file is saved as one WAV. The BARS files are left out.");
+            swprintf(tc, 200, L"The BWAV files, plus every sound the BARS files hold or refer to (the full sound from its Stream file when the BARS only has the start), each as a WAV.");
+            const wchar_t *t[2] = { L"BWAV files only", L"All sounds, including those in BARS files" }, *dd[2] = { tb, tc };
+            int r = UiChoiceDialog(g_wnd, L"Export sounds", head, L"Which sounds should be saved?", t, dd, 2, 2);
+            if (!r) { BListFree(L); return FALSE; }
+            if (r == 1) {
+                int k = 0;
+                for (int i = 0; i < L->n; i++) {
+                    if (wcsstr(L->p[i], L".bars")) { free(L->p[i]); free(L->sub[i]); continue; }
+                    L->p[k] = L->p[i]; L->d[k] = L->d[i]; L->sub[k] = L->sub[i]; k++;
+                }
+                L->n = k;
+                if (!k) { MessageBoxW(g_wnd, L"There are no BWAV files there - only BARS files.", L"Batch export", MB_OK | MB_ICONINFORMATION); BListFree(L); return FALSE; }
+            }
+        }
+    }
+    {   wchar_t head[160]; swprintf(head, 160, L"%d item%ls to export.", L->n, L->n == 1 ? L"" : L"s");
+        const wchar_t *t[2] = { L"Keep the folder structure", L"Put everything in one folder" };
+        const wchar_t *dd[2] = { L"The files go into the same subfolders as in the file tree, starting with the folder you right-clicked, under the folder you choose next.",
+                                 L"All the files go straight into the folder you choose next. A file with the same name as one saved earlier replaces it." };
+        int r = UiChoiceDialog(g_wnd, L"Export from a folder", head, L"Where should the exported files go?", t, dd, 2, 1);
+        if (!r) { BListFree(L); return FALSE; }
+        if (r == 2) for (int i = 0; i < L->n; i++) L->sub[i][0] = 0;
+    }
+    return TRUE;
+}
+// the folder an item's files go in (made if needed)
+static void BatchItemDir(const wchar_t *top, const wchar_t *sub, wchar_t *out, size_t n) {
+    if (!sub || !sub[0]) { swprintf(out, n, L"%ls", top); return; }
+    swprintf(out, n, L"%ls\\%ls", top, sub); NupMakeDirs(out);
+}
+
 /* (.339) the batch's log (batch_log.txt in the chosen folder): one line per item - saved or not, and the memory this
    program is using afterwards (so growth from item to item shows) - and a stop before memory runs out: under 1.5 GB of
    physical memory free (or 90% in use), the batch stops after the item it's on */
@@ -1068,12 +1162,12 @@ static double Batch3DMemMB(int *low) {
 static void Batch3DFinish(void) {
     Vox3DBatchEnd();
     if (g_b3.log) { fwprintf(g_b3.log, L"\nEnd: %d saved, %d not saved%ls.\n", g_b3.ok, g_b3.fail, g_b3.lowMem ? L" - stopped: memory low" : g_b3.i < g_b3.n ? L" - stopped" : L""); fclose(g_b3.log); g_b3.log = NULL; }
-    for (int i = 0; i < g_b3.n; i++) free(g_b3.path[i]);
-    free(g_b3.path); free(g_b3.isDir); g_b3.path = NULL; g_b3.isDir = NULL;
+    for (int i = 0; i < g_b3.n; i++) { free(g_b3.path[i]); if (g_b3.sub) free(g_b3.sub[i]); }
+    free(g_b3.path); free(g_b3.isDir); free(g_b3.sub); g_b3.path = NULL; g_b3.isDir = NULL; g_b3.sub = NULL;
     int ok = g_b3.ok, fail = g_b3.fail, stopped = g_b3.i < g_b3.n; g_b3.on = 0;
     wchar_t m[PATHBUF + 300], fl[64] = L"";
-    if (fail) swprintf(fl, 64, L" (%d couldn't be saved)", fail);
-    swprintf(m, PATHBUF + 300, L"%ls%d saved%ls in:\n%ls\n\nOpen the folder?", g_b3.lowMem ? L"Stopped - the computer is running low on memory. " : g_b3.failRun >= 10 ? L"Stopped - 10 in a row couldn't be saved (the reasons are in batch_log.txt). " : stopped ? L"Stopped. " : L"", ok, fl, g_b3.dir);
+    if (fail) swprintf(fl, 64, L" (%d couldn't be saved - see batch_log.txt)", fail);
+    swprintf(m, PATHBUF + 300, L"%ls%d saved%ls in:\n%ls\n\nOpen the folder?", g_b3.lowMem ? L"Stopped - the computer is running low on memory. " : stopped ? L"Stopped. " : L"", ok, fl, g_b3.dir);
     SetStatus(L"Batch export finished.");
     if (MessageBoxW(g_wnd, m, L"Batch export", MB_YESNO | MB_ICONINFORMATION) == IDYES) ShellExecuteW(g_wnd, L"open", g_b3.dir, NULL, NULL, SW_SHOWNORMAL);
 }
@@ -1081,6 +1175,7 @@ static void Batch3DNext(void) {
     while (g_b3.on && !g_b3.stop && g_b3.i < g_b3.n) {
         int k = g_b3.i++;
         wchar_t t[160]; swprintf(t, 160, L"Batch export: %d of %d...", k + 1, g_b3.n); SetStatus(t);
+        { wchar_t od[PATHBUF]; BatchItemDir(g_b3.dir, g_b3.sub ? g_b3.sub[k] : NULL, od, PATHBUF); Vox3DBatchSetDir(od); }
         int before = Vox3DBatchOpened();
         Open3DFor(g_b3.path[k], g_b3.isDir[k], TRUE);
         if (Vox3DBatchOpened() != before) return;                   // (its window says when it's done: WM_APP_BATCH3D)
@@ -1092,22 +1187,17 @@ static void Batch3DNext(void) {
 // mode 1 = 3D file (fmt 1 OBJ, 2 PLY, 3 STL, 4 GLB), 2 = PNG (view), 3 = PNG (all)
 static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
     if (g_b3.on || g_bav.on || n < 1) return;
-    wchar_t **ps = (wchar_t **)calloc(n, sizeof *ps); BOOL *ds = (BOOL *)calloc(n, sizeof *ds); int m = 0;
-    if (!ps || !ds) { free(ps); free(ds); return; }
-    for (int i = 0; i < n; i++) {
-        wchar_t p[PATHBUF]; ItemPath(items[i], p, PATHBUF); BOOL d = TreeItemIsDir(items[i]);
-        if (Open3DFor(p, d, FALSE)) { ps[m] = xwcsdup(p); ds[m] = d; m++; }
-    }
-    if (!m) { free(ps); free(ds); return; }
+    BList L; if (!BatchCollect(0, items, n, &L)) return;
+    wchar_t **ps = L.p; BOOL *ds = L.d; int m = L.n;
     static wchar_t last[PATHBUF];
     wchar_t dir[PATHBUF] = L"";
     static const wchar_t *what[4] = { L"", L"3D files", L"PNGs (view)", L"PNGs (all)" };
     wchar_t title[200]; swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", what[mode], m, m == 1 ? L"" : L"s");
-    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { for (int i = 0; i < m; i++) free(ps[i]); free(ps); free(ds); return; }
+    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { BListFree(&L); return; }
     wcscpy(last, dir);
     { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
     ZeroMemory(&g_b3, sizeof g_b3);
-    g_b3.on = 1; g_b3.mode = mode; g_b3.fmt = fmt; g_b3.n = m; g_b3.path = ps; g_b3.isDir = ds; wcscpy(g_b3.dir, dir);
+    g_b3.on = 1; g_b3.mode = mode; g_b3.fmt = fmt; g_b3.n = m; g_b3.path = ps; g_b3.isDir = ds; g_b3.sub = L.sub; wcscpy(g_b3.dir, dir);
     { wchar_t lp[PATHBUF + 32]; swprintf(lp, PATHBUF + 32, L"%ls\\batch_log.txt", dir); g_b3.log = _wfopen(lp, L"w, ccs=UTF-8");
       if (g_b3.log) fwprintf(g_b3.log, L"ns2dig batch export, %d items. Item, result, memory in use afterwards, GDI and USER handles in use, file (and why, if not saved):\n\t\t%.0f MB\tat the start\n", m, Batch3DMemMB(NULL)); }
     Vox3DBatchBegin(mode, fmt, dir, g_wnd, WM_APP_BATCH3D);
@@ -1128,14 +1218,14 @@ static BOOL BatchAvFits(const wchar_t *p, BOOL isDir, int video) {
 }
 static void BatchAvFinish(void) {
     if (g_bav.log) { fwprintf(g_bav.log, L"\nEnd: %d saved (%d files written), %d not saved%ls.\n", g_bav.ok, g_bav.files, g_bav.fail, g_bav.lowMem ? L" - stopped: memory low" : g_bav.i < g_bav.n ? L" - stopped" : L""); fclose(g_bav.log); g_bav.log = NULL; }
-    for (int i = 0; i < g_bav.n; i++) free(g_bav.path[i]);
-    free(g_bav.path); g_bav.path = NULL;
+    for (int i = 0; i < g_bav.n; i++) { free(g_bav.path[i]); if (g_bav.sub) free(g_bav.sub[i]); }
+    free(g_bav.path); free(g_bav.sub); g_bav.path = NULL; g_bav.sub = NULL;
     int stopped = g_bav.i < g_bav.n; g_bav.on = 0;
     wchar_t m[PATHBUF + 400], fl[64] = L"", wr[80] = L"";
-    if (g_bav.fail) swprintf(fl, 64, L" (%d couldn't be saved)", g_bav.fail);
+    if (g_bav.fail) swprintf(fl, 64, L" (%d couldn't be saved - see batch_log.txt)", g_bav.fail);
     if (!g_bav.video) swprintf(wr, 80, L" - %d WAV file%ls", g_bav.files, g_bav.files == 1 ? L"" : L"s");
     swprintf(m, PATHBUF + 400, L"%ls%d %ls saved%ls%ls in:\n%ls\n\nOpen the folder?",
-             g_bav.lowMem ? L"Stopped - the computer is running low on memory. " : g_bav.failRun >= 10 ? L"Stopped - 10 in a row couldn't be saved (the reasons are in batch_log.txt). " : stopped ? L"Stopped. " : L"",
+             g_bav.lowMem ? L"Stopped - the computer is running low on memory. " : stopped ? L"Stopped. " : L"",
              g_bav.ok, g_bav.video ? L"videos" : L"sound files", wr, fl, g_bav.dir);
     SetStatus(L"Batch export finished.");
     if (MessageBoxW(g_wnd, m, L"Batch export", MB_YESNO | MB_ICONINFORMATION) == IDYES) ShellExecuteW(g_wnd, L"open", g_bav.dir, NULL, NULL, SW_SHOWNORMAL);
@@ -1147,38 +1237,36 @@ static void BatchAvStep(void) {
     wchar_t t[160]; swprintf(t, 160, L"Batch export: %d of %d...", k + 1, g_bav.n); SetStatus(t);
     wchar_t dump[PATHBUF], why[600] = L"", rel[PATHBUF]; BOOL known; int ok = 0, total = 0;
     ScanRelPath(g_bav.path[k], FALSE, rel, PATHBUF);
+    wchar_t od[PATHBUF]; BatchItemDir(g_bav.dir, g_bav.sub ? g_bav.sub[k] : NULL, od, PATHBUF);
     int w = DumpOrigNoAsk(g_bav.path[k], FALSE, dump, &known);
     if (w == 3) swprintf(why, 600, L"inside an archive (the players read loose files)");
     else if (w != 1) swprintf(why, 600, known ? L"not found in the game dump" : L"the game dump folder for this scan isn't known");
     else if (g_bav.video) {
         const wchar_t *bs = wcsrchr(dump, L'\\'); wchar_t nm[300]; swprintf(nm, 300, L"%ls", bs ? bs + 1 : dump);
         wchar_t *dot = wcsstr(nm, L".webm"); if (dot) *dot = 0;
-        ok = VidExportWebm(dump, g_bav.dir, nm, why, 600); if (ok) g_bav.files++;
-    } else { int got = SndExportWavs(dump, g_bav.dir, &total, why, 600); g_bav.files += got; ok = got > 0; }
+        ok = VidExportWebm(dump, od, nm, why, 600); if (ok) g_bav.files++;
+    } else { int got = SndExportWavs(dump, od, &total, why, 600); g_bav.files += got; ok = got > 0; }
     if (ok) g_bav.ok++; else g_bav.fail++;
     int low = 0; double mb = Batch3DMemMB(&low);
     if (g_bav.log) { fwprintf(g_bav.log, L"%d\t%ls\t%.0f MB\t%ls%ls%ls\n", k + 1, ok ? L"saved" : L"not saved", mb, rel, why[0] ? L"\t- " : L"", why); fflush(g_bav.log); }
     if (low) { g_bav.lowMem = 1; g_bav.stop = 1; }
     g_bav.failRun = ok ? 0 : g_bav.failRun + 1;
-    if (g_bav.failRun >= 10) { g_bav.stop = 1; if (g_bav.log) fwprintf(g_bav.log, L"\n10 in a row couldn't be saved - stopped (see the reasons above).\n"); }
     PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
 }
 static void BatchAvStart(int video, HTREEITEM *items, int n) {
     if (g_bav.on || g_b3.on || n < 1) return;
-    wchar_t **ps = (wchar_t **)calloc(n, sizeof *ps); int m = 0;
-    if (!ps) return;
-    for (int i = 0; i < n; i++) { wchar_t p[PATHBUF]; ItemPath(items[i], p, PATHBUF); if (BatchAvFits(p, TreeItemIsDir(items[i]), video)) ps[m++] = xwcsdup(p); }
-    if (!m) { free(ps); return; }
+    BList L; if (!BatchCollect(video ? 2 : 1, items, n, &L)) return;
+    wchar_t **ps = L.p; int m = L.n; free(L.d); L.d = NULL;
     {   BOOL known; wchar_t d[PATHBUF];                  // the game dump: asked for once here, if this scan's isn't known
         if (!DumpOrigNoAsk(ps[0], FALSE, d, &known) && !known) AskDumpFolder(); }
     static wchar_t last[PATHBUF];
     wchar_t dir[PATHBUF] = L"", title[200];
     swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", video ? L"videos (WebM)" : L"sounds (WAV)", m, m == 1 ? L"" : L"s");
-    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { for (int i = 0; i < m; i++) free(ps[i]); free(ps); return; }
+    if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { BListFree(&L); return; }
     wcscpy(last, dir);
     { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
     ZeroMemory(&g_bav, sizeof g_bav);
-    g_bav.on = 1; g_bav.video = video; g_bav.n = m; g_bav.path = ps; wcscpy(g_bav.dir, dir);
+    g_bav.on = 1; g_bav.video = video; g_bav.n = m; g_bav.path = ps; g_bav.sub = L.sub; wcscpy(g_bav.dir, dir);
     { wchar_t lp[PATHBUF + 32]; swprintf(lp, PATHBUF + 32, L"%ls\\batch_log.txt", dir); g_bav.log = _wfopen(lp, L"w, ccs=UTF-8");
       if (g_bav.log) fwprintf(g_bav.log, L"ns2dig batch export (%ls), %d items. Item, result, memory in use afterwards, file (and why / a note):\n\t\t%.0f MB\tat the start\n", video ? L"videos as WebM" : L"sounds as WAV", m, Batch3DMemMB(NULL)); }
     PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
@@ -1247,12 +1335,15 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         {   // (.337) batch export of the selected items that have a 3D view (the others are left out; greyed if there are none)
             HTREEITEM one = NULL; HTREEITEM *its = g_nmsel ? g_msel : &one; int nit = g_nmsel;
             if (!nit) { TVHITTESTINFO ht = { 0 }; ht.pt = pt; ScreenToClient(g_tree, &ht.pt); one = TreeView_HitTest(g_tree, &ht); nit = one ? 1 : 0; }
-            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); if (Open3DFor(p, TreeItemIsDir(its[i]), FALSE)) b3n++; }
+            int nf = 0;    // (.370) folders to look through
+            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); BOOL d = TreeItemIsDir(its[i]); if (Open3DFor(p, d, FALSE)) b3n++; else if (d) nf++; }
             b3items = its; b3count = nit; b3one = one;
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-            wchar_t hd[120]; swprintf(hd, 120, nit > 1 ? L"Batch export (%d of the %d selected have a 3D view)" : L"Export from the 3D view", b3n, nit);
+            wchar_t hd[200];
+            if (nit > 1) swprintf(hd, 200, nf ? L"Batch export (%d of the %d selected have a 3D view, and %d folder%ls to look through)" : L"Batch export (%d of the %d selected have a 3D view)", b3n, nit, nf, nf == 1 ? L"" : L"s");
+            else swprintf(hd, 200, nf ? L"Export from the 3D view (everything in this folder and its subfolders)" : L"Export from the 3D view");
             AppendHeading(m, hd);
-            UINT gr = (b3n && !g_b3.on && !g_bav.on) ? 0 : MF_GRAYED;
+            UINT gr = ((b3n || nf) && !g_b3.on && !g_bav.on) ? 0 : MF_GRAYED;
             HMENU sub = CreatePopupMenu();
             AppendMenuW(sub, MF_STRING, 34, L"GLB - one file with textures/colours");
             AppendMenuW(sub, MF_STRING, 31, L"OBJ - textures saved as PNG files beside it");
@@ -1266,14 +1357,17 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         {   // (.346) the same for the selected sounds and videos
             HTREEITEM one = NULL; HTREEITEM *its = g_nmsel ? g_msel : &one; int nit = g_nmsel, ns = 0, nv = 0;
             if (!nit) { TVHITTESTINFO ht = { 0 }; ht.pt = pt; ScreenToClient(g_tree, &ht.pt); one = TreeView_HitTest(g_tree, &ht); nit = one ? 1 : 0; }
-            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); BOOL d = TreeItemIsDir(its[i]); ns += BatchAvFits(p, d, 0); nv += BatchAvFits(p, d, 1); }
+            int nf = 0;    // (.370) folders to look through
+            for (int i = 0; i < nit; i++) { wchar_t p[PATHBUF]; ItemPath(its[i], p, PATHBUF); BOOL d = TreeItemIsDir(its[i]); ns += BatchAvFits(p, d, 0); nv += BatchAvFits(p, d, 1); nf += d; }
             avItems = its; avCount = nit; avOne = one;
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-            wchar_t hd[160]; swprintf(hd, 160, nit > 1 ? L"Batch export (%d sound files, %d videos of the %d selected)" : L"Export sound / video", ns, nv, nit);
+            wchar_t hd[200];
+            if (nit > 1) swprintf(hd, 200, nf ? L"Batch export (%d sound files, %d videos of the %d selected, and %d folder%ls to look through)" : L"Batch export (%d sound files, %d videos of the %d selected)", ns, nv, nit, nf, nf == 1 ? L"" : L"s");
+            else swprintf(hd, 200, nf ? L"Export sound / video (everything in this folder and its subfolders)" : L"Export sound / video");
             AppendHeading(m, hd);
             BOOL busy = g_b3.on || g_bav.on;
-            AppendMenuW(m, MF_STRING | ((ns && !busy) ? 0 : MF_GRAYED), 40, L"Export sounds as WAV...");
-            AppendMenuW(m, MF_STRING | ((nv && !busy) ? 0 : MF_GRAYED), 41, L"Export videos as WebM...");
+            AppendMenuW(m, MF_STRING | (((ns || nf) && !busy) ? 0 : MF_GRAYED), 40, L"Export sounds as WAV...");
+            AppendMenuW(m, MF_STRING | (((nv || nf) && !busy) ? 0 : MF_GRAYED), 41, L"Export videos as WebM...");
             if (g_bav.on) AppendMenuW(m, MF_STRING, 42, L"Stop the batch export");
         }
     }
@@ -5149,7 +5243,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                          wp ? L"" : L"\t- ", wp ? L"" : Vox3DBatchWhy()); fflush(g_b3.log); }
             if (low) { g_b3.lowMem = 1; g_b3.stop = 1; }
             g_b3.failRun = wp ? 0 : g_b3.failRun + 1;
-            if (g_b3.failRun >= 10) { g_b3.stop = 1; if (g_b3.log) fwprintf(g_b3.log, L"\n10 in a row couldn't be saved - stopped (something's gone wrong; see the reasons above).\n"); }   // (.340)
             Batch3DNext();
         }
         return 0;

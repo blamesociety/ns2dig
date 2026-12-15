@@ -58,6 +58,13 @@ static int SndParseBwav(const unsigned char *d, size_t size, size_t base, SndEnt
     // prefetch-only (MKW BARS): u16 at 0x0C = 1 and the channel's prefetch sample count is smaller
     uint32_t ps = SndU32(c + 0x0C);
     e->prefetch = (SndU16(d + base + 0x0C) == 1 && ps > 0 && ps < e->samples);
+    /* (.370) DKB's Voice\...\Addon\Demo*.bars: NO samples stored (prefetch count 0, and the flag at 0x0C is 0 too) -
+       the BWAV is only a reference to its Stream file. Taken as that only when the full sound's data really isn't in
+       the file, so a full BWAV with 0 there still reads as before */
+    if (!e->prefetch && ps == 0 && e->codec != 2) {
+        size_t r0 = e->samples % 14, full = e->codec == 1 ? (size_t)(e->samples / 14) * 8 + (r0 ? 1 + (r0 + 1) / 2 : 0) : (size_t)e->samples * 2;
+        if (base + SndU32(c + 0x30) + full > size) e->prefetch = 1;
+    }
     e->stored = e->prefetch ? ps : e->samples;
     // DSP: 8-byte frames of 14 samples; the last frame is stored only as far as it is used
     size_t rem = e->stored % 14;
@@ -69,6 +76,7 @@ static int SndParseBwav(const unsigned char *d, size_t size, size_t base, SndEnt
         /* (.368) a prefetch-only BWAV (DKB's Atmos... ambient loops): the channels' offsets after the first are where they
            sit in the full stream file; here each channel's start follows the one before (the first's offset + ch x its
            size) - with the stream's offsets none of the sounds could be read (user, AtmosAmbArena.bars) */
+        if (!e->stored) { e->chOff[ch] = 0; continue; }   // (.370) nothing stored here - all of it is in the Stream file
         if (e->codec == 2) { if (base + off + 0x28 > size || SndU32(d + base + off) != 0x80000001u) return 0; e->chOff[ch] = off; continue; }   // (.369: Opus)
         if (e->prefetch && ch > 0 && base + off + need > size) off = off0 + (uint32_t)(ch * ((need + 0x1F) & ~(size_t)0x1F));
         if (base + off + need > size) return 0;
