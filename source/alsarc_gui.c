@@ -1793,7 +1793,7 @@ static void FindRomfsRoots(const wchar_t *dir, int level, wchar_t roots[][PATHBU
    Ini section [bookmarks_<game>]: n, 1..n = "kind|label|path"; seeded = version of the built-in list added. */
 enum { BK_3D, BK_VIDEO, BK_AUDIO, BK_TEX, BK_LYT, BK_FONT, BK_LGT, BK_EVT, BK_OTHER, BK_COUNT };
 static const wchar_t *kBmKindName[BK_COUNT] = { L"3D", L"Video", L"Audio", L"Textures", L"Layouts", L"Fonts", L"Lighting", L"Events", L"Other" };
-typedef struct { const char *game; int ver, kind; const wchar_t *label, *path; int first; } BmDefault;   // (first: put at the top of the list)
+typedef struct { const char *game; int ver, kind; const wchar_t *label, *path; int first; const wchar_t *after; } BmDefault;   // (first: put at the top of the list; after: (.375) put just after the bookmark with this stored path, if it's there)
 // built-in highlights: paths relative to romfs, as written by the scanner (".json" added); '*' = first match
 static const BmDefault kBmDefaults[] = {
     { "MKW", 1, BK_3D,    L"World map (whole terrain)",      L"TerrainArc\\Game03_Proc.tscb.json" },
@@ -1869,12 +1869,33 @@ static const BmDefault kBmDefaults[] = {
     { "DKB", 1, BK_3D,    L"Donkey Kong (rock)",              L"Model\\DonkeyKongRock.DonkeyKongRock.bfres.zs.json" },
     { "DKB", 1, BK_TEX,   L"Donkey Kong's fur",               L"Tex\\DonkeyKongBody_Alb.0.bntx.zs.json" },
     { "DKB", 4, BK_3D,    L"DK Island map",                   L"=updates\\458752\\romfs\\StageData\\IslandLevelStage.alsarc.zs", 1 },   // ("=": from the scan's top folder - the update's copy; replaces the Hilltop Layer map, first - user 6 Dec; the other layers: its sublayer box)
+    // v5 (user 17 Dec): from the update's copy ("="), Pauline after Donkey Kong; Donkey Kong (no clothes) retired
+    { "DKB", 5, BK_3D,    L"Pauline",                         L"=updates\\458752\\romfs\\Model\\Pauline.Pauline.bfres.zs.json", 0, L"updates\\458752\\romfs\\Model\\DonkeyKong.DonkeyKong.bfres.zs.json" },
+    { "DKB", 5, BK_3D,    L"Crockoid",                        L"=updates\\458752\\romfs\\Model\\Zain.Zain.bfres.zs.json" },
+    { "DKB", 5, BK_VIDEO, L"Grab",                            L"=updates\\458752\\romfs\\Movie\\GuideGrab.webm.json" },
+    { "DKB", 5, BK_VIDEO, L"Kong skill",                      L"=updates\\458752\\romfs\\Movie\\Skill_KongGolden.webm.json" },
+    { "DKB", 5, BK_AUDIO, L"Title music",                     L"=updates\\458752\\romfs\\Sound\\Resource\\Stream\\Zn_Title.bwav.json" },
+    { "DKB", 5, BK_AUDIO, L"Pauline Banana!",                 L"=updates\\458752\\romfs\\Voice\\Resource\\USen\\VoiceMsg\\VoiceShout_Stream\\Shout_Banana1_00.bwav.json" },
+    { "DKB", 5, BK_TEX,   L"Acid",                            L"=updates\\458752\\romfs\\Tex\\Acid000_Alb.bntx.zs.json" },
+    { "DKB", 5, BK_LYT,   L"Boot in",                         L"=updates\\458752\\romfs\\Layout\\Boot.Nin_Ounce_NVN2.blarc.zs\\anim\\Boot_In.bflan.json" },
+    { "DKB", 5, BK_LYT,   L"Map in",                          L"=updates\\458752\\romfs\\Layout\\MapStage.Nin_Ounce_NVN2.blarc.zs\\anim\\MapStage_ContentIn.bflan.json" },
+    { "DKB", 5, BK_FONT,  L"Pic font",                        L"=updates\\458752\\romfs\\Font\\Font.Nin_Ounce_NVN2.bfarc.zs\\font\\PictColor.bffnt.json" },
+    { "DKB", 5, BK_FONT,  L"Keys",                            L"=updates\\458752\\romfs\\Font\\Font.Nin_Ounce_NVN2.bfarc.zs\\scft\\NinDev-HardKey.bfotf.json" },
+    { "DKB", 5, BK_LGT,   L"Arena",                           L"=updates\\458752\\romfs\\Env\\ArenaLevel.Nin_Ounce_NVN2.genvb" },
+    { "DKB", 5, BK_LGT,   L"Default",                         L"=updates\\458752\\romfs\\Env\\Default.Nin_Ounce_NVN2.genvb" },
+    { "DKB", 5, BK_EVT,   L"Chip exchange shop",              L"=updates\\458752\\romfs\\Event\\EventFlow\\BananamondChipExchangeShopNpc.bfevfl.zs.json" },
+    { "DKB", 5, BK_EVT,   L"Squawks",                         L"=updates\\458752\\romfs\\Event\\EventFlow\\Squawks.200.bfevfl.zs.json" },
+    { "DKB", 5, BK_EVT,   L"Cranky Kong boss rush",           L"=updates\\458752\\romfs\\Event\\EventFlow\\CrankyKongRushBoss.bfevfl.zs.json" },
+    // v6 (user 17 Dec): only in the DLC (dlc\040074a01bf13001\0\romfs), so from there
+    { "DKB", 6, BK_3D,    L"Elder Kong statue",               L"=dlc\\040074a01bf13001\\0\\romfs\\Model\\FigureElderKong.FigureElderKong.bfres.zs.json" },
 };
 // built-in ones replaced by a later version: taken out once (only if the user still has them)
 typedef struct { const char *game; int ver; const wchar_t *path; } BmRetired;
 static const BmRetired kBmRetired[] = {
     { "DKB", 3, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hill layer map", ver 2: now "Hilltop Layer map", first)
     { "DKB", 4, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hilltop Layer map": now the DK Island map, user 6 Dec)
+    { "DKB", 5, L"Model\\DonkeyKongNaked.DonkeyKongNaked.bfres.zs.json" },               // (Donkey Kong (no clothes): removed, user 17 Dec)
+    { "DKB", 5, L"=updates\\458752\\romfs\\Model\\DonkeyKongNaked.DonkeyKongNaked.bfres.zs.json" },
     { "DEMO", 9, L"Layout\\DemoTitle.blarc.zs" },                // (the folder: now its layout and animations one by one)
     { "MKW", 3, L"Font\\Font.Nin_Ounce_NVN2.bfarc.zs\\scft\\tt1154c_.bfttf.json" },
     { "MKW", 3, L"Layout\\Map_00.Nin_Ounce_NVN2.blarc.zs" },         // (the folder: now its layout and animations one by one)   // (a DK-style path: MKW's fonts are loose in Font)
@@ -1939,10 +1960,17 @@ static BOOL BmResolve(const wchar_t *stored, wchar_t *out, size_t n) {
     return FALSE;
 }
 // the stored form of a path in this scan
+static BOOL BmResolve(const wchar_t *stored, wchar_t *out, size_t n);
 static void BmStoreForm(const wchar_t *full, wchar_t *out, size_t n) {
     for (int i = 0; i < g_bmNRoots; i++) {
         size_t l = wcslen(g_bmRoots[i]);
-        if (!_wcsnicmp(full, g_bmRoots[i], l) && full[l] == L'\\') { swprintf(out, n, L"R:%ls", full + l + 1); return; }
+        if (!_wcsnicmp(full, g_bmRoots[i], l) && full[l] == L'\\') {
+            swprintf(out, n, L"R:%ls", full + l + 1);
+            // (.375) only if that opens this same copy: a file in an update that base\romfs has too would open base's,
+            // so it's kept by its path from the scan's top folder instead (user 17 Dec)
+            wchar_t r[PATHBUF]; if (BmResolve(out, r, PATHBUF) && !_wcsicmp(r, full)) return;
+            break;
+        }
     }
     size_t rl = wcslen(g_root);
     swprintf(out, n, L"%ls", (!_wcsnicmp(full, g_root, rl) && full[rl] == L'\\') ? full + rl + 1 : full);
@@ -2026,10 +2054,34 @@ static void BmLoad(void) {
     for (size_t i = 0; i < sizeof kBmDefaults / sizeof kBmDefaults[0]; i++) {
         const BmDefault *d = &kBmDefaults[i];
         if (strcmp(d->game, gk) || d->ver <= seeded) continue;
+        {   wchar_t p0[PATHBUF]; if (d->path[0] == L'=') swprintf(p0, PATHBUF, L"%ls", d->path + 1); else swprintf(p0, PATHBUF, L"R:%ls", d->path);
+            int dup = 0; for (int j = 0; j < g_nbm; j++) if (!_wcsicmp(g_bm[j].path, p0)) dup = 1;
+            if (dup) { if (d->ver > top) top = d->ver; continue; } }   // (.375: already there - e.g. the user bookmarked it)
         wchar_t p[PATHBUF]; if (d->path[0] == L'=') swprintf(p, PATHBUF, L"%ls", d->path + 1); else swprintf(p, PATHBUF, L"R:%ls", d->path);
         BmAdd(d->kind, d->label, p);
         if (d->first && g_nbm > 1) { BmEntry e = g_bm[g_nbm - 1]; memmove(&g_bm[1], &g_bm[0], sizeof(BmEntry) * (g_nbm - 1)); g_bm[0] = e; }
+        else if (d->after && g_nbm > 1) {                  // (.375) just after that one (Pauline after Donkey Kong)
+            // (matched on the part after "romfs\", so a bookmark saved either way - "R:..." or with its root - counts)
+            const wchar_t *aw = wcsstr(d->after, L"romfs\\"); aw = aw ? aw + 6 : d->after; size_t al = wcslen(aw);
+            int at = -1; for (int j = 0; j < g_nbm - 1; j++) { size_t pl = wcslen(g_bm[j].path);
+                if (pl >= al && !_wcsicmp(g_bm[j].path + pl - al, aw) && (pl == al || g_bm[j].path[pl - al - 1] == L'\\' || g_bm[j].path[pl - al - 1] == L':')) { at = j; break; } }
+            if (at >= 0 && at + 1 < g_nbm - 1) { BmEntry e = g_bm[g_nbm - 1]; memmove(&g_bm[at + 2], &g_bm[at + 1], sizeof(BmEntry) * (g_nbm - 2 - at)); g_bm[at + 1] = e; }
+        }
         if (d->ver > top) top = d->ver;
+    }
+    /* (.375, DKB, once - user 17 Dec) bookmarks that open the base\romfs copy now open the update's
+       (updates\458752\romfs\...) when it has that file: ones saved as base\romfs\..., and ones saved without a root
+       ("R:..."), which open the first copy found - base's */
+    if (!strcmp(gk, "DKB") && seeded < 5) {
+        static const wchar_t *const UPD = L"updates\\458752\\romfs\\";
+        for (int j = 0; j < g_nbm; j++) {
+            const wchar_t *rest = NULL;
+            if (!wcsncmp(g_bm[j].path, L"R:", 2)) rest = g_bm[j].path + 2;
+            else if (!_wcsnicmp(g_bm[j].path, L"base\\romfs\\", 11)) rest = g_bm[j].path + 11;
+            if (!rest) continue;
+            wchar_t np[PATHBUF], full[PATHBUF]; swprintf(np, PATHBUF, L"%ls%ls", UPD, rest); swprintf(full, PATHBUF, L"%ls\\%ls", g_root, np);
+            if (BmExists(full)) swprintf(g_bm[j].path, PATHBUF, L"%ls", np);
+        }
     }
     if (top != seeded) {
         wchar_t v[16]; swprintf(v, 16, L"%d", top);
@@ -2688,11 +2740,25 @@ static BOOL PickGameSource(const wchar_t *start, const wchar_t *title, wchar_t *
     swprintf(out, n, L"%ls", file);
     return TRUE;
 }
+/* (.375) a scan's game folder was chosen again (it moved): saved where everything reads it - [sources] (the ROM menu
+   items, the viewers), [linked] (the Game folder box when the scan is picked, and a folder -> its scan; its date is
+   kept), and, for the open scan, the Game folder box itself. Before, only [sources] changed, so the box and the
+   scan list went on showing the old folder (user .374) */
+static void SetScanSource(const wchar_t *scan, const wchar_t *chosen) {
+    WritePrivateProfileStringW(L"sources", scan, chosen, g_ini);
+    wchar_t v[PATHBUF + 40]; GetPrivateProfileStringW(L"linked", scan, L"", v, PATHBUF + 40, g_ini);
+    wchar_t *bar = wcschr(v, L'|'); wchar_t nv[PATHBUF + 40];
+    if (bar && bar - v == 16) swprintf(nv, PATHBUF + 40, L"%.16ls|%ls", v, chosen);
+    else swprintf(nv, PATHBUF + 40, L"0000000000000000|%ls", chosen);
+    WritePrivateProfileStringW(L"linked", scan, nv, g_ini);
+    wchar_t cur[PATHBUF] = L""; if (g_root[0]) ScanNameOf(g_root, cur, PATHBUF);
+    if (cur[0] && !_wcsicmp(cur, scan)) { SetWindowTextW(g_romfs, chosen); WritePrivateProfileStringW(L"paths", L"romfs", chosen, g_ini); }
+}
 static void AskDumpFolder(void) {
     wchar_t scan[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF);
     wchar_t start[PATHBUF] = L""; ScanSource(scan, start);
     wchar_t chosen[PATHBUF];
-    if (PickGameSource(start, L"Choose the folder or NUP file this scan was extracted from (the Game folder you picked)", chosen, PATHBUF)) { WritePrivateProfileStringW(L"sources", scan, chosen, g_ini); SetStatus(L"Game dump folder saved for this scan."); }
+    if (PickGameSource(start, L"Choose the folder or NUP file this scan was extracted from (the Game folder you picked)", chosen, PATHBUF)) { SetScanSource(scan, chosen); SetStatus(L"Game folder saved for this scan."); }
 }
 
 // map something in the output (a folder, or a .json file) back to the game dump.
@@ -2722,7 +2788,7 @@ static BOOL DumpPathFor(const wchar_t *outPath, BOOL isDir, const wchar_t *mustE
         if (MessageBoxW(g_wnd, m, L"ns2dig", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return FALSE;
         wchar_t chosen[PATHBUF];
         if (!PickGameSource(have ? src : L"", L"Choose the folder or NUP file this scan was extracted from", chosen, PATHBUF)) return FALSE;
-        WritePrivateProfileStringW(L"sources", scan, chosen, g_ini);
+        SetScanSource(scan, chosen);
     }
     return FALSE;
 }

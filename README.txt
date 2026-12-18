@@ -32,6 +32,14 @@ BOOKMARKS
   scan's files (other games: by the program id in exefs\main.npdm), whatever the scan is called.
   Donkey Kong Bananza's built-in 3D bookmark is the DK Island map (StageData\IslandLevelStage, first in the menu;
   it replaced the Hilltop Layer map, which is taken out once). Every other layer is in its sublayer box.
+  (.375) More built-in DKB bookmarks, all from the update (updates\458752\romfs): 3D - Pauline (after Donkey Kong),
+  Crockoid (Zain); Video - Grab, Kong skill; Audio - Title music (Zn_Title), Pauline Banana!; Textures - Acid;
+  Layouts - Boot in, Map in; Fonts - Pic font (PictColor), Keys (NinDev-HardKey); Lighting - Arena, Default;
+  Events - Chip exchange shop, Squawks, Cranky Kong boss rush; and 3D - Elder Kong statue (FigureElderKong, only in
+  the DLC: dlc\040074a01bf13001\0\romfs). Donkey Kong (no clothes) is taken out once. Your DKB
+  bookmarks that opened the base\romfs copy now open the update's copy (when the update has that file), once. And a
+  bookmark you add with the star now opens exactly the copy you starred (before, a file the update and base both have
+  was saved in a way that opened base's).
 
 EXTRACT
   Choose a RomFS folder, the top folder of a dump, or a NUP file (.nup) - Browse asks which (base, updates and
@@ -840,6 +848,9 @@ VOXEL TERRAIN
   The 3D view reads the terrain from your original game dump, not the output folder, so the dump
   must still be where it was when you extracted the scan. If it has moved, you'll be asked for the
   new location (remembered in ns2dig.ini). Works with scans made by older versions too.
+  (.375) Choosing the new location - when asked, or with "Locate the game dump folder..." in a file's right-click
+  menu - now also updates the Game folder box and the scan list's link to that folder, so picking the scan again shows
+  the new folder, and browsing to the new folder opens this scan.
   Decoding the voxels makes extraction slower (roughly 2 MB of terrain per second).
 
   Voxel objects (ObjectData\Voxel\<name>.alsarc.zs - Fractonium NPCs, breakable pieces, boss
@@ -1467,10 +1478,50 @@ Battle barriers (BarrierWall..., e.g. BarrierWallZain - put up by a switch when 
 Objects whose ModelName in the stage file is Japanese text (SL10's one-way doors, DoorOneWay...) are listed by their
 ObjectName instead.
 Pause-screen 3D map floor partitions (a DisplayName with "3Dマップ" and "仕切り" - SL100's LakeLevelModel51 / 63 / 117):
-unticked at first. (Other "3D map" models, like LakeLevelModel116's rust, stay ticked.) A model or sub-model that is only a water sheet (SL100's LakeLevelModel52) is unticked at first - the layer's own water is there. Voxel-only actors (CrystalA: voxel parts, no model of its own - its model file only holds materials): their voxels
+unticked at first. (Other "3D map" models, like LakeLevelModel116's rust, stay ticked.) (.375) Also unticked at first, by name: the Freezer's
+IceLevelModel49 / 50 / 51 (its floors as the map screen shows them - not seen while playing) and the Forest's
+ForestLevelModel51 (a small cube inside a barrel you blast out of - a trigger or switch, by the look of it) - your
+information.
+(.375) More untextured objects, from their models (user's info boxes): a glowing banana with only a glow texture (Desert
+and Fort surface objects DesertLevelSurfaceObj13 / 14, FortLevelSurfaceObj02 / 03) is drawn with that glow texture; the
+Lagoon's LakeLevelPuddleParts000-004 (Mt_Dummy, only the puddles' water textures) are drawn as puddles; a stand-in with
+no textures at all (RaceLevelModel22, Dummy__Mt_Dummy) is a material holder whatever its size; Hikariski's weak spot
+(Mt_Replace) uses the game's HikariskiWeak000 voxel material; the Fort's voided ostrich faces (FortLevelVoidModel06)
+use Void000; Planet Core's CoreLevelBlowBreakParts02 body uses Rock238, the one voxel material its pack names. OUR
+readings, from the names and textures. The Dangoro enemy (Body / Foot Mt_Replace) is covered in the material
+its placement names in MatName_Type (.376 - from the game; .375 used the ground under it, which was wrong): Sand in the
+Canyon (its red dirt), Snow in the Freezer, Sand / Rock / Thorn in the Forest, Salt in the Feast. Any actor with
+MatName_Type on its placement now uses it for its Mt_Replace parts. New Donk City's K. Rool screens (NDCKRoolDisplay00-06,
+Mt_TestMov) show their picture, CityLevelSignAnimKRool0000_Mov (one frame of the sign). Surface objects that take a voxel
+material (Mt_Replace / Mt_Fragment parts) now use the one the surface placement file gives each of them
+(ReferencedMaterialIndex into its ReferencedMaterials - the Feast's gold nuggets CommonSurfaceObj04 / 05 are Money000),
+and the ground's under them only where the file gives none. Painted models (.376): a material that turns on its vertex colour
+(enable_vtx_color0 / enable_vertex_color), and from .378 every Mt_Paint... / Mt_OilPaint... material (the
+merry-go-round's Mt_PaintSteel00 leaves those unset, yet its vertex colours are the game's red roof - our reading), gets its paint from the model's vertex colours (_c0) times its texture - the
+Feast's Ferris wheel (FerrisWheel) and gondolas (MeltLevelGondola00) gold and dark red, the merry-go-round
+(MeltLevelModel04) red and white, MeltLevelModel05 dark green and white; their steel textures are grey. From the game's
+files; the colours are taken as linear and shown as sRGB (our reading). Voxel-fitted parts (Mt_Cheese00 ...) are left
+unpainted. The Feast gondolas' lit trim (MeltLevelGondola00's Mt_NeonRock00, the LevelCommonLightStone00 stone texture) is
+coloured by its glow colour, emissioncolor_const 0 0.8 0.8 (cyan, from the game; .379 - before, only neon whose base and
+glow colours were the same was coloured). All the Feast's oil pools (MeltLevelOilSurface00-06 - 01-06 name their material Mt_Oil) are
+drawn in the oil's golden colour, F4C43F (basecolor_const 0.91 0.55 0.05). Any DKB SilverStar part whose material colour
+(basecolor_const) is strongly coloured multiplies its texture by it (.379 - MeltLevelCounter's red tongue, orange parts),
+and neon lit from the Feast's colour table MeltLevelCommonNeonTube00_EmmMix (128 x 128: five gradient rows, then
+rainbow bands) - the merry-go-round's ring Neon00__Mt_NeonTube00, the counter's Mt_Neon00 - is its glow texture coloured
+by the table's first row (pink -> cyan -> pink) across it: the game's 3 lit bands. Which row and direction are our
+reading, from your screenshot. The Feast's attraction counters (MeltLevelCounter) take their colour
+from the model's animation file, Model\MeltLevelCounter.anim.bfres (.380): its material animations set each part's
+basecolor_const - WaitCarousel red, WaitSwingAthletic green, WaitOilRiver blue, WaitMinecartBoss purple, WaitBurgerTower
+orange - chosen by each placement's AttractionType (0-4; which number is which is read from the placements' own switch
+comments - merry-go-round, swing, oily river, minecart boss; 4 the one left). From the game's files. Cut-out parts (a texture with an opacity map) are drawn pulled slightly towards you, so
+decals lying flat on another surface stay on top instead of flickering - e.g. the merry-go-round's white zigzag trim and
+logos (GizaGiza1__Mt_Scratch, MeltLevelCommonLogoSet00) on its red paint. Our drawing choice; the game blends them. A model or sub-model that is only a water sheet (SL100's LakeLevelModel52) is unticked at first - the layer's own water is there. Voxel-only actors (CrystalA: voxel parts, no model of its own - its model file only holds materials): their voxels
 are drawn, not the holder cube.
-The elder's stone statue (StoneStatue - its pack names no model): Elder Kong's model (the Lagoon's elder, your
-information) with his own textures, as the game shows him. The elders' banana hair and beards (Mt_HairMain / Mt_Hair / Mt_Hige,
+The elder's stone statue (StoneStatue - its pack names no model): that layer's elder (.377, your information) with
+his own textures, as the game shows him - Elder Kong in the Lagoon, Elder Zebra in the Freezer, Elder Ostrich in the
+Forest, Elder Elephant in the Tempest, Elder Snake in Radiance (Model\Elder<X>.Elder<X>.bfres.zs). Their banana hair, beards, tusks (Elder Elephant) and scarf / wings (Elder
+Ostrich) are white textures times the material's colour, basecolor_const 0.307 0.137 0.018 (an orange-brown once shown
+on screen; the game's lighting does the rest). The elders' banana hair and beards (Mt_HairMain / Mt_Hair / Mt_Hige,
 white textures) are their textures times the material's colour, as on the figures - the game's colour (an orange-
 brown, 0.31 0.14 0.02, brighter in the game's own lighting). A Mt_Replace part with no material from its placement (BossMimichi's arms)
 takes the first material of the actor's own voxel body - our reading.
