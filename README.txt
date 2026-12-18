@@ -1495,13 +1495,13 @@ MatName_Type on its placement now uses it for its Mt_Replace parts. New Donk Cit
 Mt_TestMov) show their picture, CityLevelSignAnimKRool0000_Mov (one frame of the sign). Surface objects that take a voxel
 material (Mt_Replace / Mt_Fragment parts) now use the one the surface placement file gives each of them
 (ReferencedMaterialIndex into its ReferencedMaterials - the Feast's gold nuggets CommonSurfaceObj04 / 05 are Money000),
-and the ground's under them only where the file gives none. Painted models (.376): a material that turns on its vertex colour
-(enable_vtx_color0 / enable_vertex_color), and from .378 every Mt_Paint... / Mt_OilPaint... material (the
-merry-go-round's Mt_PaintSteel00 leaves those unset, yet its vertex colours are the game's red roof - our reading), gets its paint from the model's vertex colours (_c0) times its texture - the
+and the ground's under them only where the file gives none. Painted models (.376; .382: only Mt_Paint... / Mt_OilPaint... materials - others keep masks and wind weights in their
+vertex colours, e.g. IslandLevelDecoModel117's wood a red mask, HillLevelSurfaceObj00's flowers wind weights): a painted part gets its paint from the model's vertex colours (_c0) times its texture - the
 Feast's Ferris wheel (FerrisWheel) and gondolas (MeltLevelGondola00) gold and dark red, the merry-go-round
 (MeltLevelModel04) red and white, MeltLevelModel05 dark green and white; their steel textures are grey. From the game's
 files; the colours are taken as linear and shown as sRGB (our reading). Voxel-fitted parts (Mt_Cheese00 ...) are left
-unpainted. The Feast gondolas' lit trim (MeltLevelGondola00's Mt_NeonRock00, the LevelCommonLightStone00 stone texture) is
+unpainted. Vertex colours that are almost all black are not taken as paint, and the bananas (Bananamond...) are
+never painted - their gold comes from their colour texture (.381; .376-.380 drew them black). The Feast gondolas' lit trim (MeltLevelGondola00's Mt_NeonRock00, the LevelCommonLightStone00 stone texture) is
 coloured by its glow colour, emissioncolor_const 0 0.8 0.8 (cyan, from the game; .379 - before, only neon whose base and
 glow colours were the same was coloured). All the Feast's oil pools (MeltLevelOilSurface00-06 - 01-06 name their material Mt_Oil) are
 drawn in the oil's golden colour, F4C43F (basecolor_const 0.91 0.55 0.05). Any DKB SilverStar part whose material colour
@@ -1541,3 +1541,13 @@ Conveyors: a conveyor's voxel parts (VoxelConveyorMapParts - Ingot Isle's Ground
 drawn standing still, one copy every PartsInterval (10 m) from the placement toward its next key (Links KeyMoveNext),
 filling the run. The game moves them, adds new ones at one end and takes them in at the other; showing the belt as if
 full is our reading.
+
+SOUNDS AN ACTOR PLAYS (.383)
+Right-click a creature or object in a DKB layer's 3D view, or an actor's pack (Pack\Actor\<X>.pack.zs, or anything inside
+it) or its model (Model\<X>.<X>.bfres.zs) in the tree, and choose "Sounds it plays". The chain is the game's own: the
+pack's audio file (Component/Audio/<X>.al__Actor__AudioParam.bgyml) names its sound user, SeUserName (when it isn't set
+there, its "$parent" file's is used); the newest Sound\ResourceListPack\BarslistPack.Product.<n>.byml lists the .bars
+files that user loads; those are in Sound\Resource\ (updates first, then base). E.g. Kritter: SeUserName Kritter ->
+Sound\Resource\Kritter.bars.zs (Ev_KritterAttack01 ...). Each .bars file can be opened in the sound player from there,
+or the list copied with its full paths. Pauline's shout about it (Sound\PaulineShoutVoiceParam.alsarc.zs, EnmCore<user>)
+is named when there is one. A model is taken to belong to the actor of the same name (our reading - most do).

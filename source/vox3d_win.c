@@ -10556,13 +10556,145 @@ static void V3DkbListNear(V3 *v, const float P[3]) {
     V3ShowText(v, tt, txt);
     free(txt); free(h);
 }
+/* ------------------------------------------------------------------ (.383) the sounds an actor plays
+   The chain, all from the game's files (DKB): Pack\Actor\<actor>.pack.zs -> its Component/Audio/<x>.al__Actor__AudioParam.bgyml
+   -> SeUserName (when it isn't set there, its "$parent" file's, followed up to 4 times) -> Sound\ResourceListPack\
+   BarslistPack.Product.<n>.byml(.zs) (the newest), the entry named after that user -> the .bars files it lists -> Sound\Resource\
+   <name>.bars.zs (updates first, then base). Kritter: SeUserName Kritter -> Kritter.bars (Ev_KritterAttack01...). Also Pauline's
+   shout about it, when Sound\PaulineShoutVoiceParam.alsarc.zs has EnmCore<user> (user 23:06) */
+void SndPlayerOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFONT font, int dpi);
+int UiChoiceDialog(HWND owner, const wchar_t *title, const wchar_t *heading, const wchar_t *text,
+                   const wchar_t *const *titles, const wchar_t *const *descs, int n, int def);
+static unsigned char *V3RomfsRead(wchar_t roots[][1024], int nr, const wchar_t *rel, size_t *n, wchar_t *where, size_t wn) {
+    for (int r = 0; r < nr; r++) {
+        wchar_t p[1300]; swprintf(p, 1300, L"%ls\\%ls", roots[r], rel);
+        size_t zn; unsigned char *b = ArcReadAll(p, &zn); if (!b) continue;
+        unsigned char *o = ArcUnzstd(b, zn, n); if (o) { if (where) swprintf(where, wn, L"%ls", p); return o; }
+    }
+    return NULL;
+}
+typedef struct { const char *suffix; const char *exact; unsigned char *out; size_t n; } V3AsFind_;
+static int V3AsFindCb_(const char *name, const unsigned char *d, size_t n, void *u) {
+    V3AsFind_ *f = (V3AsFind_ *)u; size_t ln = strlen(name);
+    if (f->exact ? strcmp(name, f->exact) : (ln < strlen(f->suffix) || strcmp(name + ln - strlen(f->suffix), f->suffix))) return 0;
+    f->out = (unsigned char *)malloc(n + 1); if (f->out) { memcpy(f->out, d, n); f->n = n; }
+    return 1;
+}
+// an actor's audio file (in its own pack, else the shared Component\Audio\ one): SeUserName, following "$parent"
+static int V3ActorSeUser(wchar_t roots[][1024], int nr, const char *actor, char user[64], char *trail, size_t tn) {
+    user[0] = 0; if (trail) trail[0] = 0;
+    char pack[96]; snprintf(pack, sizeof pack, "%s", actor); char file[160] = "";   // (file: the audio file's base name, once known)
+    for (int hop = 0; hop < 5 && !user[0]; hop++) {
+        unsigned char *b = NULL; size_t n = 0;
+        wchar_t rel[400]; swprintf(rel, 400, L"Pack\\Actor\\%hs.pack.zs", pack);
+        size_t sn = 0; unsigned char *sarc = V3RomfsRead(roots, nr, rel, &sn, NULL, 0);
+        if (sarc) { char ex[220]; if (file[0]) snprintf(ex, sizeof ex, "Component/Audio/%s.al__Actor__AudioParam.bgyml", file);
+            V3AsFind_ f = { "__Actor__AudioParam.bgyml", file[0] ? ex : NULL, NULL, 0 }; ArcSarcEach(sarc, sn, V3AsFindCb_, &f); b = f.out; n = f.n; free(sarc); }
+        if (!b && file[0]) { swprintf(rel, 400, L"Component\\Audio\\%hs.al__Actor__AudioParam.bgyml", file); b = V3RomfsRead(roots, nr, rel, &n, NULL, 0); }
+        if (!b) { if (trail && hop == 0) snprintf(trail, tn, "no audio file in Pack\\Actor\\%s.pack.zs", pack); return 0; }
+        Byml y; BymlNode root = BymlOpen(&y, b, n);
+        const char *u = BymlStr(&y, BymlGet(&y, root, "SeUserName")), *par = BymlStr(&y, BymlGet(&y, root, "$parent"));
+        if (trail) { size_t L = strlen(trail); snprintf(trail + L, tn - L, "%s%s", L ? " -> " : "", file[0] ? file : pack); }
+        if (u && u[0]) snprintf(user, 64, "%s", u);
+        else if (par && par[0]) {   // "Work/Component/Audio/Zain.al__Actor__AudioParam.gyml": that file, in pack Zain
+            const char *sl = strrchr(par, '/'); sl = sl ? sl + 1 : par; const char *dt = strstr(sl, ".al__");
+            int L = dt ? (int)(dt - sl) : (int)strlen(sl); if (L > 0 && L < 90) { snprintf(file, sizeof file, "%.*s", L, sl); snprintf(pack, sizeof pack, "%.*s", L, sl); }
+            else { free(b); break; }
+        } else { free(b); break; }
+        free(b);
+    }
+    return user[0] != 0;
+}
+// every string under a BYML node that ends in .bars (the bars list's entry)
+static void V3BarsCollect(const Byml *y, BymlNode nd, char out[][96], int *no, int max, int depth) {
+    if (depth > 6 || *no >= max) return;
+    const char *sv = BymlStr(y, nd);
+    if (sv) { size_t L = strlen(sv); if (L > 5 && !strcmp(sv + L - 5, ".bars") && L < 96) { for (int k = 0; k < *no; k++) if (!strcmp(out[k], sv)) return; snprintf(out[(*no)++], 96, "%s", sv); } return; }
+    if (nd.type == 0xC0) for (int i = 0; i < BymlCount(y, nd); i++) V3BarsCollect(y, BymlAt(y, nd, i), out, no, max, depth + 1);
+    else if (nd.type == 0xC1) for (int i = 0; i < BymlCount(y, nd); i++) { const char *k; BymlNode c = V3BymlDictAt(y, nd, i, &k); V3BarsCollect(y, c, out, no, max, depth + 1); }
+}
+static int V3BarsFindUser(const Byml *y, BymlNode nd, const char *user, BymlNode *hit, int depth) {
+    if (depth > 4 || nd.type != 0xC1) return 0;
+    BymlNode g = BymlGet(y, nd, user); if (g.type) { *hit = g; return 1; }
+    for (int i = 0; i < BymlCount(y, nd); i++) { const char *k; BymlNode c = V3BymlDictAt(y, nd, i, &k); if (V3BarsFindUser(y, c, user, hit, depth + 1)) return 1; }
+    return 0;
+}
+void Vox3DActorSounds(HWND owner, const wchar_t *romfsFile, const char *actor, HFONT font, int dpi) {
+    wchar_t roots[12][1024]; int nr = V3RomfsRoots(romfsFile, roots);
+    wchar_t wa[96]; MultiByteToWideChar(CP_UTF8, 0, actor, -1, wa, 96);
+    wchar_t head[200]; swprintf(head, 200, L"Sounds of %ls", wa);
+    if (nr <= 0) { MessageBoxW(owner, L"This file isn't inside a game's romfs folder, so its sounds can't be looked up.", head, MB_OK | MB_ICONINFORMATION); return; }
+    HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    char user[64], trail[400]; int okU = V3ActorSeUser(roots, nr, actor, user, trail, sizeof trail);
+    // the newest bars list
+    char bars[24][96]; int nb = 0; wchar_t listAt[1300] = L"";
+    if (okU) {
+        int best = -1; wchar_t bestRel[300] = L"";
+        for (int r = 0; r < nr; r++) {
+            wchar_t pat[1300]; swprintf(pat, 1300, L"%ls\\Sound\\ResourceListPack\\BarslistPack.Product.*", roots[r]);
+            WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) continue;
+            do { int num = _wtoi(fd.cFileName + 21); if (num > best) { best = num; swprintf(bestRel, 300, L"Sound\\ResourceListPack\\%ls", fd.cFileName); } } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        size_t n = 0; unsigned char *b = bestRel[0] ? V3RomfsRead(roots, nr, bestRel, &n, listAt, 1300) : NULL;
+        if (b) { Byml y; BymlNode root = BymlOpen(&y, b, n); BymlNode hit = { 0, 0 };
+            if (V3BarsFindUser(&y, root, user, &hit, 0)) V3BarsCollect(&y, hit, bars, &nb, 24, 0);
+            free(b); }
+        if (!nb) { snprintf(bars[0], 96, "%s.bars", user); nb = 1; }   // (not listed: the file named after the user, if there is one)
+    }
+    // where each .bars file is
+    wchar_t where[24][1300]; int have[24] = { 0 }, nHave = 0;
+    for (int k = 0; k < nb; k++) { for (int r = 0; r < nr && !have[k]; r++) {
+            swprintf(where[k], 1300, L"%ls\\Sound\\Resource\\%hs.zs", roots[r], bars[k]); have[k] = GetFileAttributesW(where[k]) != INVALID_FILE_ATTRIBUTES;
+            if (!have[k]) { swprintf(where[k], 1300, L"%ls\\Sound\\Resource\\%hs", roots[r], bars[k]); have[k] = GetFileAttributesW(where[k]) != INVALID_FILE_ATTRIBUTES; } }
+        nHave += have[k]; }
+    // Pauline's shout about it
+    char shout[300] = "";
+    if (okU) { size_t sn = 0; unsigned char *sarc = V3RomfsRead(roots, nr, L"Sound\\PaulineShoutVoiceParam.alsarc.zs", &sn, NULL, 0);
+        if (sarc) { char ex[160]; snprintf(ex, sizeof ex, "EnmCore%s.ss__PaulineShoutVoiceParam.bgyml", user);
+            V3AsFind_ f = { "", ex, NULL, 0 }; ArcSarcEach(sarc, sn, V3AsFindCb_, &f);
+            if (f.out) snprintf(shout, sizeof shout, "Sound\\PaulineShoutVoiceParam.alsarc.zs\\%s", ex);
+            free(f.out); free(sarc); } }
+    SetCursor(oc);
+    // the report
+    size_t cap = 8000; wchar_t *txt = (wchar_t *)malloc(cap * sizeof(wchar_t)); if (!txt) return; size_t o = 0;
+    if (!okU) o += (size_t)swprintf(txt + o, cap - o, L"No sound user found for %ls (%hs).", wa, trail[0] ? trail : "no audio file");
+    else {
+        o += (size_t)swprintf(txt + o, cap - o, L"Sound user (SeUserName): %hs   (from %hs)\r\n", user, trail);
+        if (listAt[0]) o += (size_t)swprintf(txt + o, cap - o, L"Bars list: %ls\r\n", listAt);
+        for (int k = 0; k < nb; k++) o += (size_t)swprintf(txt + o, cap - o, L"%ls\r\n", have[k] ? where[k] : L"(not found)");
+        if (!nHave) o += (size_t)swprintf(txt + o, cap - o, L"(none of its .bars files is in Sound\\Resource\\)\r\n");
+        if (shout[0]) o += (size_t)swprintf(txt + o, cap - o, L"Pauline's shout about it: %hs", shout);
+    }
+    // choices: open each sound file in the player, or copy the report
+    const wchar_t *t[8], *d[8]; wchar_t tb[8][160]; int map[8], nc = 0;
+    for (int k = 0; k < nb && nc < 7; k++) if (have[k]) { swprintf(tb[nc], 160, L"Play %hs", bars[k]); t[nc] = tb[nc]; d[nc] = where[k]; map[nc] = k; nc++; }
+    t[nc] = L"Copy this to the clipboard"; d[nc] = L"The sound user, the files and their full paths, as text"; map[nc] = -1; nc++;
+    int r = UiChoiceDialog(owner, head, head, txt, t, d, nc, 1);
+    if (r >= 1 && r <= nc) {
+        int k = map[r - 1];
+        if (k >= 0) { wchar_t ti[300]; swprintf(ti, 300, L"%ls/%hs", wa, bars[k]); SndPlayerOpen(owner, where[k], ti, font, dpi); }
+        else if (OpenClipboard(owner)) { EmptyClipboard(); size_t nbyt = (wcslen(txt) + 1) * sizeof(wchar_t);
+            HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, nbyt); if (g) { memcpy(GlobalLock(g), txt, nbyt); GlobalUnlock(g); SetClipboardData(CF_UNICODETEXT, g); } CloseClipboard(); }
+    }
+    free(txt);
+}
 static void V3LayerMenu(V3 *v, int mx, int my) {
-    float P[3]; int hit = V3PickDepth(v, mx, my, P);
+    float P[3]; int hit = V3PickDepth(v, mx, my, P); char sndActor[80] = "";
     HMENU m = CreatePopupMenu(); wchar_t ct[160] = L"";
     if (hit) {
         swprintf(ct, 160, L"x %.1f, y %.1f, z %.1f", P[0], P[1], P[2]);
         wchar_t mt[200]; swprintf(mt, 200, L"Copy coordinates (%ls)", ct); AppendMenuW(m, MF_STRING, 2, mt);
         wchar_t lt[120]; swprintf(lt, 120, L"List placed objects near here (%.0f m)...", V3_NEAR_M); AppendMenuW(m, MF_STRING, 3, lt);
+        {   // (.383) the object clicked (the nearest drawn vertex within 3 m - as "Objects near here"): the sounds it plays
+            VoxPart *pp = &v->part; size_t bv = (size_t)-1; float bd = 9;
+            if (pp->tv && pp->tvm) for (size_t q = 0; q < pp->ntv; q++) { unsigned e = pp->tvm[q]; if (e >= VOX_MAXMAT || v->hidden[e]) continue;
+                const float *w = pp->tv + q * 3; float d = (w[0] - P[0]) * (w[0] - P[0]) + (w[1] - P[1]) * (w[1] - P[1]) + (w[2] - P[2]) * (w[2] - P[2]); if (d < bd) { bd = d; bv = q; } }
+            if (bv != (size_t)-1) for (int r = 0; r < v->dkbNSrc; r++) if (bv >= v->dkbSrc[r].v0 && bv < v->dkbSrc[r].v1) {
+                const char *nm = v->dkbSrc[r].nm; if (strchr(nm, ' ')) break;   // (not a placed actor: "terrain field ...", "(placed voxel part)")
+                snprintf(sndActor, sizeof sndActor, "%s", nm);
+                wchar_t st[160]; swprintf(st, 160, L"Sounds it plays (%hs)...", nm); AppendMenuW(m, MF_STRING, 4, st); break; }
+        }
     } else AppendMenuW(m, MF_STRING | MF_GRAYED, 1, L"Right-click something in the map to copy its coordinates or list what's near it");
     POINT pt = { mx, my }; ClientToScreen(v->gl, &pt);
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, v->wnd, NULL);
@@ -10574,6 +10706,7 @@ static void V3LayerMenu(V3 *v, int mx, int my) {
     }
     if (cmd == 3 && v->loading) { MessageBoxW(v->wnd, L"The view is still loading - try again when it has finished.", L"Objects near here", MB_OK | MB_ICONINFORMATION); return; }
     if (cmd == 3) V3DkbListNear(v, P);
+    if (cmd == 4 && sndActor[0]) Vox3DActorSounds(v->wnd, v->dir, sndActor, v->font, v->dpi);
 }
 
 /* ------------------------------------------------------------------ GL child window: mouse and paint */

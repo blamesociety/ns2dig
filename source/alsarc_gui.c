@@ -1272,6 +1272,8 @@ static void BatchAvStart(int video, HTREEITEM *items, int n) {
     PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
 }
 
+static BOOL ActorOfItem(const wchar_t *path, wchar_t *scanPath, BOOL *isDir, char actor[80]);
+static void OpenActorSounds(const wchar_t *path);
 static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     HMENU m = CreatePopupMenu();
     wchar_t buf0[PATHBUF];
@@ -1327,6 +1329,8 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         else if (IsClothOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this cloth (with its model)"); }
         else if (IsBfresModelOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this model"); }
         if (!isDir && IsSoundOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 9, EndsWithI(path, L".webm.json") ? L"Play video" : L"Play sound"); }
+        {   wchar_t sp0[PATHBUF]; BOOL d0; char ac0[80];   // (.383) a creature's / object's sounds
+            if (ActorOfItem(path, sp0, &d0, ac0)) { wchar_t lt[160]; swprintf(lt, 160, L"Sounds it plays (%hs)...", ac0); AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 22, lt); } }
         if (IsTexOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 16, L"View textures"); }
         if (IsFontOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 18, L"View font"); }
         if (IsLgtOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 19, L"View lighting"); }
@@ -1401,6 +1405,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 6) SendMessageW(g_results, LB_SETSEL, TRUE, -1);
     else if (cmd == 8) Open3DFor(path, isDir, TRUE);
     else if (cmd == 9) OpenSound(path);
+    else if (cmd == 22) OpenActorSounds(path);
     else if (cmd == 21) ForgetSearch();
     else if (cmd == 7) { SetWindowTextW(g_sedit, g_lastTerm); g_ovrOn = TRUE; g_ovrMc = g_lastMatchCase; swprintf(g_ovrScope, PATHBUF, L"%ls", g_lastScope); StartSearch(TRUE); }
 }
@@ -3105,6 +3110,32 @@ static void OpenVideo(const wchar_t *outFile) {
     SetStatus(L"Opening the video...");
     VidViewOpen(g_wnd, dump, title, g_font, g_dpi);
     SetStatus(L"");
+}
+
+/* (.383) the actor a tree item belongs to - Pack\Actor\<X>.pack.zs (or anything inside it), or Model\<X>.<X>.bfres.zs (the
+   actor named like its model) - and the scan path to find its game file by */
+void Vox3DActorSounds(HWND owner, const wchar_t *romfsFile, const char *actor, HFONT font, int dpi);
+static BOOL ActorOfItem(const wchar_t *path, wchar_t *scanPath, BOOL *isDir, char actor[80]) {
+    const wchar_t *pa = NULL; for (const wchar_t *q = path; *q; q++) if (!_wcsnicmp(q, L"\\Pack\\Actor\\", 12)) pa = q;
+    if (pa) { const wchar_t *nm = pa + 12, *e = NULL; for (const wchar_t *q = nm; *q; q++) if (!_wcsnicmp(q, L".pack.zs", 8)) { e = q; break; }
+        if (!e || e - nm <= 0 || e - nm >= 80) return FALSE;
+        WideCharToMultiByte(CP_UTF8, 0, nm, (int)(e - nm), actor, 79, NULL, NULL); actor[e - nm] = 0;
+        swprintf(scanPath, PATHBUF, L"%.*ls", (int)(e + 8 - path), path);
+        DWORD at = GetFileAttributesW(scanPath); *isDir = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+        if (!*isDir) { wchar_t j[PATHBUF]; swprintf(j, PATHBUF, L"%ls.json", scanPath); if (GetFileAttributesW(j) == INVALID_FILE_ATTRIBUTES) return FALSE; swprintf(scanPath, PATHBUF, L"%ls", j); }
+        return TRUE; }
+    const wchar_t *pm = NULL; for (const wchar_t *q = path; *q; q++) if (!_wcsnicmp(q, L"\\Model\\", 7)) pm = q;
+    if (pm && EndsWithI(path, L".bfres.zs.json") && !wcsstr(path, L".anim.")) { const wchar_t *nm = pm + 7, *d = wcschr(nm, L'.');
+        if (!d || wcschr(nm, L'\\') || d - nm <= 0 || d - nm >= 80) return FALSE;
+        WideCharToMultiByte(CP_UTF8, 0, nm, (int)(d - nm), actor, 79, NULL, NULL); actor[d - nm] = 0;
+        swprintf(scanPath, PATHBUF, L"%ls", path); *isDir = FALSE; return TRUE; }
+    return FALSE;
+}
+static void OpenActorSounds(const wchar_t *path) {
+    wchar_t sp[PATHBUF], f[PATHBUF]; BOOL d = FALSE; char actor[80];
+    if (!ActorOfItem(path, sp, &d, actor)) return;
+    if (!DumpPathFor(sp, d, NULL, L"sound lookup", f)) return;
+    Vox3DActorSounds(g_wnd, f, actor, g_font, g_dpi);
 }
 
 static void OpenSound(const wchar_t *outFile) {

@@ -1425,7 +1425,7 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
             // a material whose second colour texture (_a1) is what shows (drive_enable_multi_albedo, calc type 1 - MKW's
             // AppleFS000: _a0 is a dark grain, the red / yellow apple is _a1) uses that texture and its own texture
             // coordinates (texcoord1 = _u<drive_texcoord1_input>, e.g. _u2) instead of _a0 on _u0
-            char uvName[8] = "_u0"; int useA1 = 0, vcOn = 0, neonStrip = 0;
+            char uvName[8] = "_u0"; int useA1 = 0, vcOn = 0, neonStrip = 0, vcPaint = 0;
             {   int mie = VoxRd16(b + so + 0x52); uint64_t mae = BfU64(b + mo + 0x38); size_t mte = mae + (size_t)mie * 0xB0;
                 if (mae && mie < VoxRd16(b + mo + 0x6C) && mte + 0xB0 <= n) {
                     /* (.376) the vertex colour is the paint: DKB's SilverStar materials enable_vtx_color0 / enable_vertex_color
@@ -1436,7 +1436,7 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                     /* (.378) and every painted-steel material (Mt_Paint..., Mt_OilPaint...): MeltLevelModel04's Mt_PaintSteel00 has
                        those options unset, yet its vertex colours are the game's paint exactly - the red roof with its orange
                        sunburst, the grey floor ring (user .377: grey with a few red lines; the game: red). Our reading */
-                    { char mnm[96]; BfStr(b, n, mte + 8, mnm, sizeof mnm); if (strstr(mnm, "Paint")) vcOn = 1;
+                    { char mnm[96]; BfStr(b, n, mte + 8, mnm, sizeof mnm); if (strstr(mnm, "Paint")) vcOn = vcPaint = 1;
                       /* (.379) a neon tube lit from a colour table (the Feast's MeltLevelCommonNeonTube00_EmmMix, 128 x 128: five
                          16-pixel gradient rows, then rainbow bands - the merry-go-round's Neon00__Mt_NeonTube00 ring, lit in 3 bands
                          pink / cyan / pink in the game; user .378: grey): "*NeonRow:<glow>^<table>" - its glow texture coloured by the
@@ -1444,7 +1444,11 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                          are OUR reading, from the game's screenshot */
                       if (!strncmp(mnm, "Mt_Neon", 7)) { int nt2 = b[mte + 0xA3]; uint64_t tn2 = BfU64(b + mte + 0x20);
                           for (int k = 0; k < nt2 && tn2 && tn2 + (size_t)(k + 1) * 8 <= n; k++) { char tx[128]; BfStr(b, n, tn2 + (size_t)k * 8, tx, sizeof tx);
-                              if (strstr(tx, "NeonTube") && strstr(tx, "EmmMix")) neonStrip = 1; } } }
+                              if (strstr(tx, "NeonTube") && strstr(tx, "EmmMix")) neonStrip = 1; } }
+                      /* (.381) never the bananas (their gold is made from the colour texture - "*Gold:"; user .380: black) */
+                      { int nt3 = b[mte + 0xA3]; uint64_t tn3 = BfU64(b + mte + 0x20);
+                        for (int k = 0; k < nt3 && tn3 && tn3 + (size_t)(k + 1) * 8 <= n; k++) { char tx[128]; BfStr(b, n, tn3 + (size_t)k * 8, tx, sizeof tx);
+                            if (!strncmp(tx, "Bananamond", 10)) vcOn = 0; } } }
                     char on[16], ct[16], ti[16];
                     BfMatOption(b, n, mte, "drive_enable_multi_albedo", on, sizeof on);
                     BfMatOption(b, n, mte, "drive_multi_albedo_calc_type", ct, sizeof ct);
@@ -1559,6 +1563,18 @@ static int VoxLoadBfres(VoxPart *p, const VOXCHAR *path) {
                         x = x <= 0.0031308f ? x * 12.92f : 1.055f * powf(x, 1 / 2.4f) - 0.055f; p->tvc[cv * 4 + k] = (unsigned char)(x * 255 + 0.5f); } p->tvc[cv * 4 + 3] = 1; } }
                 p->tn[cv * 4] = (signed char)(nx * 127); p->tn[cv * 4 + 1] = (signed char)(ny * 127); p->tn[cv * 4 + 2] = (signed char)(nz * 127); p->tn[cv * 4 + 3] = 0;
             }
+            /* (.381) vertex colours that are (almost) all black are not paint - something else the shader uses (DKB's bananas,
+               BananamondSub / Boss: drawn black from .376, user .380) - this shape stays unpainted */
+            /* (.382) and only Mt_Paint... / Mt_OilPaint... materials are painted: other materials that turn vertex colours on
+               keep data there, not paint - IslandLevelDecoModel117's wood (Mt_WoodSquawksHut01) has 224 0 0 (a red-channel
+               mask: drawn red, user .381), HillLevelSurfaceObj00's flowers (Mt_GpuWind00) blue / green wind weights (dark).
+               (.381's "a quarter strongly coloured" let the red mask through) */
+            if (vcOn && p->tvc && cv > v0) { int mx = 0; size_t nCol = 0, nAll = 0;
+                for (size_t q = v0; q < cv && q < capV; q++) if (p->tvc[q * 4 + 3]) { const unsigned char *c = p->tvc + q * 4; nAll++;
+                    int h = c[0] > c[1] ? c[0] : c[1]; if (c[2] > h) h = c[2]; int l = c[0] < c[1] ? c[0] : c[1]; if (c[2] < l) l = c[2];
+                    if (h > mx) mx = h; if (h - l >= 96) nCol++; }
+                (void)nCol; (void)nAll;
+                if (mx < 24 || !vcPaint) for (size_t q = v0; q < cv && q < capV; q++) p->tvc[q * 4 + 3] = 0; }
             // key shapes (morph targets): dictionary at +0x30; key k's positions are attribute _p<k>
             uint64_t ksd = BfU64(b + so + 0x30);
             if (ksd && ksd + 8 <= n && cv > v0) {
