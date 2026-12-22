@@ -25,6 +25,7 @@ BOOL   NupFindNextFileW(HANDLE h, LPWIN32_FIND_DATAW fd);
 BOOL   NupFindClose(HANDLE h);
 FILE  *NupWfopen(const wchar_t *path, const wchar_t *mode);
 BOOL   NupCopyFileW(LPCWSTR src, LPCWSTR dst, BOOL failIfExists);
+int    NupReadAt(const wchar_t *path, unsigned long long off, void *buf, unsigned long len, unsigned long long *size);   // (.385) a range, nothing unpacked
 int    NupIsArchive(const wchar_t *path);     // 1 if the path is a .nup file this can read
 int    NupInside(const wchar_t *path);
 const wchar_t *NupWhy(void);                  // why the last .nup couldn't be read        // 1 if the path is a .nup or goes through one

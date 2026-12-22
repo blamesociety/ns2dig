@@ -13,6 +13,7 @@ void UiSkinWindow(HWND top);
 #include <stdint.h>
 #include <wchar.h>
 #include <math.h>
+#include "nupfs.h"     // (.385) game files can be read straight from a .nup archive (was missing: error 3)
 #include "arc_util.h"
 #include "aamp_core.h"
 

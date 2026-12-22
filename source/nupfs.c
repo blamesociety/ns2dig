@@ -418,6 +418,28 @@ HANDLE NupCreateFileW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIB
     SetFilePointer(t, 0, NULL, FILE_BEGIN);
     return t;
 }
+/* (.385) read len bytes at off of a file - inside a .nup (stored files: read in place, nothing unpacked; zstd-compressed
+   ones: not supported here) or a normal file. 1 = read; *size (if given) = the file's size. */
+int NupReadAt(const wchar_t *path, unsigned long long off, void *buf, unsigned long len, unsigned long long *size) {
+    NupArc *a; int n;
+    if (!Resolve(path, &a, &n)) {
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        LARGE_INTEGER sz; GetFileSizeEx(h, &sz); if (size) *size = (unsigned long long)sz.QuadPart;
+        int ok = !len || (off + len <= (unsigned long long)sz.QuadPart && ReadAt(h, off, buf, len));
+        CloseHandle(h); return ok;
+    }
+    if (n < 0 || a->n[n].dir) { SetLastError(ERROR_FILE_NOT_FOUND); return 0; }
+    NupNode *d = &a->n[n];
+    if (size) *size = d->size;
+    if (!len) return 1;
+    if (d->codec != 0) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }
+    if (off + len > d->size) { SetLastError(ERROR_HANDLE_EOF); return 0; }
+    HANDLE h = CreateFileW(a->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = ReadAt(h, d->off + off, buf, len);
+    CloseHandle(h); return ok;
+}
 FILE *NupWfopen(const wchar_t *path, const wchar_t *mode) {
     NupArc *a; int n;
     if (!Resolve(path, &a, &n)) return _wfopen(path, mode);

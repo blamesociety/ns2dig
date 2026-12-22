@@ -20,7 +20,7 @@ Usage:
 Output mirrors the RomFS layout: romfs/Pack/A.pack.zs -> <output>/Pack/A.pack.zs/<inner files>.json
 Default output folder: alsarc_out
 """
-import collections, json, os, re, struct, sys
+import collections, hashlib, json, os, re, struct, sys, time
 
 try:
     import zstandard
@@ -90,6 +90,788 @@ ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 MAX_FULL_READ = 512 * 1024 * 1024   # never fully decompress anything bigger than this
 
 # ---------- SARC ----------
+# --- Unreal Engine (.pak v8-v11). The footer and index layout follow Epic's published engine source (FPakInfo,
+# FPakEntry, the encoded entry bit fields, the full directory index); ns2dig's reading of them is its own.
+UE_PAK_MAGIC = 0x5A6F12E1
+
+
+def _ue_fstring(b, o):
+    n = struct.unpack_from("<i", b, o)[0]; o += 4
+    if n == 0: return "", o
+    if n < 0: return b[o:o - 2 * n].decode("utf-16-le", "replace").rstrip("\0"), o - 2 * n
+    return b[o:o + n].rstrip(b"\0").decode("utf-8", "replace"), o + n
+
+
+LOCRES_MAGIC = bytes.fromhex("0e147475674a03fc4a15909dc3377f1b")
+LOCMETA_MAGIC = bytes.fromhex("4fee4ca1684855836c4c46bd70da507c")
+
+
+def read_locres(b):
+    """Unreal localised text (.locres v0-v3): namespaces -> key -> text"""
+    ver = b[16] if b[:16] == LOCRES_MAGIC else -1
+    if ver < 0: raise ValueError("no locres magic")
+    o = 17
+    so = struct.unpack_from("<q", b, o)[0]; o += 8
+    if ver >= 3: o += 4                                 # (v3: number of entries)
+    strings = []
+    if so > 0:
+        n = struct.unpack_from("<i", b, so)[0]; q = so + 4
+        for _ in range(n):
+            t, q = _ue_fstring(b, q)
+            if ver >= 3: q += 4                         # (refcount)
+            strings.append(t)
+    nn = struct.unpack_from("<I", b, o)[0]; o += 4
+    out = {"_binary_format": "Unreal localised text (.locres v%d)" % ver,
+           "_note": "Unreal Engine's text for one language: each namespace maps keys to the text shown.",
+           "namespaces": {}}
+    count = 0
+    for _ in range(nn):
+        if ver >= 2: o += 4                             # key hash
+        ns, o = _ue_fstring(b, o)
+        nk = struct.unpack_from("<I", b, o)[0]; o += 4
+        d = out["namespaces"].setdefault(ns or "(none)", {})
+        for _ in range(nk):
+            if ver >= 2: o += 4
+            k, o = _ue_fstring(b, o)
+            o += 4                                       # source string hash
+            if ver >= 1:
+                i = struct.unpack_from("<i", b, o)[0]; o += 4
+                d[k] = strings[i] if 0 <= i < len(strings) else "#%d?" % i
+            else:
+                d[k], o = _ue_fstring(b, o)
+            count += 1
+    out["text_count"] = count
+    return out
+
+
+def read_locmeta(b):
+    ver = b[16]; o = 17
+    nat, o = _ue_fstring(b, o); path, o = _ue_fstring(b, o)
+    out = {"_binary_format": "Unreal localisation info (.locmeta v%d)" % ver,
+           "_note": "Which language the text was written in, and (v1+) the languages it was translated into.",
+           "native_language": nat, "native_text_file": path}
+    if ver >= 1 and o + 4 <= len(b):
+        n = struct.unpack_from("<i", b, o)[0]; o += 4; cs = []
+        for _ in range(min(n, 500)):
+            c, o = _ue_fstring(b, o); cs.append(c)
+        out["languages"] = cs
+    return out
+
+
+def read_mp4(b, size=None):
+    """ISO base media (MP4) header: duration, tracks, codecs, picture size. b: at least the 'moov' box."""
+    out = {"_binary_format": "MP4 video", "_note": "A standard MP4 video file: plays in any video player.", "tracks": []}
+    def boxes(o, e):
+        while o + 8 <= e:
+            sz, t = struct.unpack_from(">I4s", b, o); h = 8
+            if sz == 1: sz = struct.unpack_from(">Q", b, o + 8)[0]; h = 16
+            elif sz == 0: sz = e - o
+            if sz < h: break
+            yield t.decode("latin1"), o + h, min(o + sz, e)
+            o += sz
+    top = {t: (s0, e0) for t, s0, e0 in boxes(0, len(b))}
+    if "ftyp" in top:
+        out["brand"] = b[top["ftyp"][0]:top["ftyp"][0] + 4].decode("latin1")
+    if "moov" not in top:
+        out["_warning"] = "the 'moov' header box wasn't found in the part read"
+        return out
+    for t, s0, e0 in boxes(*top["moov"]):
+        if t == "mvhd":
+            v = b[s0]
+            ts, du = struct.unpack_from(">IQ" if v else ">II", b, s0 + (20 if v else 12))
+            if ts: out["duration_seconds"] = round(du / ts, 3)
+        if t != "trak": continue
+        tr = {}
+        for t2, s2, e2 in boxes(s0, e0):
+            if t2 == "tkhd":
+                v = b[s2]; w, h = struct.unpack_from(">II", b, e2 - 8)
+                if w or h: tr["width"], tr["height"] = w >> 16, h >> 16
+            if t2 == "mdia":
+                for t3, s3, e3 in boxes(s2, e2):
+                    if t3 == "mdhd":
+                        v = b[s3]; ts, du = struct.unpack_from(">IQ" if v else ">II", b, s3 + (20 if v else 12))
+                        if ts: tr["duration_seconds"] = round(du / ts, 3)
+                        lang = struct.unpack_from(">H", b, s3 + (32 if v else 20))[0]
+                        tr["language"] = "".join(chr(0x60 + ((lang >> k) & 31)) for k in (10, 5, 0))
+                    if t3 == "hdlr":
+                        tr["kind"] = {"vide": "video", "soun": "audio", "text": "text", "sbtl": "subtitles"}.get(
+                            b[s3 + 8:s3 + 12].decode("latin1"), b[s3 + 8:s3 + 12].decode("latin1"))
+                    if t3 == "minf":
+                        for t4, s4, e4 in boxes(s3, e3):
+                            if t4 != "stbl": continue
+                            for t5, s5, e5 in boxes(s4, e4):
+                                if t5 == "stsd" and s5 + 16 <= e5:
+                                    tr["codec"] = b[s5 + 12:s5 + 16].decode("latin1")
+                                    if tr.get("kind") == "audio" and s5 + 16 + 28 <= e5:
+                                        ch, bits = struct.unpack_from(">HH", b, s5 + 16 + 16)
+                                        rate = struct.unpack_from(">I", b, s5 + 16 + 24)[0] >> 16
+                                        tr["channels"], tr["sample_rate"] = ch, rate
+                                if t5 == "stsz" and s5 + 12 <= e5:
+                                    tr["samples"] = struct.unpack_from(">I", b, s5 + 8)[0]
+        if tr.get("kind") == "video" and tr.get("samples") and tr.get("duration_seconds"):
+            tr["frames_per_second"] = round(tr["samples"] / tr["duration_seconds"], 3)
+        out["tracks"].append(tr)
+    names = {"avc1": "H.264", "hvc1": "H.265", "hev1": "H.265", "mp4a": "AAC", "vp09": "VP9", "av01": "AV1", "Opus": "Opus"}
+    for tr in out["tracks"]:
+        if tr.get("codec") in names: tr["codec_name"] = names[tr["codec"]]
+    return out
+
+
+UTOC_MAGIC = b"-==--==--==--==-"
+IO_CHUNK_TYPES = {0: "invalid", 1: "package (export data)", 2: "bulk data (.ubulk)", 3: "optional bulk data",
+                  4: "memory-mapped bulk data", 5: "script objects", 6: "container header", 7: "external file",
+                  8: "shader library", 9: "shader code", 10: "package store entry", 11: "derived data",
+                  12: "editor derived data", 13: "package resource"}
+
+
+def read_utoc(b):
+    """Unreal IoStore table of contents (.utoc v3+): chunks, compression blocks and (if indexed) file names"""
+    if b[:16] != UTOC_MAGIC: raise ValueError("no utoc magic")
+    ver, hs, ec, cbc, cbs, cmc, cml, cbsz, dis, pc, cid = struct.unpack_from("<B3xIIIIIIIIIQ", b, 16)
+    flags = b[0x50]
+    seeds, psize, nophc = struct.unpack_from("<IQI", b, 0x54) if ver >= 5 else (0, 0, 0)
+    o = hs
+    ids = [struct.unpack_from("<QHBB", b, o + 12 * i) for i in range(ec)]; o += 12 * ec
+    ol = [(int.from_bytes(b[o + 10 * i:o + 10 * i + 5], "big"), int.from_bytes(b[o + 10 * i + 5:o + 10 * i + 10], "big"))
+          for i in range(ec)]; o += 10 * ec
+    o += 4 * seeds + 4 * nophc
+    blocks = [(int.from_bytes(b[o + cbs * i:o + cbs * i + 5], "little"), int.from_bytes(b[o + cbs * i + 5:o + cbs * i + 8], "little"),
+               int.from_bytes(b[o + cbs * i + 8:o + cbs * i + 11], "little"), b[o + cbs * i + 11]) for i in range(cbc)]
+    o += cbs * cbc
+    meth = [b[o + cml * i:o + cml * (i + 1)].split(b"\0")[0].decode("ascii", "replace") for i in range(cmc)]; o += cml * cmc
+    if flags & 4:
+        hsz = struct.unpack_from("<i", b, o)[0]; o += 4 + 2 * hsz + 20 * cbc
+    toc = {"version": ver, "container_id": "%016x" % cid, "flags": flags, "chunk_ids": ids, "offsets": ol,
+           "blocks": blocks, "block_size": cbsz, "methods": meth, "files": None, "mount": ""}
+    if dis and not flags & 2:
+        d = b[o:o + dis]
+        mount, p = _ue_fstring(d, 0)
+        nd = struct.unpack_from("<i", d, p)[0]; p += 4
+        D = [struct.unpack_from("<4I", d, p + 16 * i) for i in range(nd)]; p += 16 * nd
+        nf = struct.unpack_from("<i", d, p)[0]; p += 4
+        F = [struct.unpack_from("<3I", d, p + 12 * i) for i in range(nf)]; p += 12 * nf
+        ns = struct.unpack_from("<i", d, p)[0]; p += 4; S = []
+        for _ in range(ns):
+            t, p = _ue_fstring(d, p); S.append(t)
+        files, stack, N = [], [(0, "")], 0xFFFFFFFF
+        while stack:
+            di, path = stack.pop()
+            nm, fc, sib, ff = D[di]
+            if nm != N: path += S[nm] + "/"
+            f = ff
+            while f != N and f < len(F):
+                fn, nx, ud = F[f]; files.append((path + S[fn], ud)); f = nx
+            c = fc; kids = []
+            while c != N and c < len(D):
+                kids.append((c, path)); c = D[c][2]
+            stack.extend(reversed(kids))
+        toc["files"] = files; toc["mount"] = mount
+    return toc
+
+
+def ucas_chunk(f, toc, i):
+    """uncompressed bytes of chunk i of a .ucas (f: open, seekable); Oodle blocks need oodle_decompress"""
+    off, ln = toc["offsets"][i]; bs = toc["block_size"]
+    out = []
+    for k in range(off // bs, (off + ln + bs - 1) // bs):
+        co, cs, us, m = toc["blocks"][k]
+        f.seek(co); raw = f.read((cs + 15) & ~15 if toc["flags"] & 2 else cs)[:cs]
+        if m == 0: out.append(raw[:us])
+        elif toc["methods"][m - 1] == "Oodle": out.append(oodle_decompress(raw, us))
+        else: raise ValueError("compression %s isn't supported" % toc["methods"][m - 1])
+    data = b"".join(out); st = off - (off // bs) * bs
+    return data[st:st + ln]
+
+
+def read_script_objects(b):
+    """the global container's script objects: every native (C++) class, struct, enum and function the game has"""
+    n = struct.unpack_from("<I", b, 0)[0]
+    o = 16 + 8 * n; hdr = b[o:o + 2 * n]; o += 2 * n; names = []
+    for i in range(n):
+        b0, b1 = hdr[2 * i], hdr[2 * i + 1]; L = ((b0 & 0x7F) << 8) | b1
+        if b0 & 0x80: names.append(b[o:o + 2 * L].decode("utf-16-le", "replace")); o += 2 * L
+        else: names.append(b[o:o + L].decode("latin1")); o += L
+    cnt = struct.unpack_from("<i", b, o)[0]; o += 4
+    objs = [struct.unpack_from("<IIQQQ", b, o + 32 * i) for i in range(cnt)]
+    gi = {g: i for i, (ni, nn, g, ou, cd) in enumerate(objs)}
+    def nm(i):
+        ni, nn = objs[i][0] & 0x3FFFFFFF, objs[i][1]
+        return (names[ni] if ni < len(names) else "?") + ("_%d" % (nn - 1) if nn else "")
+    pk = {}
+    for i, (ni, nn, g, ou, cd) in enumerate(objs):
+        if ou in gi and objs[gi[ou]][3] not in gi:                 # direct child of a package
+            name = nm(i)
+            if not name.startswith("Default__"):
+                pk.setdefault(nm(gi[ou]), []).append(name)
+    return {"names": n, "objects": cnt,
+            "packages": {k: sorted(v) for k, v in sorted(pk.items(), key=lambda kv: (-len(kv[1]), kv[0]))}}
+
+
+# --- VZIP (Star Fox data.zip): OUR reading from samples of the file. A 'VZIP' index at the start - u32 count, then
+# 40-byte records (u32 id - meaning unknown, u32 name offset, u32 0, u64 data offset, u64 stored size, u64 size, u32 1 = LZ4) and a
+# table of names (16 hex digits each - hashes, no real paths) - then an ordinary ZIP64 whose entries hold the data.
+# LZ4 data is in 64 KB pieces, each a u32 length and an LZ4 block that may refer back into the piece before it.
+def read_vzip_index(f):
+    f.seek(0); h = f.read(8)
+    if h[:4] != b"VZIP": raise ValueError("no VZIP header")
+    n = struct.unpack_from("<I", h, 4)[0]
+    if not 0 < n < 50000000: raise ValueError("VZIP entry count %d" % n)
+    rec = f.read(40 * n)
+    R = [struct.unpack_from("<IIIQQQI", rec, 40 * i) for i in range(n)]
+    nl = max(r[1] for r in R) + 64
+    names = f.read(nl + 4)
+    def ok(base):                       # the name table starts 4 bytes in (in the file seen) - check, don't assume
+        for r in R[:50]:
+            q = base + r[1]; e = names.find(b"\0", q)
+            if e <= q or not all(c in b"0123456789abcdefABCDEF" for c in names[q:e]): return False
+        return True
+    base = 4 if ok(4) else 0 if ok(0) else 4
+    out = []
+    for hsh, no, _z, off, cs, us, m in R:
+        q = base + no; e = names.find(b"\0", q)
+        out.append({"name": names[q:e if e >= 0 else q + 32].decode("latin1"), "id": hsh, "offset": off,
+                    "stored": cs, "size": us, "lz4": m == 1})
+    return out
+
+
+def zip_tail(f, size):
+    """-> (central directory entries {name: logical local header offset}, shift) where shift = physical - logical
+    position at the END of the file (the zip's own offsets)"""
+    f.seek(max(0, size - 65558)); t = f.read(); tb = size - len(t)
+    e = t.rfind(b"PK\x06\x06")
+    if e < 0: raise ValueError("no ZIP64 end record")
+    cds, cdo = struct.unpack_from("<QQ", t, e + 40)
+    lo64 = t.rfind(b"PK\x06\x07")
+    shift = (tb + e) - struct.unpack_from("<Q", t, lo64 + 8)[0] if lo64 >= 0 else 0
+    f.seek(cdo + shift); cd = f.read(cds)
+    Z = {}; o = 0
+    while cd[o:o + 4] == b"PK\x01\x02":
+        cs, us, nl, xl, cl = struct.unpack_from("<IIHHH", cd, o + 20)
+        lo = struct.unpack_from("<I", cd, o + 42)[0]
+        nm = cd[o + 46:o + 46 + nl].decode("latin1"); x = cd[o + 46 + nl:o + 46 + nl + xl]; p = 0
+        while p + 4 <= len(x):
+            hid, hs = struct.unpack_from("<HH", x, p); d = x[p + 4:p + 4 + hs]; q = 0
+            if hid == 1:
+                if us == 0xFFFFFFFF: q += 8
+                if cs == 0xFFFFFFFF: q += 8
+                if lo == 0xFFFFFFFF: lo = struct.unpack_from("<Q", d, q)[0]
+            p += 4 + hs
+        Z[nm] = lo; o += 46 + nl + xl + cl
+    return Z, shift
+
+
+def vzip_layout(f, size, ents):
+    """Where each entry's data really is. Both indexes give positions as if the file were 'shift' bytes shorter;
+    in the one file seen, one block of that size sits somewhere inside. Find where by checking the zip's local
+    headers (binary search). -> (function logical offset -> physical, note)"""
+    Z, shift = zip_tail(f, size)
+    if not shift: return (lambda o: o), None
+    L = sorted(Z.items(), key=lambda kv: kv[1])
+    def at(i, d):
+        nm, lo = L[i]; f.seek(lo + d); b = f.read(30 + len(nm))
+        return b[:4] == b"PK\x03\x04" and b[30:30 + len(nm)] == nm.encode("latin1")
+    if at(len(L) - 1, 0) or not at(len(L) - 1, shift) or not at(0, 0):
+        return (lambda o: o), "zip offsets and file size disagree by %d bytes; couldn't place the difference" % shift
+    a, b = 0, len(L) - 1                       # at(a, 0) and at(b, shift)
+    while b - a > 1:
+        m = (a + b) // 2
+        if at(m, 0): a = m
+        elif at(m, shift): b = m
+        else: return (lambda o: o), "an entry is at neither of two places (more than one inserted block?)"
+    cut = L[b][1]
+    return (lambda o: o + shift if o >= cut else o), (
+        "%d bytes that neither index mentions sit between two zip entries (logical offset %d); entries after them "
+        "are read %d bytes later. OUR reading - what those bytes are is not known." % (shift, cut, shift))
+
+
+def fnv1a64(b):
+    h = 0xCBF29CE484222325
+    for c in b:
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+VZIP_PATH_RE = re.compile(rb"(?<![A-Za-z0-9_])/?(data/[A-Za-z0-9_\-./ +()]{2,300})")
+# (.386) any path-like string with a folder and an extension (tried as it is and below data/)
+VZIP_ANYPATH_RE = re.compile(rb"(?<![A-Za-z0-9_.\-])/?([A-Za-z0-9_\-][A-Za-z0-9_\-. +()]*(?:/[A-Za-z0-9_\-. +()]+)+\.[A-Za-z0-9_]{1,12})(?![A-Za-z0-9_])")
+
+
+def vzip_path_variants(p):
+    """a path found in a file -> the paths it may be stored under (OUR guesses, checked against the archive's hashes)"""
+    p = p.rstrip(" ./").lower().lstrip("/")
+    out = {p}
+    if not p.startswith("data/"): out.add("data/" + p)
+    if p.endswith(".import"): out.add(p[:-7])
+    else: out.add(p + ".import")
+    for q in list(out):
+        if "/windows/" in q: out.add(q.replace("/windows/", "/switch2/"))
+    # (.388) built GPU data is stored as <source>.<n>.nvn_gen2.raw (e.g. data/eclipse/ui/credits/nintendo_logo.png.0.
+    # nvn_gen2.raw - seen in Star Fox)
+    for q in list(out):
+        if not q.endswith(".import") and "." in q.rsplit("/", 1)[-1]:
+            for i in range(8): out.add("%s.%d.nvn_gen2.raw" % (q, i))
+    return out
+
+
+def lz4_block(src, size, prefix=b""):
+    """plain LZ4 block decoder (used when the lz4 package isn't installed); prefix: earlier output it may refer to"""
+    out = bytearray(prefix); base = len(out); i = 0; n = len(src)
+    while i < n:
+        tok = src[i]; i += 1
+        ln = tok >> 4
+        if ln == 15:
+            while True:
+                c = src[i]; i += 1; ln += c
+                if c != 255: break
+        out += src[i:i + ln]; i += ln
+        if i >= n: break
+        off = src[i] | (src[i + 1] << 8); i += 2
+        ml = tok & 15
+        if ml == 15:
+            while True:
+                c = src[i]; i += 1; ml += c
+                if c != 255: break
+        ml += 4
+        st = len(out) - off
+        if off <= 0 or st < 0: raise ValueError("bad LZ4 match")
+        if off >= ml: out += out[st:st + ml]
+        else:
+            for k in range(ml): out.append(out[st + k])
+    return bytes(out[base:])
+
+
+def vzip_lz4(d, size):
+    try:
+        import lz4.block as LB
+    except ImportError:
+        LB = None
+    p = 0; out = bytearray()
+    while p + 4 <= len(d) and len(out) < size:
+        n = struct.unpack_from("<I", d, p)[0]; p += 4
+        want = min(65536, size - len(out))
+        pre = bytes(out[-65536:])
+        x = LB.decompress(d[p:p + n], uncompressed_size=want, dict=pre) if LB else lz4_block(d[p:p + n], want, pre)
+        out += x; p += n
+    if len(out) != size: raise ValueError("LZ4 data gave %d of %d bytes" % (len(out), size))
+    return bytes(out)
+
+
+# --- Wwise (Audiokinetic's sound engine): sound banks (.bnk, 'BKHD') and its RIFF audio (.wem). Section layout and the
+# names below follow the community's notes (vgmstream / wwiser); OUR reading.
+WWISE_HIRC = {1: "State", 2: "Sound", 3: "Action", 4: "Event", 5: "Random/Sequence Container", 6: "Switch Container",
+              7: "Actor-Mixer", 8: "Audio Bus", 9: "Blend Container", 10: "Music Segment", 11: "Music Track",
+              12: "Music Switch Container", 13: "Music Playlist Container", 14: "Attenuation", 15: "Dialogue Event",
+              16: "Effect ShareSet", 17: "Effect Custom", 18: "Auxiliary Bus", 19: "LFO", 20: "Envelope",
+              21: "Audio Device", 22: "Time Modulator"}
+WWISE_CODECS = {0x0001: "PCM", 0x0002: "Wwise IMA ADPCM", 0x0069: "IMA ADPCM", 0x0161: "WMA", 0x0165: "XMA", 0x0166: "XMA2",
+                0x3039: "Opus (old Wwise)", 0x3040: "Opus (Wwise)", 0x3041: "Opus (WEM)", 0x8311: "PTADPCM (Wwise 'Platinum' ADPCM)",
+                0xFFF0: "DSP ADPCM", 0xFFFE: "PCM", 0xFFFF: "Vorbis (Wwise)"}
+
+
+def read_wwise_bank(b):
+    secs, o = [], 0
+    info = {"_binary_format": "Wwise sound bank (.bnk)",
+            "_note": "A sound bank of Audiokinetic Wwise, the sound engine: the game's sound objects (events, sounds, "
+                     "containers, buses...) and sometimes the sounds themselves (DIDX/DATA). Object type names as Wwise "
+                     "calls them, by the numbers used in its banks - OUR mapping, from community notes."}
+    didx, data_off = [], None
+    while o + 8 <= len(b):
+        t = b[o:o + 4].decode("latin1"); n = struct.unpack_from("<I", b, o + 4)[0]
+        if not all(65 <= ord(c) <= 90 for c in t) or o + 8 + n > len(b): break
+        secs.append({"section": t, "size": n})
+        d = b[o + 8:o + 8 + n]
+        if t == "BKHD" and n >= 8:
+            info["version"], bid = struct.unpack_from("<II", d, 0)
+            info["bank_id"] = "%08x" % bid
+            if n >= 12: info["language_id"] = struct.unpack_from("<I", d, 8)[0]
+        elif t == "PLAT":
+            info["platform"] = d.split(b"\0")[0].decode("latin1")
+        elif t == "DIDX":
+            didx = [struct.unpack_from("<III", d, 12 * k) for k in range(n // 12)]
+        elif t == "DATA":
+            data_off = o + 8
+        elif t == "HIRC" and n >= 4:
+            cnt = struct.unpack_from("<I", d, 0)[0]; q = 4; ty = {}
+            for _ in range(cnt):
+                if q + 5 > n: break
+                k, sz = d[q], struct.unpack_from("<I", d, q + 1)[0]
+                nm = WWISE_HIRC.get(k, "type %d" % k); ty[nm] = ty.get(nm, 0) + 1; q += 5 + sz
+            info["objects"] = cnt; info["objects_by_type"] = ty
+        o += 8 + n
+    info["sections"] = secs
+    if didx:
+        info["embedded_sounds"] = [{"id": "%08x" % i, "size": sz} for i, off, sz in didx]
+        info["_embedded"] = [(i, data_off + off, sz) for i, off, sz in didx] if data_off is not None else []
+    return info
+
+
+def read_wwise_riff(b):
+    """RIFF/WAVE as Wwise writes it (.wem): format, channels, rate, length (where the codec allows)"""
+    o, fmt, data, chunks = 12, None, None, []
+    while o + 8 <= len(b):
+        t = b[o:o + 4]; n = struct.unpack_from("<I", b, o + 4)[0]
+        chunks.append(t.decode("latin1"))
+        if t == b"fmt ": fmt = b[o + 8:o + 8 + n]
+        if t == b"data": data = (o + 8, n)
+        o += 8 + n + (n & 1)
+    if not fmt: raise ValueError("no fmt chunk")
+    tag, ch, rate, avg, align, bits = struct.unpack_from("<HHIIHH", fmt, 0)
+    info = {"_binary_format": "Wwise audio (.wem, RIFF)",
+            "_note": "A sound in Wwise's own RIFF/WAVE layout (Audiokinetic's sound engine). Codec names per vgmstream. "
+                     "PTADPCM, 16-bit PCM, Opus (WEM) and Wwise Vorbis (.392) play in ns2dig's sound player.",
+            "codec": WWISE_CODECS.get(tag, "0x%04X" % tag), "format_tag": "0x%04X" % tag, "channels": ch, "sample_rate": rate,
+            "chunks": chunks}
+    if data:
+        info["data_bytes"] = data[1]
+        samples = None
+        if tag in (0x0001, 0xFFFE) and bits: samples = data[1] // (ch * bits // 8)
+        elif tag == 0x3041 and len(fmt) >= 0x24:
+            samples = struct.unpack_from("<I", fmt, 0x18)[0]; rate = 48000; info["sample_rate"] = 48000
+        elif tag == 0x8311 and ch and align:
+            fr = align // ch
+            if fr >= 6: samples = data[1] // (ch * fr) * (2 + (fr - 5) * 2)
+        if samples and rate: info["seconds"] = round(samples / rate, 3); info["samples"] = samples
+    return info
+
+
+NVN2_FORMATS = {0x83: "BC1", 0x84: "BC1 (colour)", 0x91: "BC7", 0x92: "BC7 (colour)"}
+NVN2_BPB = {0x83: 8, 0x84: 8, 0x91: 16, 0x92: 16}
+# (.391) other codes seen in the records, not decodable (no file of them found in Star Fox's archives): 0x9D / 0x9E come
+# as a third, 512x512 version of nearly every texture, recorded with plain (untiled) level sizes of 16 bytes per 4x4
+# block - so a BC2/3/5/6/7- or ASTC 4x4-sized format; which one isn't known. OUR reading.
+NVN2_OTHER = {0x9D: "not known (16 bytes per 4x4 block; no files of it found)",
+              0x9E: "not known (16 bytes per 4x4 block, colour; no files of it found)"}     # (.388) OUR reading, from decoded samples; others unknown
+
+
+def vipr_texture_versions(b):
+    """(.388) the versions a texture's asset record lists: u16 format, u16 width, u16 height, u16 1, u16 levels, u16 1"""
+    out = []
+    for o in range(0, len(b) - 12):
+        f, w, h, d, m, l = struct.unpack_from("<6H", b, o)
+        if d == 1 and l == 1 and 1 <= m <= 16 and 1 <= w <= 16384 and 1 <= h <= 16384 and 0x40 <= f <= 0xFF:
+            v = (f, w, h, m)
+            if v not in out: out.append(v)
+    return out
+
+
+def nvn2_level_size(w, h, bpb):
+    wb, hb = (w + 3) // 4, (h + 3) // 4
+    gw, gr = (wb * bpb + 63) // 64, (hb + 7) // 8
+    bh = 16
+    while bh > 1 and gr % bh: bh //= 2
+    return gw * (-(-gr // bh) * bh) * 512, bh
+
+
+def read_raw_mesh(b):
+    """(.389, Star Fox) a headerless mesh buffer: a u16 triangle index list, then the vertex data as separate streams.
+    Recognised only when the indices are in first-use order (each new index is at most one more than the highest so
+    far) and what follows divides exactly by the vertex count. -> dict or None. OUR reading."""
+    n2 = len(b) // 2
+    if n2 < 12: return None
+    u = struct.unpack_from("<%dH" % n2, b)
+    m, i = -1, 0
+    while i < n2 and u[i] <= m + 1:
+        if u[i] > m: m = u[i]
+        i += 1
+    while i % 3: i -= 1                       # the list holds whole triangles
+    V = max(u[:i]) + 1 if i else 0
+    if i < 12 or V < 3: return None
+    vo = (2 * i + 3) & ~3                     # (.390) the vertex data starts on a 4-byte boundary (2 filler bytes after an odd count)
+    rest = len(b) - vo
+    if rest <= 0 or rest % V: return None
+    stride = rest // V
+    if not 8 <= stride <= 128: return None
+    out = {"_binary_format": "Mesh buffer (no header)",
+           "_note": "Headerless mesh data: a list of triangle corners (u16 vertex numbers), then the vertex data, each "
+                    "attribute as its own block. What each block holds and the model's real size aren't in this file "
+                    "(the description must be in another file not found yet); the blocks below are OUR reading.",
+           "triangles": i // 3, "vertices": V, "index_bytes": 2 * i, "vertex_data_offset": vo, "vertex_bytes_each": stride}
+    pos = struct.unpack_from("<%dh" % (V * 4), b, vo) if stride >= 8 else ()
+    if pos and sum(1 for k in range(3, len(pos), 4) if abs(pos[k]) == 32767) >= 0.95 * V:
+        xs = [[pos[k + c] / 32767 for k in range(0, len(pos), 4)] for c in range(3)]
+        out["blocks"] = [{"offset": vo, "bytes_each": 8, "reading": "position x, y, z as signed 16-bit -1..1 (scaled to "
+                                                                       "the model's box), then +-1"}]
+        out["position_box"] = {"min": [round(min(x), 4) for x in xs], "max": [round(max(x), 4) for x in xs]}
+        if stride - 8 > 0:
+            out["blocks"].append({"offset": vo + 8 * V, "bytes_each_total": stride - 8,
+                                  "reading": "the other attributes (colour, normal, texture coordinates...) - not split up yet"})
+    return out
+
+
+def wwise_bank_sources(d):
+    """(.392) the sounds a Wwise bank (BKHD, version 154 seen) uses: [(link, source id, stream type, sound object id)].
+    'link' is the u32 the bank keeps next to each source id: the first 4 bytes of that sound file's 16-byte 'hash' block
+    (checked: 1777 of 1780 sounds embedded in Star Fox's banks). Sound objects (type 2) and music tracks (type 11)."""
+    out, o, c = [], 0, {}
+    while o + 8 <= len(d):
+        n = struct.unpack_from("<I", d, o + 4)[0]; c[d[o:o + 4]] = (o + 8, n); o += 8 + n
+    if b"HIRC" not in c: return out
+    o, n = c[b"HIRC"]; end = min(len(d), o + n)
+    cnt = struct.unpack_from("<I", d, o)[0]; p = o + 4
+    for _ in range(cnt):
+        if p + 5 > end: break
+        t = d[p]; sz = struct.unpack_from("<I", d, p + 1)[0]; q = p + 5
+        try:
+            if t == 2 and sz >= 22:
+                oid, plug, st, sid, link = struct.unpack_from("<IIBII", d, q)
+                out.append((link, sid, st, oid))
+            elif t == 11 and sz >= 9:
+                oid = struct.unpack_from("<I", d, q)[0]; ns = struct.unpack_from("<I", d, q + 5)[0]
+                if ns <= 256:
+                    for k in range(ns):
+                        plug, st, sid, link = struct.unpack_from("<IBII", d, q + 9 + 18 * k)
+                        if plug & 0xFFFF in (1, 2) and st <= 2: out.append((link, sid, st, oid))
+        except struct.error:
+            pass
+        p += 5 + sz
+    return out
+
+
+WW_TOKEN_RE = re.compile(rb"[A-Za-z][A-Za-z0-9_]{2,99}")   # (.392) words that may be Wwise event names
+
+
+WWISE_LANGUAGES = ("SFX", "English(US)", "English(UK)", "French(France)", "French(Canada)", "German", "Italian",
+                   "Japanese", "Spanish(Spain)", "Spanish(Mexico)", "Korean", "Chinese(PRC)", "Chinese(Taiwan)",
+                   "Chinese(HK)", "Dutch", "Portuguese(Brazil)", "Portuguese(Portugal)", "Russian", "Polish", "Arabic",
+                   "Swedish", "Norwegian", "Danish", "Finnish", "Turkish", "Czech", "Hungarian", "Greek", "Thai",
+                   "Hebrew", "Spanish(Latin America)", "Chinese(Simplified)", "Chinese(Traditional)", "English")
+
+
+WWISE_LANG_WORDS = ("english", "french", "german", "italian", "japanese", "spanish", "korean", "chinese", "dutch",
+                    "portuguese", "russian", "polish", "arabic", "swedish", "norwegian", "danish", "finnish", "turkish",
+                    "czech", "hungarian", "greek", "thai", "hebrew", "mandarin", "cantonese", "ukrainian", "vietnamese",
+                    "indonesian", "catalan", "romanian", "brazilian", "latin", "castilian")
+
+
+def wwise_id(name):
+    """(.392) Wwise's short id of a name: FNV-1 32-bit of the lower-case name (checked: each bank's id is that of its name)"""
+    h = 2166136261
+    for c in name.lower().encode("latin1", "replace"): h = ((h * 16777619) & 0xFFFFFFFF) ^ c
+    return h
+
+
+def wwise_bank_events(d):
+    """(.392) -> {sound object id: [ids of the events that play it]} for one bank. Events (type 4: id, var-int count,
+    action ids) -> actions (type 3: id, u16 type, u32 target) -> containers -> sounds. A container's list of children
+    is found as a count followed by that many ids of objects in the same bank (OUR reading; it reached every sound in
+    the 15 banks checked)."""
+    o, c = 0, {}
+    while o + 8 <= len(d):
+        n = struct.unpack_from("<I", d, o + 4)[0]; c[d[o:o + 4]] = (o + 8, n); o += 8 + n
+    if b"HIRC" not in c: return {}
+    o, n = c[b"HIRC"]; end = min(len(d), o + n)
+    cnt = struct.unpack_from("<I", d, o)[0]; p = o + 4; objs = {}
+    for _ in range(cnt):
+        if p + 9 > end: break
+        t = d[p]; sz = struct.unpack_from("<I", d, p + 1)[0]
+        objs[struct.unpack_from("<I", d, p + 5)[0]] = (t, p + 5, sz); p += 5 + sz
+    ids = set(objs); kids, events, acts = {}, {}, {}
+    for oid, (t, q, sz) in objs.items():
+        try:
+            if t == 4:
+                v, r = 0, q + 4
+                while True:
+                    b = d[r]; r += 1; v = (v << 7) | (b & 0x7F)
+                    if not b & 0x80: break
+                if v <= 4096: events[oid] = list(struct.unpack_from("<%dI" % v, d, r))
+            elif t == 3:
+                acts[oid] = struct.unpack_from("<I", d, q + 6)[0]
+            elif t in (5, 6, 7, 9, 10, 11, 12, 13):
+                best = ()
+                for k in range(q + 4, q + sz - 4):
+                    m = struct.unpack_from("<I", d, k)[0]
+                    if len(best) < m <= 1000 and k + 4 + 4 * m <= q + sz:
+                        l = struct.unpack_from("<%dI" % m, d, k + 4)
+                        if all(x in ids for x in l): best = l
+                kids[oid] = best
+        except (struct.error, IndexError):
+            pass
+    out = {}
+    for e, al in events.items():
+        seen, todo = set(), [acts[a] for a in al if a in acts]
+        while todo:
+            i = todo.pop()
+            if i in seen or len(seen) > 20000: continue
+            seen.add(i)
+            if objs.get(i, (0,))[0] == 2: out.setdefault(i, []).append(e)
+            todo.extend(kids.get(i, ()))
+    return out
+
+
+def wem_link(d):
+    """(.392) the first 4 bytes of a Wwise sound file's 'hash' block (u32), or None"""
+    if d[:4] != b"RIFF" or d[8:12] != b"WAVE": return None
+    q = 12
+    while q + 8 <= len(d) and q < 4096:
+        t = d[q:q + 4]; sz = struct.unpack_from("<I", d, q + 4)[0]
+        if t == b"hash" and sz >= 4: return struct.unpack_from("<I", d, q + 8)[0]
+        if t == b"data": break
+        q += 8 + sz + (sz & 1)
+    return None
+
+
+def read_nvn2_unnamed(b):
+    """(.390, Star Fox) a file with no name and no header whose size is exactly a whole Switch 2 BC1 / BC7 texture
+    (every mip level). -> dict listing the sizes that fit, or None. Sizes alone can fit more than one; OUR reading."""
+    n, fits = len(b), []
+    if n < 1024: return None
+    for f, nm in ((0x84, "BC1"), (0x92, "BC7")):
+        for w in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
+            for h in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
+                if max(w, h) > 4 * min(w, h): continue
+                m = max(w, h).bit_length()
+                if sum(nvn2_level_size(max(1, w >> l), max(1, h >> l), NVN2_BPB[f])[0] for l in range(m)) == n:
+                    fits.append({"format_name": nm, "width": w, "height": h, "levels": m})
+    if not fits: return None
+    return {"_binary_format": "Switch 2 texture data? (no name)",
+            "_note": "This file's name wasn't found, so its .import record (size and format) isn't known. Its size is "
+                     "exactly that of a whole Switch 2 texture (every mip level) in the formats below; the ones we "
+                     "decoded this way were clean BC1 / BC7 textures: the extra 512x512 (or smaller) copy that a "
+                     "texture's record lists - e.g. a record's BC1 512x512 version gives exactly 177152 bytes. OUR reading.",
+            "size": n, "sizes_that_fit": fits}
+
+
+def read_nvn2_raw(b, versions):
+    """(.388) <source>.<n>.nvn_gen2.raw (Star Fox): headerless Switch 2 GPU texture data; what it is comes from the versions
+    in <source>.import, matched by size. OUR reading - see nvn2_core.h for the layout."""
+    out = {"_binary_format": "Switch 2 texture data (.nvn_gen2.raw)",
+           "_note": "Built texture data with no header: its size and format are in the texture's .import record. Matched "
+                    "by size against the versions that record lists (format code, width, height, mip levels); a file "
+                    "may hold every level (.0) or only the small ones. Opens in the texture viewer. OUR reading.",
+           "size": len(b)}
+    if versions is None:
+        out["_warning"] = "the texture's .import record wasn't found, so its size and format aren't known"
+        return out
+    out["versions_in_record"] = [{"format": "0x%02X" % f, "format_name": NVN2_FORMATS.get(f, NVN2_OTHER.get(f, "not known yet")),
+                                  "width": w, "height": h, "levels": m} for f, w, h, m in versions]
+    for f, w, h, m in versions:
+        if f not in NVN2_FORMATS: continue
+        for s0 in range(m):
+            tot = sum(nvn2_level_size(max(1, w >> l), max(1, h >> l), NVN2_BPB[f])[0] for l in range(s0, m))
+            if tot == len(b):
+                tw, th = max(1, w >> s0), max(1, h >> s0)
+                out.update({"format": "0x%02X" % f, "format_name": NVN2_FORMATS[f], "width": tw, "height": th,
+                            "levels": m - s0, "part": "all levels" if s0 == 0 else "the small levels only (from level %d)" % s0,
+                            "block_height": nvn2_level_size(tw, th, NVN2_BPB[f])[1]})
+                return out
+    out["_warning"] = "no version in the record fits this file's size (%s)" % (
+        "formats not known yet" if not any(f in NVN2_FORMATS for f, *_ in versions) else "layout not as expected")
+    return out
+
+
+def read_vipr(b):
+    """VIPR: Star Fox's asset records - what a file was built from (OUR reading; the format isn't documented)"""
+    ver = struct.unpack_from("<I", b, 4)[0]
+    paths = sorted({m.group(1).decode("latin1") for m in VZIP_PATH_RE.finditer(b)})
+    gards = [b[m.end():m.end() + 24].split(b"\0")[0].decode("latin1", "replace") for m in re.finditer(rb"GARD", b)]
+    gards = [g.lstrip("X\x00 ") for g in gards]
+    return {"_binary_format": "Asset record (VIPR)",
+            "_note": "One of the game's asset records (tag VIPR): it names the source files an asset came from. In it, "
+                     "'GARD' blocks with names ('default', 'vbin-2'...) - their contents aren't decoded. Each path's "
+                     "'archive_name' is the name the file would have in data.zip (FNV-1a 64 hash of the lower-case path). "
+                     "OUR reading.",
+            "version": ver, "blocks": [g for g in gards if g and all(32 <= ord(c) < 127 for c in g)],
+            **({"texture_versions": [{"format": "0x%02X" % f, "format_name": NVN2_FORMATS.get(f, NVN2_OTHER.get(f, "not known yet")),
+                                      "width": w, "height": h, "levels": m} for f, w, h, m in tv]}
+               if b"gpu-texture" in b and (tv := vipr_texture_versions(b)) else {}),
+            "paths": [{"path": p, "archive_name": "%016x" % fnv1a64(p.lower().encode("latin1"))} for p in paths]}
+
+
+def read_pak_index(f, total):
+    """f: open seekable file. -> dict(mount, version, compression, files=[(path, offset, usize, csize, method, enc, blocks)])"""
+    f.seek(total - 221); ft = f.read(221)
+    enc_index = ft[16]
+    magic, ver, io_, isz = struct.unpack_from("<IIqq", ft, 17)
+    if magic != UE_PAK_MAGIC: raise ValueError("no Unreal pak footer")
+    if ver < 10: raise ValueError("pak version %d (only 10 and 11 are read)" % ver)
+    comp = [ft[61 + 32 * i:93 + 32 * i].split(b"\0")[0].decode("ascii", "replace") for i in range(5)]
+    if enc_index: raise ValueError("the pak's index is encrypted (needs the game's AES key)")
+    f.seek(io_); b = f.read(isz)
+    mount, o = _ue_fstring(b, 0)
+    ne = struct.unpack_from("<i", b, o)[0]; o += 12
+    if struct.unpack_from("<I", b, o)[0]: o += 4 + 36
+    else: o += 4
+    if not struct.unpack_from("<I", b, o)[0]: raise ValueError("pak has no full directory index")
+    fdo, fds = struct.unpack_from("<qq", b, o + 4); o += 4 + 36
+    esz = struct.unpack_from("<i", b, o)[0]; o += 4; E = b[o:o + esz]
+    f.seek(fdo); d = f.read(fds)
+    nd = struct.unpack_from("<i", d, 0)[0]; p = 4; files = []
+    for _ in range(nd):
+        dn, p = _ue_fstring(d, p); nf = struct.unpack_from("<i", d, p)[0]; p += 4
+        for _ in range(nf):
+            fn, p = _ue_fstring(d, p); e = struct.unpack_from("<i", d, p)[0]; p += 4
+            if e < 0 or e + 4 > len(E): continue                   # (non-encoded entries: not met yet)
+            v = struct.unpack_from("<I", E, e)[0]; e += 4
+            cm, ce, bc = (v >> 23) & 0x3F, (v >> 22) & 1, (v >> 6) & 0xFFFF
+            def num(bit):
+                nonlocal e
+                if v & (1 << bit): x = struct.unpack_from("<I", E, e)[0]; e += 4
+                else: x = struct.unpack_from("<Q", E, e)[0]; e += 8
+                return x
+            off = num(31); us = num(30); cs = num(29) if cm else us
+            if cm and bc == 1 and not ce: bsz = [cs]
+            elif cm: bsz = list(struct.unpack_from("<%dI" % bc, E, e)) if e + 4 * bc <= len(E) else []
+            else: bsz = []
+            files.append(((dn + fn).lstrip("/"), off, us, cs, comp[cm - 1] if cm else "", ce, bc,
+                          bsz, (v & 0x3F) << 11))
+    return {"mount": mount, "version": ver, "compression": [c for c in comp if c], "entries": ne, "files": files}
+
+
+def pak_member(f, ent):
+    """bytes of an unencrypted pak member: a copy of its entry record comes first (53 bytes, plus the block
+    list when compressed); compressed members need Oodle (oodle_decompress)"""
+    path, off, us, cs, cm, enc, bc, bsz, bs = ent
+    if not cm:
+        f.seek(off + 53); return f.read(us)
+    if cm != "Oodle": raise ValueError("compression %s isn't supported" % cm)
+    if len(bsz) != bc: raise ValueError("block list missing")
+    p = off + 53 + 4 + 16 * bc; out = []; left = us
+    for z in bsz:
+        f.seek(p); raw = f.read(z); p += z
+        n = min(bs or us, left)
+        out.append(oodle_decompress(raw, n)); left -= n
+    return b"".join(out)
+
+
+# --- Oodle: ns2dig ships no Oodle code. If the user puts Epic/RAD's own oo2core_*_win64.dll next to ns2dig.py (it
+# comes with Unreal Engine and with several PC games), it is loaded and used; otherwise Oodle files are only listed.
+_oodle = None
+
+
+def oodle_find():
+    global _oodle
+    if _oodle is not None: return _oodle or None
+    import ctypes, glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    pats = ["oo2core_*_win64.dll", "oo2core_*.dll"] if os.name == "nt" else ["liboo2core*.so*", "oo2core*.so*"]
+    for d in (here, os.getcwd()):
+        for pat in pats:
+            for fn in sorted(glob.glob(os.path.join(d, pat)), reverse=True):
+                try:
+                    lib = ctypes.CDLL(fn)
+                    fnc = lib.OodleLZ_Decompress
+                    fnc.restype = ctypes.c_int64
+                    fnc.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p,
+                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int]
+                    _oodle = (fnc, os.path.basename(fn))
+                    return _oodle
+                except (OSError, AttributeError):
+                    continue
+    _oodle = False
+    return None
+
+
+def oodle_decompress(raw, n):
+    o = oodle_find()
+    if not o: raise ValueError("Oodle-compressed (put oo2core_9_win64.dll next to ns2dig.py to read it)")
+    import ctypes
+    dst = ctypes.create_string_buffer(n)
+    got = o[0](raw, len(raw), dst, n, 1, 0, 0, None, 0, None, None, None, 0, 3)
+    if got != n: raise ValueError("Oodle couldn't decompress a block (%d of %d bytes)" % (got, n))
+    return dst.raw
+
+
 def read_sarc(b):
     if b[:4] != b"SARC":
         raise ValueError("not a SARC archive (magic %r)" % b[:4])
@@ -452,6 +1234,25 @@ def demangle(s):
     return "::".join(parts) + ("()" if rest in ("", "v") else "(…)")
 
 
+def nso_plain(b):
+    """(.390) an NSO's .ro and .data segments, decompressed (b"" for a ZBIC one without the zbic package)"""
+    flags = struct.unpack_from("<I", b, 0xC)[0]
+    out = []
+    for i in (1, 2):
+        foff, _moff, size = struct.unpack_from("<III", b, 0x10 + i * 0x10)
+        csize = struct.unpack_from("<I", b, 0x60 + i * 4)[0]
+        raw = b[foff:foff + (csize if flags & (1 << i) else size)]
+        if not flags & (1 << i): out.append(raw)
+        elif raw[:4] == b"ZBIC":
+            try:
+                import zbic
+                out.append(zbic.decompress(bytes(raw)))
+            except ImportError:
+                pass
+        else: out.append(lz4_block_decompress(raw, size))
+    return b"\0".join(bytes(x) for x in out)
+
+
 def read_nso(b):
     """Decompress an NSO and describe it: header, module, build id, SDK/middleware, source files,
     exported/imported functions, readable strings."""
@@ -672,6 +1473,8 @@ def read_npdm(b):
 #               between = surface), bytes 1-2 material ids (MaterialTable.bin), the rest unknown
 #   e (edges):  9 bytes per voxel  - probably surface crossings on the voxel's 3 edges + their normals
 SPECIAL_EXTS = ("vgeob", "hgeob", "bphsh", "bflan", "bflyt", "bntx", "npdm", "bars", "bwav", "bnvib", "bfttf", "bfotf", "bfcpx", "bffnt", "bfres", "asb", "baev", "bfevfl", "bnsh", "sharcb", "bfsha", "gsh", "pck", "bphcl", "bphsc", "baglcube", "baglfila", "msbp", "bphhb", "baatn", "baroc", "baudc", "baacl", "bprojgfxbase", "bssprojgfxbase", "baglblm", "bagldof", "baglccr", "baglenv", "baglenvset", "baglsky", "baglshpp", "bgenv", "listing", "rsizetable", "bgapkginfo", "bgapkglist", "bgmsconf", "bptclconf", "bagst", "belnk", "bslnk", "bgsdw", "baglvolm", "baglmf", "bofx", "bushvt", "bin", "raw", "glsl", "hght", "norm", "mate", "extm", "tscb", "ainb", "ghost", "bcul", "bbox", "bgrd", "dapg", "pccg", "dalp", "dlpl", "dlpa", "dlpg", "dlpr", "bkls", "dcgm", "xtx", "sharc", "baatarc")
+SPECIAL_EXTS = set(SPECIAL_EXTS) | {"locres", "locmeta", "res", "icu", "brk", "dict", "nrm", "cfu", "spp", "ttf", "otf", "ufont"}   # (.384, Unreal)
+SPECIAL_EXTS = set(SPECIAL_EXTS) | {"mc", "flnt", "wbr", "buil", "buif", "bphhf", "bpheb", "bphnm", "bpvsts", "bklight", "skybin", "dat"}   # (.384, Ocarina of Time)
 SPECIAL_EXTS = set(SPECIAL_EXTS) | {"png", "jpg", "jpeg", "gif", "nacp", "cnmt"} | {"dat", "gswg", "bwr", "bkprmb", "bkprb", "bkprcb", "otf", "win", "tree3", "rs", "csv", "txt2"}   # (NSSR)
 VOXEL_FILES = ("info.bin", "vhead.bin", "vbody.bin", "ehead.bin", "ebody.bin", "materialtable.bin")
 # MaterialTable.bin (in the stage scenario folder): u16 version, u16 count, then count x 40-byte names.
@@ -932,12 +1735,19 @@ def _bfcpx_block(b, X, out):
         scale = struct.unpack_from("<f", b, E + 16)[0]
         nr, ro = struct.unpack_from("<II", b, E + 28)
         ro += X
-        cps, bad = [], False
+        cps, bad, excl = [], False, set()
         for i in range(min(nr, 4096)):
             if ro + i * 8 + 8 > len(b):
                 bad = True
                 break
             a, z = struct.unpack_from("<II", b, ro + i * 8)
+            if a & 0x80000000:      # a range left out (top bit set on its start): SMBW's AccountNameFont takes
+                a &= 0x7FFFFFFF     # 1-FFFF except U+0409 U+040A U+20A7 U+20AF - our reading of the layout
+                if a > z or z > 0x10FFFF:
+                    bad = True
+                    break
+                excl.update(range(a, z + 1))
+                continue
             if a > z or z > 0x10FFFF or len(cps) + (z - a) > 0x110000:
                 bad = True
                 break
@@ -946,8 +1756,13 @@ def _bfcpx_block(b, X, out):
             out["_warning"] = "character ranges of font %d don't fit the known layout" % k
             out["_first_bytes"] = b[:0x80].hex(" ")
             break
-        fonts.append({"font": name, "scale": round(scale, 3), "baseline_shift": shift,
-                      "characters": _cp_ranges(cps) if nr else "every character the font has (not taken by an earlier font)"})
+        if excl:
+            cps = [c for c in cps if c not in excl]
+        ent = {"font": name, "scale": round(scale, 3), "baseline_shift": shift,
+               "characters": _cp_ranges(cps) if nr else "every character the font has (not taken by an earlier font)"}
+        if excl:
+            ent["characters_left_out"] = _cp_ranges(sorted(excl))
+        fonts.append(ent)
     out["fonts"] = fonts
     return out
 
@@ -1986,6 +2801,405 @@ def read_bphcl(b):
     out["havok_sdk"] = hk.sdk
     out["full_data"] = _hk_clean(variants)
     return out
+
+def read_bffh(b):
+    """BFFH: Switch 2 UI resource container (.buil layouts, .buif): a type name and BFSI sections, one a string pool."""
+    tname = b[0x28:b.index(b"\0", 0x28)].decode("ascii", "replace")
+    n = struct.unpack_from("<I", b, 0x18)[0]
+    o = struct.unpack_from("<Q", b, 0x10)[0]
+    secs, strings = [], []
+    for _ in range(min(n, 64)):
+        if o + 0x28 > len(b) or b[o:o + 4] != b"BFSI":
+            break
+        nxt, size = struct.unpack_from("<II", b, o + 4)
+        doff = struct.unpack_from("<Q", b, o + 0x10)[0]
+        nm = b[o + 0x18:o + 0x28].split(b"\0")[0].decode("ascii", "replace")
+        sec = {"name": nm, "offset": "0x%X" % doff, "size": size}
+        if doff + 4 <= len(b) and nm != "StringPool":
+            tag = b[doff:doff + 4].split(b"\0")[0]
+            if tag and all(32 < c < 127 for c in tag):
+                sec["data_tag"] = tag.decode()
+        if nm == "StringPool":
+            strings = [x.decode("utf-8", "replace") for x in b[doff:doff + size].split(b"\0") if x]
+        secs.append(sec)
+        o += 0x28
+    return {"_binary_format": "BFFH UI resource (%s)" % tname,
+            "_note": "Switch 2 UI resource container: a type name (from the file) and its sections. The 'Default' "
+                     "section holds the data itself (a layout for .buil: panes, sizes, animations) - not decoded yet; "
+                     "'strings' are the names it uses (layout, pane and part names).",
+            "type": tname, "sections": secs, "strings": strings}
+
+
+def read_flnt(b):
+    """Ocarina of Time .flnt: three different layouts share the extension (Foliage/ImpostorInfo, Foliage/Placement,
+    Foliage/NodeTreeShootBranch) - OUR readings, told apart by their first numbers"""
+    v0 = struct.unpack_from("<I", b, 0)[0]
+    def named(o): return len(b) > o + 1 and 0 < b[o] < 0xFF and all(32 <= c < 127 for c in b[o + 1:o + 1 + min(b[o], 40)])
+    if v0 == 2 and named(0x10):
+        return read_flnt_impostor(b)            # Foliage/ImpostorInfo: names from 0x10
+    if 1 <= v0 < 64 and len(b) > 0x120 and named(0x20):
+        return read_flnt_placement(b)          # versions 1, 2 (.386), 8 (.387: InsideGanonCastle.Ornament), 4 with names (.396: LowTree)
+    if v0 == 4 and len(b) >= 0x20:
+        try:
+            return read_flnt_cells(b)
+        except ValueError:
+            pass
+    if 3 <= v0 < 64 and len(b) >= 0x20:
+        n = struct.unpack_from("<I", b, 4)[0]
+        return {"_binary_format": "Foliage data (.flnt version %d)" % v0,
+                "_note": "Version %d, a count of %d, then %d bytes of numbers with no names in them. A layout not "
+                         "seen before - not decoded yet." % (v0, n, len(b) - 0x20),
+                "_warning": "layout not decoded (only the version and count are shown)",
+                "version": v0, "count": n, "size": len(b)}
+    if len(b) >= 16 and (len(b) - 16) % 12 == 0:
+        return read_flnt_nodes(b)
+    return read_flnt_impostor(b)
+
+
+def read_flnt_placement(b):
+    """Foliage/Placement/Scene/*.flnt: where small plants / ornaments stand in a scene"""
+    n = struct.unpack_from("<I", b, 4)[0]
+    names, o = [], 0x20
+    while o + 0x100 <= len(b) and 0 < b[o] < 0xFF and all(32 <= c < 127 for c in b[o + 1:o + 1 + min(b[o], 40)]):
+        names.append(b[o + 1:o + 1 + b[o]].decode("utf-8", "replace")); o += 0x100
+    if not names or o + n * 64 > len(b): raise ValueError("%d placements don't fit the file" % n)
+    pos, mn, mx = [], [1e30] * 3, [-1e30] * 3
+    for k in range(n):
+        x, y, z, one = struct.unpack_from("<4f", b, o + k * 64)
+        for i, c in enumerate((x, y, z)): mn[i] = min(mn[i], c); mx[i] = max(mx[i], c)
+        if k < 200:
+            d = struct.unpack_from("<3f", b, o + k * 64 + 16); u = struct.unpack_from("<3f", b, o + k * 64 + 32)
+            pos.append([round(x, 3), round(y, 3), round(z, 3), [round(c, 3) for c in d], [round(c, 3) for c in u]])
+    rest = len(b) - (o + n * 64)
+    out = {"_binary_format": "Foliage placement (.flnt)",
+           "_note": "Where small plants or ornaments stand in a scene: the plant resource(s) used (names from the file) "
+                    "and one 64-byte record each. OUR reading: a position, then two directions (probably facing and "
+                    "up); the other numbers in each record%s are not decoded." % (
+                        (" and the %d bytes after the records (%.1f per plant)" % (rest, rest / n)) if rest and n else ""),
+           "resources": names, "count": n,
+           "bounds": {"min": [round(c, 3) for c in mn], "max": [round(c, 3) for c in mx]},
+           "placements_first_200": {"columns": ["x", "y", "z", "direction", "up"], "rows": pos}}
+    return out
+
+
+def read_flnt_cells(b):
+    """(.387) Foliage/Placement/Scene/*.flnt version 4 (Moss, Turf, Undergrowth...): plants on a grid of cells"""
+    n = struct.unpack_from("<I", b, 4)[0]
+    if not 0 < n < 1 << 20 or 0x20 + 8 * n + 4 > len(b): raise ValueError("cell count")
+    keys = struct.unpack_from("<%dI" % n, b, 0x20)
+    p = 0x20 + 4 * n
+    idx = struct.unpack_from("<%dI" % (n + 1), b, p); p += 4 * (n + 1)
+    tot = idx[-1]
+    if idx[0] != 0 or any(x > y for x, y in zip(idx, idx[1:])) or p + 12 * tot > len(b): raise ValueError("plant index")
+    rest = len(b) - (p + 12 * tot)
+    out = {"_binary_format": "Foliage cells (.flnt version 4)",
+           "_note": "Small plants (moss, turf, undergrowth...) on a grid of cells - which plant it is comes from the file "
+                    "name. OUR reading of the layout, which accounts for every byte: a header (version, cell count, six "
+                    "numbers), one 4-byte key per cell (three bytes that look like x/y/z grid positions around 128, and a "
+                    "fourth byte), a running count of plants per cell, then 12 bytes per plant%s. What the bytes of a "
+                    "plant mean (likely position inside the cell, direction, size) isn't worked out - they're shown "
+                    "as they are." % (" and one more number per cell" if rest == 4 * n else ""),
+           "version": 4, "cells": n, "plants": tot,
+           "header_numbers": [round(x, 5) for x in struct.unpack_from("<6f", b, 8)]}
+    extra = struct.unpack_from("<%dI" % n, b, p + 12 * tot) if rest == 4 * n else None
+    out["cells_first_200"] = {"columns": ["key bytes", "plants"] + (["value"] if extra else []),
+                              "rows": [[list(struct.pack("<I", keys[i])), idx[i + 1] - idx[i]] + ([extra[i]] if extra else [])
+                                       for i in range(min(n, 200))]}
+    out["plants_first_200"] = [b[p + 12 * k:p + 12 * k + 12].hex(" ") for k in range(min(tot, 200))]
+    if rest and rest != 4 * n:
+        out["_warning"] = "%d bytes after the plants aren't explained" % rest
+    return out
+
+
+def read_flnt_nodes(b):
+    """Foliage/NodeTreeShootBranch/*.flnt: a short header and 12-byte records - not understood"""
+    n = (len(b) - 16) // 12
+    f1, f2 = struct.unpack_from("<2f", b, 4)
+    return {"_binary_format": "Foliage node list (.flnt)",
+            "_note": "Found in Foliage/NodeTreeShootBranch: a 16-byte header (first bytes %s, then two numbers) and "
+                     "%d records of 12 bytes. What they mean isn't known - shown as they are." % (b[:4].hex(" "), n),
+            "header_numbers": [round(f1, 4), round(f2, 4)], "record_count": n,
+            "records_first_64": [b[16 + 12 * k:28 + 12 * k].hex(" ") for k in range(min(n, 64))]}
+
+
+def read_flnt_impostor(b):
+    """Foliage/ImpostorInfo/*.flnt (Ocarina of Time): which branch/plant resources a tree uses, plus per-branch data."""
+    ver, _z, nb, ni = struct.unpack_from("<4I", b, 0)
+    if not (0 < nb < 4096) or 0x10 + nb * 0x100 + nb * 16 > len(b):
+        raise ValueError("%d branch entries don't fit the file" % nb)
+    names = []
+    for k in range(nb):
+        o = 0x10 + k * 0x100
+        L = b[o]
+        names.append(b[o + 1:o + 1 + L].decode("utf-8", "replace"))
+    R = 0x10 + nb * 0x100
+    rng = [struct.unpack_from("<4I", b, R + k * 16) for k in range(nb)]
+    I = R + nb * 16
+    isz = (len(b) - I) // ni if ni else 0
+    out = {"_binary_format": "Foliage impostor info (.flnt)",
+           "_note": "Lists the branch / plant resources (Work/Foliage/ResShootBranch/*.gyml) a tree type is made "
+                    "from, each with a range of entries in a shared table. The file has no header tag; this is OUR "
+                    "reading. Each table entry is %d bytes (%d numbers) - shown, not explained: we don't know "
+                    "what they mean (some look like colours or directions)." % (isz, isz // 4),
+           "version": ver, "branch_count": nb, "entry_count": ni}
+    br = []
+    for k in range(nb):
+        st, cnt, fl = rng[k][:3]
+        e = {"resource": names[k], "first_entry": st, "entries": cnt, "flag": fl}
+        if isz == 80 and k < 64:
+            e["entries_data"] = [[round(x, 4) for x in struct.unpack_from("<20f", b, I + (st + j) * 80)]
+                                 for j in range(min(cnt, 4)) if st + j < ni]
+        br.append(e)
+    out["branches"] = br
+    if sum(r[1] for r in rng) != ni:
+        out["_warning"] = "branch entry counts add up to %d, not %d" % (sum(r[1] for r in rng), ni)
+    return out
+
+
+def read_wbr(b):
+    """Effect/Blur/*.wbr (Ocarina of Time): sword / spear swing trails, one per attack animation."""
+    n = struct.unpack_from("<I", b, 0)[0]
+    if not (0 < n < 100000) or 4 + n * 4 > len(b):
+        raise ValueError("bad entry count %d" % n)
+    offs = list(struct.unpack_from("<%dI" % n, b, 4)) + [len(b)]
+    out = {"_binary_format": "Weapon swing blur (.wbr)",
+           "_note": "The trail drawn behind a weapon during each attack animation. The file has no header tag; this is "
+                    "OUR reading: each entry is an animation name, the frames the trail shows (from-to) and the "
+                    "animation's frame count, then 12 numbers per frame (probably two or more points along the "
+                    "blade - not checked). 'first_frame' shows frame 0's numbers.",
+           "entry_count": n}
+    ents, bad = [], 0
+    for i in range(n):
+        o = offs[i]
+        nm = b[o:o + 64].split(b"\0")[0].decode("utf-8", "replace")
+        a, z, f = struct.unpack_from("<3I", b, o + 64)
+        if 76 + f * 48 != offs[i + 1] - o:
+            bad += 1
+        e = {"animation": nm, "trail_frames": [a, z], "frames": f}
+        if f and o + 76 + 48 <= len(b):
+            e["first_frame"] = [round(x, 4) for x in struct.unpack_from("<12f", b, o + 76)]
+        ents.append(e)
+    out["entries"] = ents
+    if bad:
+        out["_warning"] = "%d entries' sizes don't match 76 + 48 bytes per frame" % bad
+    return out
+
+
+def read_bklt(b):
+    """(.395) BKLT baked lights (Ocarina of Time Bake/Light/*.bklight): the lights a level's light baking used.
+    'BKLT', u32 version, then three counts and three runs of records from 0x14. OUR reading."""
+    ver, n1, n2, n3 = struct.unpack_from("<4I", b, 4)
+    if 0x14 + 28 * n1 + 52 * n2 + 60 * n3 != len(b):
+        raise ValueError("counts %d / %d / %d don't fit the file" % (n1, n2, n3))
+    f = lambda o, k: [round(x, 4) for x in struct.unpack_from("<%df" % k, b, o)]
+    P, S, A = 0x14, 0x14 + 28 * n1, 0x14 + 28 * n1 + 52 * n2
+    pts = [{"position": f(P + 28 * k, 3), "colour": f(P + 28 * k + 12, 3), "value": f(P + 28 * k + 24, 1)[0]} for k in range(n1)]
+    sps = []
+    for k in range(n2):
+        v = f(S + 52 * k, 13)
+        sps.append({"position": v[0:3], "direction": v[3:6], "colour": v[6:9], "cone_angle": v[10], "other_values": [v[9], v[11], v[12]]})
+    ars = []
+    for k in range(n3):
+        v = f(A + 60 * k, 15)
+        ars.append({"position": v[0:3], "direction": v[3:6], "second_direction": v[6:9], "other_values": v[9:15]})
+    out = {"_binary_format": "Baked lights (BKLT)",
+           "_note": "The lights a level's lighting was baked from. OUR reading of the layout, which accounts for every byte: "
+                    "'BKLT', version, three counts, then 28-byte records (point lights: position, colour as RGB times "
+                    "intensity, one more value), 52-byte records (spot lights: position, a unit direction, colour, a cone "
+                    "angle in degrees and three more values) and 60-byte records (position, two unit directions and six "
+                    "values - perhaps area or rectangle lights). Which light is which kind is our reading from the "
+                    "numbers; the 'value' fields aren't known.",
+           "version": ver, "point_lights": n1, "spot_lights": n2, "third_kind": n3,
+           "point_lights_first_100": pts[:100], "spot_lights_first_100": sps[:100], "third_kind_first_100": ars[:100]}
+    allp = [x["position"] for x in pts] + [x["position"] for x in sps] + [x["position"] for x in ars]
+    if allp:
+        out["bounds"] = {"min": [round(min(p[i] for p in allp), 3) for i in range(3)], "max": [round(max(p[i] for p in allp), 3) for i in range(3)]}
+    return out
+
+
+def read_ndve(b):
+    """(.395) NDVE (Ocarina of Time Movie/Ndve/*.dat): data for a movie. 0x28-byte header, then two sections whose
+    sizes are in the header; the first starts with an 'NDSR' tag, the second with a table. OUR reading."""
+    ver, fl = struct.unpack_from("<HH", b, 4)
+    z, s1, s2, cnt = struct.unpack_from("<4I", b, 8)
+    if 0x28 + s1 + s2 != len(b): raise ValueError("section sizes don't add up to the file size")
+    pairs = [(struct.unpack_from("<I", b, 0x18 + 8 * k)[0], round(struct.unpack_from("<f", b, 0x1C + 8 * k)[0], 5)) for k in range(min(cnt, 2))]
+    B = 0x28 + s1; n = struct.unpack_from("<I", b, B)[0]
+    out = {"_binary_format": "NDVE movie data",
+           "_note": "Found next to the game's movies (Movie/Ndve, one per video). OUR reading: a 0x28-byte header (tag, "
+                    "version, sizes of two sections, then %d pairs of a number and a value such as 1.3333 = 4:3 and 1.0) and "
+                    "two sections that exactly fill the file. The first starts with an 'NDSR' tag (in other files NDSR "
+                    "is a pack of GPU programs and data, probably the image upscaler) but isn't laid out like those packs; "
+                    "the second starts with a table of %d entries. What it's used for (perhaps per-video upscaling data) "
+                    "isn't known." % (cnt, n),
+           "version": ver, "header_flags": "0x%04X" % fl, "section_1_bytes": s1, "section_1_tag": b[0x28:0x2C].decode("latin1", "replace"),
+           "section_2_bytes": s2, "header_pairs": [["0x%08X" % a, v] for a, v in pairs]}
+    if 0 < n < 4096 and B + 16 + 16 * n <= len(b):
+        one, dstart, dsize = struct.unpack_from("<3I", b, B + 4)
+        out["section_2_table"] = {"entries": n, "data_start": dstart, "data_bytes": dsize, "value_after_count": one,
+                                  "columns": ["offset", "size", "value", "value"],
+                                  "rows": [list(struct.unpack_from("<4I", b, B + 16 + 16 * k)) for k in range(min(n, 200))]}
+    return out
+
+
+def read_bpvsts(b):
+    """(.395) Phive VolumeStats (Ocarina of Time .bpvsts): header only - the body is a packed stream not decoded."""
+    ox, oy, oz = struct.unpack_from("<3i", b, 0x14)
+    nx, ny, nz = struct.unpack_from("<3I", b, 0x20)
+    blocks = nx * ny * nz if nx * ny * nz < 1 << 20 else 0
+    return {"_binary_format": "Phive volume stats",
+            "_note": "Phive/VolumeStats: data over a 3D grid of the level (OUR reading of the header: a corner at %s and %d x "
+                     "%d x %d blocks). The body after the header is a packed stream of numbers (offsets, then bit-packed "
+                     "values) that isn't decoded; what the statistics are for (perhaps where the player and enemies can "
+                     "be, for the AI or the camera) isn't known." % ([ox, oy, oz], nx, ny, nz),
+            "grid_corner": [ox, oy, oz], "grid_blocks": [nx, ny, nz],
+            "header_values": [b[0x2C:0x30].hex(" ")] + list(struct.unpack_from("<3I", b, 0x30)) + [b[0x3C:0x40].hex(" ")],
+            "body_bytes": len(b) - 0x40, "blocks": blocks}
+
+
+def read_skybin(b):
+    """(.395) .skybin (Ocarina of Time Env/...genvb/res): headerless data - described, not decoded"""
+    pages = [b[i:i + 4096] for i in range(0, len(b), 4096)]
+    nz = sum(1 for p in pages if any(p))
+    zero = b.count(0)
+    return {"_binary_format": "Sky data (.skybin, no header)",
+            "_note": "Sky data from the environment archive, with no header or tag. It's laid out in 4 KB pages with long "
+                     "runs of zero bytes, which looks like GPU memory (perhaps precomputed sky / atmosphere "
+                     "lookup tables). Not decoded - its sizes and layout would have to come from the code that loads it.",
+            "size": len(b), "zero_bytes_percent": round(100.0 * zero / max(1, len(b)), 1),
+            "pages_of_4kb": len(pages), "pages_with_data": nz}
+
+
+def _hk_arr_count(hk, ti, addr, name):
+    """(.395) how many elements an hkArray member holds (0 if missing)"""
+    try: off, mt = _member(hk, hk.T.index(hk.body(ti)), name)
+    except (KeyError, ValueError): return 0
+    idx = struct.unpack_from("<I", hk.b, addr + off)[0]
+    return hk.items[idx][2] if 0 < idx < len(hk.items) else 0
+
+
+def read_bphnm(b):
+    """(.395) Phive v1 navigation mesh (Ocarina of Time .bphnm): a Havok AI nav mesh (hkaiNavMesh - the floor polygons
+    enemies and characters can walk on, edge by edge) and its cluster graph (hkaiClusterGraph - a coarse graph of
+    points for long-distance path finding), in a Havok tagfile."""
+    i = b.find(b"TAG0") - 4
+    if i < 0: raise ValueError("no Havok tagfile")
+    hk = HavokTagfile(b, i)
+    out = {"_binary_format": "Phive navigation mesh (Havok AI)",
+           "_note": "The walkable floor for path finding: Havok AI's hkaiNavMesh (polygons, each a run of edges; an edge "
+                    "with an opposite face joins two polygons, one without is a wall or a drop) and hkaiClusterGraph (a "
+                    "coarse graph of points over the mesh for long routes). Streaming sets join this piece to its "
+                    "neighbours (other X*_Z* tiles). Read through the file's own Havok type descriptions; the 3D view "
+                    "draws the polygons.",
+           "havok_sdk": hk.sdk}
+    for (ti, off, cnt) in hk.items:
+        if not ti or cnt != 1: continue
+        nm = hk.T[ti]["name"]; addr = hk.d0 + off
+        if nm == "hkaiNavMesh":
+            m = {"faces": _hk_arr_count(hk, ti, addr, "faces"), "edges": _hk_arr_count(hk, ti, addr, "edges"),
+                 "vertices": _hk_arr_count(hk, ti, addr, "vertices"),
+                 "links_to_neighbour_pieces": _hk_arr_count(hk, ti, addr, "streamingSets")}
+            for k in ("aabb", "erosionRadius", "up"):
+                try:
+                    o2, mt = _member(hk, hk.T.index(hk.body(ti)), k)
+                    v = _hk_value(hk, mt, addr + o2, 4)
+                    if k == "aabb" and isinstance(v, dict): v = {q: (w[:3] if isinstance(w, list) else w) for q, w in v.items()}
+                    if k == "up" and isinstance(v, list): v = v[:3]
+                    m[{"aabb": "bounds", "erosionRadius": "erosion_radius", "up": "up"}[k]] = v
+                except (KeyError, ValueError):
+                    pass
+            out["nav_mesh"] = m
+        elif nm == "hkaiClusterGraph":
+            out["cluster_graph"] = {"points": _hk_arr_count(hk, ti, addr, "positions"),
+                                    "nodes": _hk_arr_count(hk, ti, addr, "nodes"),
+                                    "edges": _hk_arr_count(hk, ti, addr, "edges")}
+    if "nav_mesh" not in out:
+        roots = [x for x in (_hk_value(hk, hk.items[1][0], hk.d0 + hk.items[1][1], 6) if len(hk.items) > 1 and hk.items[1][0] else []) or []] \
+            if hk.T[hk.items[1][0]]["name"] == "hkRootLevelContainer" else []
+        names = [r.get("name") for r in roots if isinstance(r, dict)] if isinstance(roots, list) else []
+        if names and all(isinstance(r, dict) and r.get("variant") is None for r in roots):
+            out["_binary_format"] = "Phive navigation mesh (empty template)"         # (.396) e.g. TemplateSingle
+            out["_note"] = ("A nav mesh file whose slots (%s) are all empty - a template the game fills in, so there is "
+                            "nothing to draw." % ", ".join(str(x) for x in names))
+            out["slots"] = names
+        else:
+            out["_warning"] = "no hkaiNavMesh object found"
+    return out
+
+
+def read_bphhf(b):
+    """Phive v1 ModelHeightField (Ocarina of Time water planes, bogs, quicksand): a grid of heights, no Havok part."""
+    w, h = struct.unpack_from("<II", b, 0x14)
+    hmax, hmin, hx, hz = struct.unpack_from("<4f", b, 0x1C)
+    if not (0 < w < 4096 and 0 < h < 4096) or 0x30 + w * h * 8 > len(b):
+        raise ValueError("height field grid %d x %d doesn't fit the file" % (w, h))
+    out = {"_binary_format": "Phive height field (water / bog / sand surface)",
+           "_note": "A surface stored as a grid of heights rather than triangles (water planes, poison bogs, quicksand). "
+                    "OUR reading of the layout: the grid is centred on the actor and spans +-half_size_x by "
+                    "+-half_size_z; each cell's first value is a height between height_min and height_max (0 = min, "
+                    "65535 = max) and its 4th value 128 means 'no surface here'. The map draws '.' for no surface "
+                    "and 0-9 from the lowest to the highest surface cell. The cells' 2nd/3rd values (always 7FFF so far) and the bytes after the "
+                    "grid are not decoded.",
+           "columns": w, "rows": h, "half_size_x": round(hx, 4), "half_size_z": round(hz, 4),
+           "cell_size": round(2 * hx / (w - 1), 4) if w > 1 else None,
+           "height_min": round(hmin, 4), "height_max": round(hmax, 4)}
+    cells = [struct.unpack_from("<4H", b, 0x30 + i * 8) for i in range(w * h)]
+    on = [c for c in cells if not (c[3] & 0x80)]
+    out["cells_with_surface"] = len(on)
+    out["cells_without_surface"] = len(cells) - len(on)
+    if on:
+        lo, hi = min(c[0] for c in on), max(c[0] for c in on)
+        f = lambda v: round(hmin + (hmax - hmin) * v / 65535.0, 3)
+        out["surface_heights"] = {"lowest": f(lo), "highest": f(hi)}
+    if w <= 200:
+        lo, hi = (min(c[0] for c in on), max(c[0] for c in on)) if on else (0, 0)
+        def ch(c):
+            if c[3] & 0x80: return "."
+            return str(min(9, int(10 * (c[0] - lo) / (hi - lo + 1.0))))
+        out["map"] = ["".join(ch(cells[y * w + x]) for x in range(w)) for y in range(h)][:500]
+    else:
+        out["map"] = "(grid wider than 200 cells - not drawn)"
+    rest = len(b) - (0x30 + w * h * 8)
+    if rest > 0:
+        out["undecoded_bytes_after_grid"] = rest
+    return out
+
+
+def read_bpheb(b):
+    """Phive v6 ElasticBody (Ocarina of Time spider webs): particles joined by springs, no Havok part."""
+    np_, ne, n3 = struct.unpack_from("<III", b, 0x18)
+    P = 0x94
+    if not (0 < np_ < 1 << 20) or P + np_ * 32 + ne * 4 > len(b):
+        raise ValueError("elastic body counts %d/%d don't fit the file" % (np_, ne))
+    out = {"_binary_format": "Phive elastic body (soft net / web)",
+           "_note": "A soft object simulated as particles joined by springs (spider webs that sag and tear). OUR "
+                    "reading: 'particles' are 32 bytes each - position x,y,z, a direction (always straight down so "
+                    "far), a value we don't know (0..1, maybe mass or stiffness) and a 0/1 flag (maybe 'pinned'); "
+                    "'springs' are pairs of particle numbers. The third count (%d) and the data after the springs "
+                    "are not decoded." % n3,
+           "particle_count": np_, "spring_count": ne}
+    parts = []
+    mn, mx = [1e30] * 3, [-1e30] * 3
+    flags = {}
+    for k in range(np_):
+        x, y, z, dx, dy, dz, v, fl = struct.unpack_from("<7fI", b, P + k * 32)
+        for i, c in enumerate((x, y, z)):
+            mn[i] = min(mn[i], c); mx[i] = max(mx[i], c)
+        flags[fl] = flags.get(fl, 0) + 1
+        if k < 200:
+            parts.append([round(x, 3), round(y, 3), round(z, 3), round(v, 3), fl])
+    out["bounds"] = {"min": [round(c, 3) for c in mn], "max": [round(c, 3) for c in mx]}
+    out["particle_flags"] = {str(k): v for k, v in sorted(flags.items())}
+    out["particles_first_200"] = {"columns": ["x", "y", "z", "value", "flag"], "rows": parts}
+    E = P + np_ * 32
+    sp = [list(struct.unpack_from("<HH", b, E + k * 4)) for k in range(min(ne, 200))]
+    bad = sum(1 for k in range(ne) if max(struct.unpack_from("<HH", b, E + k * 4)) >= np_)
+    if bad:
+        out["_warning"] = "%d springs name a particle number past the end" % bad
+    out["springs_first_200"] = sp
+    out["undecoded_bytes_after_springs"] = len(b) - (E + ne * 4)
+    return out
+
 
 def read_bphsh(b):
     if b[:6] != b"Phive\0":
@@ -5105,7 +6319,7 @@ def identify_nssr(label, blob, ext, name):
     if ext == "bkprmb" and len(blob) >= 0x2C: return read_probe_meta(blob)
     if ext in ("bkprb", "bkprcb") and len(blob) >= 0x44: return read_probe_block(blob, ext)
     if blob[:4] == b"NFIB" and len(blob) >= 0xA8: return read_nfib(blob)
-    if blob[:4] == b"OTTO" and ext in ("otf", "ttf"): return read_opentype(blob)
+    if blob[:4] in (b"OTTO", b"\x00\x01\x00\x00", b"true") and ext in ("otf", "ttf", "ufont"): return read_opentype(blob)
     if "/voicetext/" in low:
         if ext == "listing" or (ext != "csv" and text_of(blob) is not None):   # folder listings and plain text: as usual
             return None
@@ -5275,6 +6489,72 @@ def identify_special(label, blob, head):
     """-> JSON dict for formats recognised by name and contents, or None"""
     ext = _ext(label)
     name = label.rsplit("/", 1)[-1].lower()
+    if blob is not None and blob[:16] == LOCRES_MAGIC:
+        try:
+            return read_locres(blob)
+        except Exception as e:
+            return {"_binary_format": "Unreal localised text (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:16] == LOCMETA_MAGIC:
+        try:
+            return read_locmeta(blob)
+        except Exception as e:
+            return {"_binary_format": "Unreal localisation info (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and len(blob) >= 20 and blob[2:4] == b"\xda\x27" and all(32 <= c < 127 for c in blob[12:16]):
+        return {"_binary_format": "ICU data (%s)" % blob[12:16].decode("latin1"),
+                "_note": "Unicode / language data of the ICU library that Unreal Engine uses (locale names, dates, "
+                         "line breaking...). The same in every game with this ICU version; not unpacked further.",
+                "icu_format": blob[12:16].decode("latin1"), "format_version": list(blob[16:20])}
+    if blob is not None and blob[4:8] == b"ftyp":
+        try:
+            return read_mp4(blob)
+        except Exception as e:
+            return {"_binary_format": "MP4 video (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and name == "assetregistry.bin":
+        return {"_binary_format": "Unreal asset registry",
+                "_note": "Unreal Engine's index of the game's assets (each asset's class, tags and dependencies). "
+                         "Identified by its name; not decoded yet."}
+    if blob is not None and name == "tessellationtable.bin":
+        return {"_binary_format": "Unreal Engine tessellation table",
+                "_note": "Engine data from Engine/Content/Renderer: precomputed patterns the renderer uses to split "
+                         "triangles finer (Unreal Engine 5's Nanite tessellation). It comes with the engine, not the "
+                         "game - the same in every game on this engine version. Identified by its name and folder; "
+                         "the contents aren't decoded."}
+    if blob is not None and blob[:4] == b"BKHD":
+        try:
+            r = read_wwise_bank(blob); r.pop("_embedded", None); return r
+        except Exception as e:
+            return {"_binary_format": "Wwise sound bank (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:4] == b"RIFF" and blob[8:12] == b"WAVE" and len(blob) > 24 and struct.unpack_from("<H", blob, 20)[0] in WWISE_CODECS:
+        try:
+            return read_wwise_riff(blob)
+        except Exception as e:
+            return {"_binary_format": "Wwise audio (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:4] == b"VIPR":
+        try:
+            return read_vipr(blob)
+        except Exception as e:
+            return {"_binary_format": "Asset record VIPR (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:4] == b"MCPK":
+        return {"_binary_format": "MeshCodec-compressed model (.bfres.mc, MCPK)",
+                "_note": "A BFRES model whose mesh data is packed with Nintendo's MeshCodec (zstd plus custom index and "
+                         "vertex encodings; Tears of the Kingdom uses it too). ns2dig does not unpack it. To decode these "
+                         "files yourself, see dt-12345's MeshCodec: https://github.com/dt-12345/MeshCodec (GPL-2.0).",
+                "_first_bytes": bytes(blob[:32]).hex(" ")}
+    if blob is not None and blob[:4] == b"BFFH":
+        try:
+            return read_bffh(blob)
+        except Exception as e:
+            return {"_binary_format": "BFFH UI resource (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and ext == "flnt" and len(blob) >= 16:
+        try:
+            return read_flnt(blob)
+        except Exception as e:
+            return {"_binary_format": "Foliage impostor info (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and ext == "wbr" and len(blob) >= 8:
+        try:
+            return read_wbr(blob)
+        except Exception as e:
+            return {"_binary_format": "Weapon swing blur (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
     if blob is not None and blob[:5] == b"VGEOB" and len(blob) >= 9:
         return read_vgeob(blob)
     if blob is not None and blob[:5] == b"HGEOB":
@@ -5339,6 +6619,27 @@ def identify_special(label, blob, head):
             return read_bphsc(blob)
         except Exception as e:
             return {"_binary_format": "Phive v2 (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:6] == b"Phive\0" and ext == "bphhf":
+        return read_bphhf(blob)
+    if blob is not None and blob[:6] == b"Phive\0" and ext == "bpheb":
+        return read_bpheb(blob)
+    if blob is not None and blob[:6] == b"Phive\0" and ext == "bpvsts":    # (.395)
+        try:
+            return read_bpvsts(blob)
+        except Exception as e:
+            return {"_binary_format": "Phive volume stats (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and blob[:4] in (b"BKLT", b"NDVE"):                   # (.395)
+        try:
+            return (read_bklt if blob[:4] == b"BKLT" else read_ndve)(blob)
+        except Exception as e:
+            return {"_binary_format": "%s (couldn't be read: %s)" % (blob[:4].decode(), e), "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and ext == "skybin":                                  # (.395)
+        return read_skybin(blob)
+    if blob is not None and blob[:6] == b"Phive\0" and ext == "bphnm":     # (.395)
+        try:
+            return read_bphnm(blob)
+        except Exception as e:
+            return {"_binary_format": "Phive navigation mesh (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
     if blob is not None and blob[:6] == b"Phive\0":
         return read_bphsh(blob)
     if blob is not None and blob[:4] in (b"AATN", b"AROC", b"AUDC", b"AACL") and blob[4:6] == b"\xff\xfe":
@@ -5507,7 +6808,9 @@ def kind_of(head):
     n = 0
     while n < min(4, len(head)) and (48 <= head[n] <= 57 or 65 <= head[n] <= 90 or 97 <= head[n] <= 122):
         n += 1
-    if n >= 2:
+    if n >= 4 or (n >= 2 and n < len(head) and head[n] == 0):
+        # (.385) a 2-3 letter label only when a 0 byte ends it ("UIL\0"): data that merely starts with two letters
+        # (Star Fox: IJ, Mk, hBhA...) isn't a format of its own
         # 4 letters at most: the bytes after a label are usually numbers (version, size...) that can
         # look like letters, which used to split one format into many (VGEOBI, VGEOB5t, ...)
         return head[:n].decode("ascii")
@@ -5535,13 +6838,28 @@ class Dumper:
         self.written = 0
         self.labels = []        # every game path seen (for naming RESTBL hashes)
         self.restbls = []       # (label, blob) to name at the end
+        self.wem_streams = []   # (.393) (link, archive label, file name) of every Wwise sound file stored on its own
+        self.wem_info = {}      # (.392) label of a VZIP sound file -> its bank(s) and Wwise source id
+        self.same_as = {}       # (.391) label of an unnamed VZIP file -> the named file it's a copy of
+        self.unnamed_kinds = {} # (.390) type -> how many VZIP files of that type have no name
+        self.unknown_files = [] # (.389) (label, size, first bytes) of every file with no recognised header
 
     def count(self, k, n=1):
         self.stats[k] = self.stats.get(k, 0) + n
+        if getattr(self, "_unnamed_cur", False):         # (.390) the first type counted for an unnamed VZIP file
+            self._unnamed_cur = False
+            self.unnamed_kinds[k] = self.unnamed_kinds.get(k, 0) + 1
 
     # --- output: one JSON file per game file ---
     def entry(self, label, obj):
         self.labels.append(label)
+        if label in self.wem_info and isinstance(obj, dict):   # (.392) a Wwise sound file: its bank and source id
+            obj = {**self.wem_info[label], **obj}
+        if label in self.same_as and isinstance(obj, dict):    # (.391) an unnamed file that is a copy of a named one
+            obj = {"same_as": self.same_as[label],
+                   "same_as_note": "This file has no name of its own, but its contents are exactly those of this named "
+                                   "file (the game stores some files twice, under a second hash we can't name).",
+                   **obj}
         parts = [_BAD.sub("_", x).rstrip(" .") or "_" for x in label.split("/") if x not in ("", ".", "..")]
         target = long_path(os.path.join(self.out_root, *parts) + ".json")
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -5561,6 +6879,8 @@ class Dumper:
             if parts[-1].lower() == "zs" and len(parts) > 2: ext = "." + parts[-2] + ".zs"
         e = self.exts.setdefault(ckind, {}).setdefault(ext.lower(), [0, label])
         e[0] += 1
+        if ckind == "unknown (no recognised header)":     # (.389) every one, for _unrecognised_files.txt
+            self.unknown_files.append((label, size, head[:16].hex(" ")))
         info = {"_binary_format": kind, "_first_bytes": head[:16].hex(" ")}
         if size is not None: info["_size"] = size
         if zstd: info["_zstd_compressed"] = True
@@ -5753,6 +7073,9 @@ class Dumper:
         except MemoryError:
             info = {"_binary_format": "%s (couldn't be read: ran out of memory - layout not understood)" % _ext(label),
                     "_first_bytes": bytes(head[:16]).hex(" ")}
+        except Exception as e:      # (.384) one unreadable member no longer skips the whole archive around it
+            info = {"_binary_format": "%s (couldn't be read: %s: %s)" % (_ext(label) or "file", type(e).__name__, e),
+                    "_first_bytes": bytes(head[:16]).hex(" ")}
         if info is not None:
             bf = info["_binary_format"]
             key = "fonts (Nintendo obfuscated)" if "obfuscated" in bf and "font" in bf else bf.split(" (")[0]
@@ -5814,6 +7137,406 @@ class Dumper:
                 return
             self.note_binary(label, kind, len(blob), blob, False)
 
+    def handle_vzip(self, path, label):
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            ents = read_vzip_index(f)
+            phys, note = vzip_layout(f, size, ents)
+            try:
+                import lz4.block  # noqa: F401
+                fast = True
+            except ImportError:
+                fast = False
+            info = {"_binary_format": "VZIP archive (LZ4, hashed names)",
+                    "_note": "A game archive: an index of %d files at the start, then an ordinary ZIP64 holding the "
+                             "data. Files have no real names - only 16-digit hashes - so they're shown by those and "
+                             "by what they turn out to be. %d are LZ4-compressed (64 KB pieces), the rest stored. "
+                             "OUR reading of the layout, from samples of the file." % (len(ents), sum(e["lz4"] for e in ents)),
+                    "_size": size, "file_count": len(ents),
+                    "stored_bytes": sum(e["stored"] for e in ents), "unpacked_bytes": sum(e["size"] for e in ents)}
+            if note: info["_warning" if "couldn't" in note or "neither" in note else "layout_note"] = note
+            if not fast:
+                info["speed_note"] = "The lz4 package isn't installed, so a slow built-in decoder is used. For a much " \
+                                     "faster scan run:  py -3 -m pip install lz4"
+                print("  %s: %d files - LZ4 without the lz4 package is slow; run  py -3 -m pip install lz4" % (label, len(ents)), flush=True)
+            # names: each file is named by the FNV-1a 64 hash of its lower-case path (found from the paths inside
+            # VIPR records). A first pass over the small files collects every 'data/...' path and keeps those whose
+            # hash is a file here.
+            # (.388) by number: the archive writes the hex WITHOUT leading zeros (096436c485b1170b is stored as
+            # 96436c485b1170b), so matching the text missed about one file in 16
+            byname = {}
+            for e in ents:
+                try: byname[int(e["name"], 16)] = e
+                except ValueError: pass
+            t0 = time.time()
+            names = {h: q for h, q in self.vzip_names().items() if h in byname}     # (.390) named once for all archives
+            akey = os.path.normcase(os.path.abspath(path))
+            for e in ents:
+                try: k = int(e["name"], 16)
+                except ValueError: continue
+                if k in names: e["path"] = names[k]
+            info["named_files"] = len(names)
+            info["naming_note"] = ("%d of %d files got their real path back: the archive names each file by the FNV-1a "
+                                   "64-bit hash of its lower-case path, and these paths were found written inside the "
+                                   "game's own files (every file of every VZIP archive and the program files are "
+                                   "searched), plus the endings the game uses, learned from the names found (.390). "
+                                   "The rest keep their hash. OUR finding." % (len(names), len(ents)))
+            print("  %s: %d of %d files named (%.0f s)" % (label, len(names), len(ents), time.time() - t0), flush=True)
+            info["files"] = [{"name": e["name"], **({"path": e["path"]} if "path" in e else {}), "size": e["size"], **({"stored": e["stored"]} if e["lz4"] else {})} for e in ents]
+            self.entry(label, info)
+            self.count("VZIP archives (opened as folders)")
+            self.labels.append(label)
+            for e in sorted(ents, key=lambda e: e["offset"]):
+                lab = label + "/" + (e.get("path") or e["name"])
+                self._unnamed_cur = not e.get("path")           # (.390) count what the unnamed files are
+                same = None
+                if not e.get("path"):
+                    try: same = self._vzip_copy.get((akey, int(e["name"], 16)))
+                    except ValueError: pass
+                    if same:                                     # (.391) a copy of a named file
+                        self._unnamed_cur = False; self.unnamed_copies = getattr(self, "unnamed_copies", 0) + 1
+                        self.same_as[lab] = same
+                try: wi = self._wem_info.get((akey, int(e["name"], 16)))
+                except (ValueError, AttributeError): wi = None
+                if wi: self.wem_info[lab] = wi
+                be = getattr(self, "_bank_events", {}).get((akey, e["name"].lower()))
+                if be:                                           # (.392) a bank: the events whose sounds it holds
+                    nm = sorted(x for x in be if not x.startswith("#"))
+                    self.wem_info[lab] = {"events": nm + [x for x in be if x.startswith("#")][:2000 - len(nm)],
+                                          "events_note": "Events that play this bank's sounds; a name was found for %d of %d "
+                                                         "(Wwise ids are FNV-1 hashes of names, matched against the words in "
+                                                         "the game's files; the rest show as #id). OUR finding." % (len(nm), len(be))}
+                if e["size"] > MAX_FULL_READ:
+                    self.note_binary(lab, "too large, skipped", e["size"], b"", False); continue
+                try:
+                    f.seek(phys(e["offset"])); d = f.read(e["stored"])
+                    data = vzip_lz4(d, e["size"]) if e["lz4"] else d[:e["size"]]
+                except Exception as ex:
+                    self.problem(lab, "VZIP member: %s" % ex); continue
+                if data[:4] == b"RIFF" and not e.get("path"):     # (.393) for the player: a bank's sound -> its own file
+                    lk = wem_link(data)
+                    if lk is not None: self.wem_streams.append((lk, label, e["name"]))
+                p = e.get("path") or ""
+                mm = re.match(r"(.+)\.\d+\.nvn_gen2\.raw$", p)
+                if mm:                                           # (.388) Switch 2 texture data
+                    info = read_nvn2_raw(data, getattr(self, "_vzip_tex", {}).get(mm.group(1)))
+                    self.entry(lab, info); self.count(info["_binary_format"])
+                    continue
+                if kind_of(data[:16]).startswith("unknown ("):
+                    try: mesh = read_raw_mesh(data)
+                    except Exception: mesh = None
+                    if mesh:                                     # (.389) headerless mesh buffer
+                        self.entry(lab, mesh); self.count(mesh["_binary_format"]); continue
+                    if not e.get("path"):
+                        tex = read_nvn2_unnamed(data)
+                        if tex:                                  # (.390) unnamed Switch 2 texture data
+                            self.entry(lab, tex); self.count(tex["_binary_format"]); continue
+                self.handle_blob(lab, data)
+            self._unnamed_cur = False
+
+    def vzip_candidates(self):
+        """(.386) every path-like string written in any file of any VZIP archive of the game (all of them, so the base's
+        files can be named from the update's and back) - collected once per scan"""
+        if getattr(self, "_vzip_cands", None) is not None: return self._vzip_cands
+        cands = set()
+        self._vzip_tex = {}
+        arcs = []
+        for p in getattr(self, "all_paths", []):
+            if not p.lower().endswith(".zip"): continue
+            try:
+                with open(p, "rb") as f:
+                    if f.read(4) == b"VZIP": arcs.append(p)
+            except OSError:
+                pass
+        self._vzip_allhash = set()
+        self._ww_tokens = set()
+        self._bnk_ids = {}
+        # (.390) paths written in the game's program files (exefs: main, subsdk...) - code often names the files it loads
+        for p in getattr(self, "all_paths", []):
+            pp = p.replace(os.sep, "/").lower()
+            if "/exefs/" not in pp or pp.endswith((".npdm", ".json")): continue
+            try:
+                if os.path.getsize(p) > 512 * 1024 * 1024: continue
+                with open(p, "rb") as f: b = f.read()
+                if b[:4] != b"NSO0": continue
+                n0 = len(cands); d = nso_plain(b)
+                for m in VZIP_PATH_RE.finditer(d): cands.add(m.group(1).decode("latin1"))
+                for m in WW_TOKEN_RE.finditer(d): self._ww_tokens.add(m.group().decode("latin1"))   # (.392) event names?
+                for m in VZIP_ANYPATH_RE.finditer(d): cands.add(m.group(1).decode("latin1"))
+                k = max(pp.rfind("/base/"), pp.rfind("/updates/"), pp.rfind("/dlc/"))
+                print("  looking for file names in the program file %s: %d paths found" % (p.replace(os.sep, "/")[k + 1:], len(cands) - n0), flush=True)
+            except Exception as ex:
+                print("  (couldn't search the program file %s: %s)" % (os.path.basename(p), ex), flush=True)
+        self._vzip_md5 = {}
+        self._wwise_links, self._wem_link = {}, {}          # (.392) bank link -> sounds; (archive, name) -> a file's link
+        self._ww_events, self._bank_events = set(), {}   # (.392) event ids; words that may be their names
+        for p in arcs:
+            t0 = time.time(); n0 = len(cands); akey = os.path.normcase(os.path.abspath(p))
+            pp = p.replace(os.sep, "/"); k = max(pp.rfind("/base/"), pp.rfind("/updates/"), pp.rfind("/dlc/"))
+            print("  looking for file names in every file of %s ..." % (pp[k + 1:] if k >= 0 else os.path.basename(pp)), flush=True)
+            try:
+                size = os.path.getsize(p)
+                with open(p, "rb") as f:
+                    ents = read_vzip_index(f)
+                    for e in ents:
+                        try: self._vzip_allhash.add(int(e["name"], 16))
+                        except ValueError: pass
+                    phys, _note = vzip_layout(f, size, ents)
+                    for e in sorted(ents, key=lambda e: e["offset"]):
+                        if e["size"] > MAX_FULL_READ: continue
+                        try:
+                            f.seek(phys(e["offset"])); d = f.read(e["stored"])
+                            d = vzip_lz4(d, e["size"]) if e["lz4"] else d[:e["size"]]
+                        except Exception:
+                            continue
+                        try: self._vzip_md5[(akey, int(e["name"], 16))] = hashlib.md5(d).digest()   # (.391) to find copies
+                        except ValueError: pass
+                        if d[:4] == b"BKHD":                         # (.392) which sounds each bank uses, and the events
+                            try:
+                                try: self._bnk_ids[int(e["name"], 16)] = struct.unpack_from("<II", d, 12)   # (.393) bank id, language id
+                                except (ValueError, struct.error): pass
+                                evs = wwise_bank_events(d)
+                                for v in evs.values(): self._ww_events.update(v)
+                                bev = set()
+                                for link, sid, st, oid in wwise_bank_sources(d):
+                                    self._wwise_links.setdefault(link, []).append((akey, e["name"], sid, st, oid, tuple(evs.get(oid, ()))))
+                                    bev.update(evs.get(oid, ()))
+                                self._bank_events[(akey, e["name"].lower())] = sorted(bev)
+                            except Exception: pass
+                        elif d[:1] in (b"{", b"[", b"<") or (d[:64].isascii() and b"\0" not in d[:64]):
+                            for m in WW_TOKEN_RE.finditer(d): self._ww_tokens.add(m.group().decode("latin1"))
+                        elif d[:4] == b"RIFF":
+                            lk = wem_link(d)
+                            if lk is not None:
+                                try: self._wem_link[(akey, int(e["name"], 16))] = lk
+                                except ValueError: pass
+                        if d[:4] == b"VIPR" and b"gpu-texture" in d:      # (.388) texture records, by their .import path
+                            for m in VZIP_PATH_RE.finditer(d):
+                                q = m.group(1).decode("latin1").lower()
+                                if q.endswith(".import"): self._vzip_tex[q[:-7]] = vipr_texture_versions(d)
+                        if b"/" not in d: continue
+                        for m in VZIP_PATH_RE.finditer(d): cands.add(m.group(1).decode("latin1"))
+                        for m in VZIP_ANYPATH_RE.finditer(d): cands.add(m.group(1).decode("latin1"))
+            except Exception as ex:
+                print("    (couldn't search it: %s)" % ex, flush=True)
+            print("    %d paths found (%.0f s)" % (len(cands) - n0, time.time() - t0), flush=True)
+        self._vzip_cands = cands
+        return cands
+
+    def vzip_names(self):
+        """(.390) hash -> path for every VZIP archive of the game at once: the paths found in the game's files (and their
+        usual variants), then the endings the game really uses, learned from the files named so far (e.g.
+        'x.png' + '.0.nvn_gen2.raw') and tried on every other path of the same kind. OUR method."""
+        if getattr(self, "_vzip_names", None) is not None: return self._vzip_names
+        cands = self.vzip_candidates()
+        allh = self._vzip_allhash
+        t0 = time.time()
+        names, state = {}, {}               # state: source path -> its hash (to add endings to)
+        for c in cands:
+            for v in vzip_path_variants(c):
+                h = fnv1a64(v.encode("latin1"))
+                if h in allh and h not in names: names[h] = v
+                if not v.endswith((".nvn_gen2.raw", ".import")): state[v] = h
+        print("  %d file names from the paths found (%.0f s)" % (len(names), time.time() - t0), flush=True)
+        try:
+            import numpy as np
+            allh_arr = np.array(sorted(allh), dtype=np.uint64)
+        except ImportError:
+            np = None
+            print("  (numpy isn't installed, so trying the learned endings is slow; for a faster scan run  "
+                  "py -3 -m pip install numpy)", flush=True)
+
+        def ext_of(q):
+            t = q.rsplit("/", 1)[-1]
+            return t.rsplit(".", 1)[-1] if "." in t else ""
+        tried = {}                          # (ending, kind) -> how many of that kind's paths it was tried on already
+        for rnd in (1, 2, 3):
+            t0 = time.time()
+            learned = {}                     # ending -> {source kind: count}
+            for q in names.values():
+                for i in range(1, len(q)):
+                    if q[i] in "._-" and q[:i] in state:
+                        x = q[i:]
+                        if len(x) <= 64 and "/" not in x:
+                            k = learned.setdefault(x, {}); e = ext_of(q[:i]); k[e] = k.get(e, 0) + 1
+            by_ext = {"*": list(state)}                       # "*": every path, for endings seen on several kinds
+            for v in state: by_ext.setdefault(ext_of(v), []).append(v)
+            before = len(names); n_end = 0; arr_cache = {}
+            for x, kinds in learned.items():
+                if sum(kinds.values()) < 2: continue        # an ending seen once may be a one-off name, not a rule
+                exts = ["*"] if len(kinds) >= 2 else list(kinds)
+                for e in exts:
+                    done = tried.get((x, e), 0)
+                    srcs = by_ext.get(e, [])[done:]               # paths kept in the order they were found, so only new ones
+                    tried[(x, e)] = done + len(srcs)
+                    if not srcs: continue
+                    n_end += 1
+                    xb = x.encode("latin1", "replace")
+                    if np is not None:
+                        if e not in arr_cache: arr_cache[e] = np.array([state[v] for v in by_ext[e]], dtype=np.uint64)
+                        hs = arr_cache[e][done:]
+                        with np.errstate(over="ignore"):
+                            for c in xb: hs = (hs ^ np.uint64(c)) * np.uint64(0x100000001B3)
+                        for j in np.nonzero(np.isin(hs, allh_arr))[0]:
+                            h = int(hs[j])
+                            if h not in names: names[h] = srcs[j] + x
+                    else:
+                        for v in srcs:
+                            h = state[v]
+                            for c in xb: h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+                            if h in allh and h not in names: names[h] = v + x
+            for h, q in list(names.items()):                 # new names can be sources for the next round
+                if not q.endswith((".nvn_gen2.raw", ".import")) and q not in state: state[q] = h
+            print("  round %d: %d endings learned from named files, %d tried, %d more files named (%.0f s)"
+                  % (rnd, len(learned), n_end, len(names) - before, time.time() - t0), flush=True)
+            if len(names) == before: break
+        # (.393) Wwise banks with no name: a bank's id is the Wwise id (FNV-1 32) of its name and its language id that of
+        # its language, so <a bank folder>/[<language>/]<name>.bnk is built from the words found and checked against the hash
+        nb = {h: v for h, v in self._bnk_ids.items() if h not in names}
+        if nb:
+            dirs = {q.rsplit("/", 1)[0] for q in names.values() if q.endswith(".bnk")}
+            dirs |= {x.rsplit("/", 1)[0] for x in dirs if "(" in x.rsplit("/", 1)[-1]}       # a language folder's parent
+            want = {v[0] for v in nb.values()}; bn = {}
+            words = {q.rsplit("/", 1)[-1][:-4] for q in names.values() if q.endswith(".bnk")} | set(self._ww_tokens)
+            for w in words:
+                h = wwise_id(w)
+                if h in want: bn.setdefault(h, set()).add(w.lower())
+            langs = {}
+            for l in WWISE_LANGUAGES: langs.setdefault(wwise_id(l), l.lower())
+            # (.394) Star Fox names its languages like 'english(us)', 'german(de)', 'spanish(419)': a language followed by a
+            # 2- or 3-letter code or a 3-digit region number; only the ids of these banks' languages are looked for
+            wl = {v[1] for v in nb.values()} - set(langs)
+            if wl:
+                import itertools, string
+                codes = ["".join(t) for t in itertools.product(string.ascii_lowercase, repeat=2)] + \
+                        ["".join(t) for t in itertools.product(string.ascii_lowercase, repeat=3)] + ["%03d" % i for i in range(1000)]
+                for b in WWISE_LANG_WORDS:
+                    for c in codes:
+                        for x in ("%s(%s)" % (b, c), "%s_%s" % (b, c)):
+                            h = wwise_id(x)
+                            if h in wl and h not in langs: langs[h] = x
+                    if wwise_id(b) in wl: langs.setdefault(wwise_id(b), b)
+            for q in names.values():                                   # language folders seen in the names
+                part = q.rsplit("/", 2)
+                if len(part) == 3 and part[2].endswith(".bnk") and "(" in part[1]: langs.setdefault(wwise_id(part[1]), part[1])
+            got = 0
+            for h, (bid, lid) in nb.items():
+                for w in bn.get(bid, ()):
+                    for dd in dirs:
+                        for q in ("%s/%s.bnk" % (dd, w), "%s/%s/%s.bnk" % (dd, langs.get(lid, "-"), w)):
+                            if fnv1a64(q.encode("latin1")) == h: names[h] = q; got += 1; break
+                        if h in names: break
+                    if h in names: break
+            print("  %d of %d sound banks with no name named from their Wwise ids" % (got, len(nb)), flush=True)
+        self._vzip_names = names
+        # (.391) unnamed files whose contents are exactly those of a named file (many asset records are stored twice)
+        named = {}
+        for (ak, h), dg in self._vzip_md5.items():
+            if h in names and dg not in named: named[dg] = names[h]
+        self._vzip_copy = {k: named[dg] for k, dg in self._vzip_md5.items() if k[1] not in names and dg in named}
+        self._vzip_md5 = None
+        print("  %d files with no name are exact copies of a named file" % len(self._vzip_copy), flush=True)
+        self._wem_info = {}                                   # (.392) (archive, name) -> what the banks say about it
+        for k, lk in self._wem_link.items():
+            hits = self._wwise_links.get(lk)
+            if not hits: continue
+            ids = sorted({h[2] for h in hits})
+            banks = sorted({names.get(int(h[1], 16), h[1]) if all(ch in "0123456789abcdefABCDEF" for ch in h[1]) else h[1] for h in hits})
+            self._wem_info[k] = {"wwise_source_id": ids[0] if len(ids) == 1 else ids,
+                                 "in_banks": banks,
+                                 "stream_type": sorted({["embedded", "streamed", "streamed with prefetch"][h[3]] if h[3] < 3 else h[3] for h in hits}),
+                                 "_link_note": "Found from the banks: each bank keeps, next to a sound's Wwise source id, the first "
+                                               "4 bytes of that sound file's 'hash' block. OUR finding."}
+        t0 = time.time(); evn = {}                            # (.392) event names: words whose Wwise id is an event's
+        for w in self._ww_tokens:
+            for v in (w, "play_" + w):
+                h = wwise_id(v)
+                if h in self._ww_events and h not in evn: evn[h] = v
+        self._ww_tokens = None; self._ww_event_names = evn
+        print("  %d of %d Wwise events named, from the words in the game's files (%.0f s)" % (len(evn), len(self._ww_events), time.time() - t0), flush=True)
+        for k, wi in self._wem_info.items():
+            evs = sorted({ev for h in self._wwise_links.get(self._wem_link[k], ()) for ev in h[5]})
+            if evs:
+                wi["played_by_events"] = [evn.get(ev, "#%d" % ev) for ev in evs[:40]] + (["... %d more" % (len(evs) - 40)] if len(evs) > 40 else [])
+        for k, evs in self._bank_events.items():
+            self._bank_events[k] = [evn.get(ev, "#%d" % ev) for ev in evs]
+        print("  %d Wwise sound files tied to their bank and source id" % len(self._wem_info), flush=True)
+        self._wem_link = None
+        return names
+
+    def utoc_info(self, toc, size):
+        fl = toc["flags"]
+        types = {}
+        for c in toc["chunk_ids"]:
+            t = IO_CHUNK_TYPES.get(c[3], "type %d" % c[3]); types[t] = types.get(t, 0) + 1
+        bm = {}
+        for blk in toc["blocks"]:
+            k = toc["methods"][blk[3] - 1] if blk[3] else "stored"; bm[k] = bm.get(k, 0) + 1
+        info = {"_binary_format": "Unreal IoStore table of contents (.utoc v%d)" % toc["version"],
+                "_note": "The list of what is in the .ucas file of the same name: chunks (packages = .uasset/.umap, "
+                         "bulk data = .ubulk...) and, when the container is indexed, their file names. 'size' is the "
+                         "uncompressed size. The packages themselves (Unreal's Zen package format) aren't decoded.",
+                "_size": size, "container_id": toc["container_id"],
+                "flags": [n for bit, n in ((1, "compressed"), (2, "encrypted"), (4, "signed"), (8, "indexed"),
+                                           (16, "on demand")) if fl & bit],
+                "chunk_count": len(toc["chunk_ids"]), "chunks_by_type": types,
+                "compression_blocks": len(toc["blocks"]), "block_size": toc["block_size"], "blocks_by_method": bm}
+        if fl & 2:
+            info["_warning"] = "encrypted: the file names (and data) need the game's AES key"
+        if toc["files"] is not None:
+            info["mount_point"] = toc["mount"]; info["file_count"] = len(toc["files"])
+            folders = {}
+            for pth, ci in toc["files"]:
+                d, _, fn = pth.rpartition("/")
+                sz = toc["offsets"][ci][1] if ci < len(toc["offsets"]) else None
+                folders.setdefault(d, []).append([fn, sz])
+            info["files_by_extension"] = {}
+            for pth, ci in toc["files"]:
+                e = pth.rsplit(".", 1)[-1].lower() if "." in pth.rsplit("/", 1)[-1] else "(none)"
+                info["files_by_extension"][e] = info["files_by_extension"].get(e, 0) + 1
+            info["folders"] = {d: v for d, v in sorted(folders.items())}
+        return info
+
+    def handle_pak(self, path, label):
+        """Unreal .pak: list every file; files stored uncompressed are read like loose files (as a folder)"""
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 221)); tail = f.read(221)
+            if len(tail) < 221 or struct.unpack_from("<I", tail, 17)[0] != UE_PAK_MAGIC:
+                return False
+            ix = read_pak_index(f, size)
+            files = ix["files"]
+            od = oodle_find()
+            stored = [x for x in files if not x[5] and (not x[4] or (x[4] == "Oodle" and od))]
+            by_method = {}
+            for x in files:
+                k = "encrypted" if x[5] else (x[4] or "stored")
+                by_method[k] = by_method.get(k, 0) + 1
+            info = {"_binary_format": "Unreal Engine pak archive (version %d)" % ix["version"],
+                    "_note": ("Unreal Engine's file archive. Its files are opened below it like a folder (Oodle ones "
+                              "with %s)." % od[1]) if od else
+                             ("Unreal Engine's file archive. Files stored uncompressed are opened below it like a "
+                              "folder; the others are compressed with %s and only listed here (name, size, compressed "
+                              "size). ns2dig has no Oodle code of its own: put Unreal Engine's oo2core_9_win64.dll "
+                              "next to ns2dig.py and scan again to open them too." % (", ".join(ix["compression"]) or "-")),
+                    "_size": size, "mount_point": ix["mount"], "file_count": len(files), "files_by_storage": by_method,
+                    "files": [{"path": x[0], "size": x[2], **({"compressed": x[3], "method": x[4]} if x[4] else {}),
+                               **({"encrypted": True} if x[5] else {})} for x in files]}
+            self.entry(label, info)
+            self.count("Unreal pak archives (opened as folders)")
+            self.labels.append(label)
+            for x in stored:
+                if x[2] > MAX_FULL_READ:
+                    self.note_binary(label + "/" + x[0], "too large, skipped", x[2], b"", False)
+                    continue
+                try:
+                    data = pak_member(f, x)
+                except Exception as e:
+                    self.problem(label + "/" + x[0], "pak member: %s" % e)
+                    continue
+                self.handle_blob(label + "/" + x[0], data)
+        return True
+
     def handle_file(self, path, label):
         try:
             head, zstd = self.peek_file(path)
@@ -5837,6 +7560,73 @@ class Dumper:
             except Exception as e:
                 self.problem(label, "NSO: %s" % e, head)
             return
+        if head[:4] == b"VZIP":
+            try:
+                self.handle_vzip(path, label)
+            except Exception as e:
+                self.problem(label, "VZIP: %s" % e, head)
+            return
+        if _ext(label) == "pak" and kind != "SARC":
+            try:
+                if self.handle_pak(path, label):
+                    return
+            except Exception as e:
+                self.problem(label, "Unreal pak: %s" % e, head)
+                return
+        if _ext(label) in ("mp4", "m4v", "mov") and head[4:8] == b"ftyp":
+            try:                     # read only the box headers and the 'moov' box: videos can be GBs
+                size = os.path.getsize(path); parts = []
+                with open(path, "rb") as f:
+                    o = 0
+                    while o + 8 <= size:
+                        f.seek(o); h = f.read(16)
+                        sz, t = struct.unpack_from(">I4s", h, 0); hl = 8
+                        if sz == 1: sz = struct.unpack_from(">Q", h, 8)[0]; hl = 16
+                        elif sz == 0: sz = size - o
+                        if sz < hl: break
+                        if t in (b"ftyp", b"moov") and sz < 256 * 1024 * 1024:
+                            f.seek(o); parts.append(f.read(sz))
+                        o += sz
+                info = read_mp4(b"".join(parts))
+                info["_size"] = size
+            except Exception as e:
+                info = {"_binary_format": "MP4 video (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+            self.entry(label, info)
+            self.count(info["_binary_format"].split(" (")[0])
+            return
+        if _ext(label) == "utoc" and head[:16] == UTOC_MAGIC:
+            try:
+                with open(path, "rb") as f:
+                    toc = read_utoc(f.read())
+                info = self.utoc_info(toc, os.path.getsize(path))
+            except Exception as e:
+                info = {"_binary_format": "Unreal IoStore table of contents (couldn't be read: %s)" % e,
+                        "_first_bytes": head[:16].hex(" ")}
+            self.entry(label, info)
+            self.count(info["_binary_format"].split(" (")[0])
+            return
+        if _ext(label) == "ucas":
+            info = {"_binary_format": "Unreal IoStore data (.ucas)",
+                    "_note": "Unreal Engine's packed game data: raw (mostly compressed) chunks with no names. What "
+                             "is inside is listed in the .utoc file of the same name (see its JSON).",
+                    "_size": os.path.getsize(path)}
+            tp = path[:-5] + ".utoc"
+            try:
+                if os.path.isfile(tp):
+                    with open(tp, "rb") as f:
+                        toc = read_utoc(f.read())
+                    so = [i for i, c in enumerate(toc["chunk_ids"]) if c[3] == 5]
+                    if so:
+                        with open(path, "rb") as f:
+                            info["script_objects"] = read_script_objects(ucas_chunk(f, toc, so[0]))
+                        info["_note"] = ("Unreal Engine's global container: the script objects - every native (C++) "
+                                         "class, struct, enum and function of the engine and the game, by package "
+                                         "(/Script/<module>). Only each package's top-level names are listed.")
+            except Exception as e:
+                info["_warning"] = "script objects couldn't be read: %s" % e
+            self.entry(label, info)
+            self.count("Unreal IoStore data (.ucas)")
+            return
         if os.path.basename(path).lower() in VOXEL_FILES and "/voxel/" in ("/" + label.lower()):
             try:
                 if self.handle_voxel(path, label, head):
@@ -5853,7 +7643,7 @@ class Dumper:
         else:
             blob = None
             # models/animations can be big (a character's full move set): allow them more room than other files
-            limit = 400 * 1024 * 1024 if _ext(label) in ("bfres", "asb", "baev", "bars", "bntx") else 32 * 1024 * 1024
+            limit = 400 * 1024 * 1024 if _ext(label) in ("bfres", "asb", "baev", "bars", "bntx", "bfsha") else 32 * 1024 * 1024   # (.397) bfsha: OoT's biggest are 40 MB
             vt = "/voicetext/" in "/" + label.lower()        # VoiceText speech data: any name (many have no extension)
             if (_ext(label) in SPECIAL_EXTS or vt or kind == "text" or head[:3] == b"\xef\xbb\xbf") and os.path.getsize(path) > limit:
                 self.note_binary(label, kind + " (too large to read here: %d MB)" % (os.path.getsize(path) >> 20), None, head, zstd)
@@ -6026,6 +7816,24 @@ _real_open = open
 _nup = None
 
 
+class _NupSlice:
+    """a read-only, seekable view of bytes [off, off+size) of a file - a big stored file inside a NUP archive"""
+    def __init__(self, path, off, size):
+        self.f = _real_open(path, "rb"); self.off = off; self.size = size; self.pos = 0
+    def read(self, n=-1):
+        if n is None or n < 0 or self.pos + n > self.size: n = self.size - self.pos
+        if n <= 0: return b""
+        self.f.seek(self.off + self.pos); d = self.f.read(n); self.pos += len(d); return d
+    def seek(self, p, whence=0):
+        self.pos = max(0, p if whence == 0 else self.pos + p if whence == 1 else self.size + p); return self.pos
+    def tell(self): return self.pos
+    def readable(self): return True
+    def seekable(self): return True
+    def close(self): self.f.close()
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+
+
 def _nup_install(arc):
     """route reads of paths through the archive to it"""
     global _nup
@@ -6038,6 +7846,9 @@ def _nup_install(arc):
         if k is None: return _real_open(file, mode, *a, **kw)
         if any(c in mode for c in "wax+"): raise PermissionError("a NUP archive is read-only: %s" % file)
         if k not in arc.files: raise FileNotFoundError(2, "not in the NUP archive", file)
+        rel, size, off, esz, codec = arc.files[k]
+        if codec == 0 and esz > 64 * 1024 * 1024 and "b" in mode:
+            return _NupSlice(arc.path, off, esz)     # (.384) big stored files (e.g. 18 GB Unreal .ucas): read in place
         b = io.BytesIO(arc.read(k))
         return b if "b" in mode else io.TextIOWrapper(b, encoding=kw.get("encoding") or "utf-8", errors=kw.get("errors"))
 
@@ -6103,6 +7914,7 @@ def main():
     os.makedirs(out_root, exist_ok=True)
 
     d = Dumper(out_root)
+    d.all_paths = paths          # (.386) e.g. to find every VZIP archive of the game before naming files in any of them
     find_dictionaries(d, paths, root_dir)
     last_top = None
     import time
@@ -6136,6 +7948,17 @@ def main():
     print("\nFile types found:")
     for kind, n in sorted(d.stats.items(), key=lambda kv: -kv[1]):
         print("  %-36s %d" % (_printable(kind), n))
+    if d.wem_streams:                                         # (.393) the sound player finds full streamed sounds with it
+        try:
+            with open(long_path(os.path.join(d.out_root, "_wwise_streams.tsv")), "w", encoding="utf-8", newline="\n") as f:
+                for lk, arc, nm in d.wem_streams: f.write("%08x\t%s\t%s\n" % (lk, arc, nm))
+        except OSError as ex:
+            print("  (the list of Wwise sound files couldn't be written: %s)" % ex)
+    if d.unnamed_kinds:                                       # (.390)
+        print("\nVZIP files still without a name, by type (%d; another %d are exact copies of named files):"
+              % (sum(d.unnamed_kinds.values()), getattr(d, "unnamed_copies", 0)))
+        for kind, n in sorted(d.unnamed_kinds.items(), key=lambda kv: -kv[1])[:40]:
+            print("  %-46s %d" % (_printable(kind), n))
     unk = [k for k in d.exts if k.startswith("unknown")]
     if unk:
         print("\nFormats without a recognised header, by file extension (with one example each):")
@@ -6146,6 +7969,17 @@ def main():
                 print("      %-26s %6d   e.g. %s" % (ext, n, ex))
             if len(items) > 40:
                 print("      ... and %d more extensions" % (len(items) - 40))
+        if d.unknown_files:                                    # (.389) the full list, not only one example
+            lp = os.path.join(d.out_root, "_unrecognised_files.txt")
+            try:
+                with open(long_path(lp), "w", encoding="utf-8") as f:
+                    f.write("Every file ns2dig found no recognised header in (path, size in bytes, first 16 bytes).\n"
+                            "Send any of these as samples with \"Create ZIP of sample...\" or Bulk sample ZIP.\n\n")
+                    for lab, size, hx in sorted(d.unknown_files):
+                        f.write("%s\t%s\t%s\n" % (lab, "" if size is None else size, hx))
+                print("  The full list of these %d files is in %s" % (len(d.unknown_files), lp))
+            except OSError as ex:
+                print("  (the full list couldn't be written: %s)" % ex)
     tagged = [k for k in d.exts if re.fullmatch(r"[A-Za-z0-9 _]{2,5}", k) and not k.islower()]
     if tagged:
         print("\nFormats known only by their header tag - not decoded yet (with one example each):")

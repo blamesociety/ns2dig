@@ -134,12 +134,18 @@ RIGHT-CLICK MENU (TREE AND SEARCH RESULTS)
   zips their originals, each archive once). Greyed out if it can't be found; "Locate the game dump folder..." lets you point to the dump.
 
 FILE TYPE FILTER
+  (.400) Click the build number at the bottom right to check GitHub for a newer release: if there is
+  one, ns2dig offers to download it (ns2dig.zip opens in your web browser); otherwise it says you have
+  the latest version. It only contacts GitHub (api.github.com) when you click.
   Click "File types" above the tree to show only some kinds of file - e.g. tick bars and bwav, or
   click "+ Sounds" / "+ 3D" / "+ Text". The tree, the folder view and the search results then only
   show those files, and folders that don't contain any of them are hidden. Double-click a type to
   show just that one. Click a column heading to sort by it (again to reverse).
   "Show all types" turns the filter off. A file's type is its extension
   (".zs" ignored); the files of a voxel terrain part count as "voxel terrain".
+  (.398) "What it is" now covers Ocarina of Time, Super Mario Bros. Wonder, Star Fox and Yoshi and the
+  Mysterious Book's types too; "+ Sounds" also ticks bnk / wem and "+ 3D" bphnm / bphcl / bfres.
+  "Copy list" copies the whole list (type, files, what it is) as text.
   The first time you use it on a scan it lists every folder to find the types (a few seconds to a
   minute for a full dump); that is saved with the scan's search cache and redone after re-extracting.
 
@@ -233,6 +239,173 @@ OTHER FORMATS
   .bphsc   many Mario Kart World .bphsc files hold no collision at all: shown as "(empty - no collision)".
            *_Water.bphsc hold a water height grid instead (128 x 128 cells): the JSON draws it with '~'.
   .bfcpx   (Mario Kart World) several font lists in one file are shown as "variants".
+           (Super Mario Bros. Wonder) a range whose start has the top bit set is a range LEFT OUT -
+           AccountNameFont.bfcpx takes U+0001-FFFF except U+0409 U+040A U+20A7 U+20AF. Shown as
+           "characters_left_out"; the font viewer leaves those characters to the next font. OUR reading
+           of the layout (it is the only one where all four ranges make sense).
+  (Ocarina of Time, Switch 2 Edition - all below are OUR readings unless said otherwise)
+  .bphhf   Phive\ModelHeightField: water planes, bogs, quicksand as a grid of heights (no Havok part).
+           Grid size, cell size, height range, and a map ('.' = no surface, 0-9 = low-high). Bytes after
+           the grid are not decoded.
+  .bpheb   Phive\ElasticBody: spider webs as particles joined by springs - counts, bounds, the first
+           200 of each. Some per-particle values and the last block are not decoded.
+  .flnt    (.396: a version-4 file with plant names, like GerudoFortress_Adult.LowTree, is read as placement)
+  .flnt    Foliage\ImpostorInfo: the branch/plant resources a tree is made from (names from the file),
+           each with a range of 80-byte entries shown as numbers (meaning unknown).
+           (.385) Two more layouts share the extension: Foliage\Placement\Scene\*.flnt - where small plants
+           stand (resource name, positions, two directions; 11 bytes per plant at the end not decoded) - and
+           Foliage\NodeTreeShootBranch\*.flnt - 12-byte records shown as they are (not understood).
+           (.386) Placement files of version 2 (several resources, e.g. LowTree) read too.
+           (.387) ...and version 8 (e.g. InsideGanonCastle.Ornament: 8 resources). Version 4 (Moss, Turf,
+           Undergrowth) is plants on a grid of cells: per cell a key (x/y/z-like grid bytes) and how many
+           plants, then 12 bytes per plant (sometimes one more number per cell). The layout accounts for
+           every byte; what a plant's 12 bytes mean isn't worked out - shown as they are.
+  .wbr     Effect\Blur: weapon swing trails - attack animation name, the frames the trail shows,
+           frame count, and frame 0's 12 numbers (probably points along the blade - not checked).
+  .buil/.buif ("BFFH") Switch 2 UI resources: the type name (e.g. Nintendo.Ui.ResModels.LayoutResData),
+           sections and the pane/part names in its string pool. The layout data itself is not decoded.
+  .bfres.mc ("MCPK") models packed with Nintendo's MeshCodec - NOT unpacked by ns2dig. The JSON links
+           dt-12345's MeshCodec (https://github.com/dt-12345/MeshCodec, GPL-2.0) for anyone who wants to.
+  Not decoded yet: .bklight ("BKLT" baked lights), .bpvsts / .bphnm ("Phive" volume stats / nav mesh),
+           Movie\Ndve\*.dat ("NDVE"), Env\*.skybin (looks like 16-bit float sky tables - a guess).
+  (Unreal Engine games, e.g. Yoshi and the Mysterious Book - layouts from Epic's published engine source)
+  .pak     Unreal file archive: the JSON lists every file (size, compressed size, method). Files stored
+           uncompressed are opened below it like a folder (pictures, text, .bnvib, .locres...). Files
+           compressed with Oodle are only listed - ns2dig has no Oodle decompressor.
+  .utoc    Unreal IoStore table of contents: chunk counts by type, compression, and (when indexed) every
+           file name by folder with its size - e.g. 84,393 .uasset/.umap/.ubulk files in Yoshi's
+           PJ045-Sage.utoc. The packages themselves (Zen package format) are not decoded.
+  .ucas    Unreal IoStore data: unnamed chunks; what is inside is in the .utoc of the same name. For the
+           global container (global.ucas) the JSON lists the script objects: every native C++ class,
+           struct, enum and function of the engine and the game, by package (/Script/pj045 = the game).
+           Big .ucas files (many GB) are no longer read into memory from a .nup.
+  Oodle    ns2dig contains no Oodle code (the open-source decoders are GPL, ns2dig is MIT). If you put
+           Unreal Engine's own oo2core_9_win64.dll (or another oo2core_*_win64.dll) next to ns2dig.py,
+           ns2dig loads it and also opens the Oodle-compressed files in .pak archives. That DLL is
+           Epic's/RAD's - it comes with Unreal Engine and with some PC games; ns2dig doesn't ship it.
+           (Tested on Yoshi's PJ045-Sage.pak with a stand-in decoder, not with Epic's DLL itself.)
+  .ttf/.otf/.ufont  plain fonts (Unreal's .ufont is an ordinary font file): names, glyphs, characters.
+  AssetRegistry.bin  Unreal's asset index - identified by name, not decoded yet.
+
+  VZIP     (Star Fox data.zip) OUR reading, from the first and last 16 MB of a 15.6 GB file: an index of
+           files at the start (147,657 of them), then an ordinary ZIP64 with the data. Names are only 16-digit
+           hashes, so files are shown by those plus what each turns out to be. LZ4 data (64 KB pieces) is
+           unpacked - by the lz4 package if installed (py -3 -m pip install lz4, much faster), else by a
+           built-in decoder. Both indexes place the data as if the file were 1,230,089,718 bytes shorter;
+           ns2dig finds where that extra block sits by checking the zip's own entry headers and reads past
+           it. What the block holds is not known.
+           (.385) REAL NAMES: each file's name is the FNV-1a 64-bit hash of its lower-case path, e.g.
+           b7b1c4ad86658343 = data/eclipse/audio/eclipse/generatedsoundbanks/switch2/init.bnk. A first pass
+           over the small files collects every 'data/...' path written in them (VIPR records, text) and
+           names the files whose hash matches; the rest keep their hash. OUR finding.
+           (.386) Every file is searched now, of every VZIP archive of the game (base and update name each
+           other's files), and any 'folder/name.ext' path counts, also without 'data/' in front. Slower
+           (each archive is read twice), but more files get their names.
+           (.388) The archive writes a file's hex name without leading zeros (096436c485b1170b shows as
+           96436c485b1170b); before .388 those files - about 1 in 16 - never got their path back.
+           (.390) More names: the game's program files (exefs\main etc.) are searched for paths too, and
+           the endings the game uses are learned from the files already named (e.g. 'x.png' + '.0.
+           nvn_gen2.raw') and tried on every other path of the same kind - an ending seen on more than one
+           kind is tried on every path. Up to 3 rounds, as new names give new paths. Much faster with
+           numpy installed (py -3 -m pip install numpy). The end of the console log lists what the files
+           still without a name are, by type. OUR method.
+           (.391) A file with no name whose contents are exactly those of a named file gets 'same_as' in its
+           JSON (many asset records are stored twice, the second time under a hash we can't name).
+           (.392) Wwise sound files with no name get 'wwise_source_id' and 'in_banks' in their JSON: each
+           bank keeps, next to a sound's source id, the first 4 bytes of that sound file's 16-byte 'hash'
+           block (checked on 1777 of 1780 embedded sounds), so the scan ties every sound file to the
+           bank(s) that play it. Their real file names still aren't known. OUR finding.
+           (.392) Events: each sound file also gets 'played_by_events', and each bank's JSON 'events' - the
+           Wwise events that play it, found by following events -> actions -> containers -> sounds in the
+           banks. Wwise numbers events with an FNV-1 32-bit hash of the lower-case name (checked: every bank's
+           id is the hash of its file name), so every word in the program files and the game's text files
+           is tried as a name (also with 'play_' in front); events with no name found show as #id.
+           (.393) Full streamed sounds: many bank sounds are only the first moment of a sound streamed from its
+           own .wem. The scan writes _wwise_streams.tsv (in its output folder) listing every sound file stored
+           on its own by its link, and the sound player uses it to play a bank's sound in full ('Full sound
+           read from its own file: ...' under the sound's details). Needs a scan with .393 or later.
+           (.393) Unnamed banks are named from their Wwise ids: a bank's id is the Wwise id of its name and
+           its language id that of its language, so <bank folder>/[<language>/]<name>.bnk is built from the
+           words found and checked against the file's hash.
+           (.394) Star Fox's language folders are named like english(us), german(de), spanish(es),
+           spanish(419) (a language plus a 2-3 letter code or a 3-digit region number); these are worked
+           out from each bank's language id, so the other languages' vo.bnk get their paths.
+  VIPR     (Star Fox) asset records: the source paths an asset was built from, and the name each path has
+           in data.zip. The 'GARD' blocks inside aren't decoded.
+           (.388) A texture record also lists its versions ('texture_versions': format code, width, height,
+           mip levels). Codes 0x91 and 0x92 are BC7, 0x83 is BC1 and 0x84 BC1 for colour maps (OUR reading, from decoded files). (.391) 0x9D / 0x9E come as a
+           third 512x512 version of nearly every texture, sized 16 bytes per 4x4 block (BC3/5/7 or ASTC 4x4
+           class) - no files of them were found in the archives, so they can't be checked; 0x9d / 0x9e and
+           others aren't known yet.
+  Switch 2 texture data? (no name)  (.390, Star Fox) a file whose name wasn't found but whose size is exactly
+           a whole BC1 or BC7 texture (every mip level). The JSON lists the sizes that fit. The ones we
+           decoded were clean textures, probably the extra smaller copies the .import records list. They
+           don't open in the viewer: without the record the size and format would be a guess. OUR reading.
+  _unrecognised_files.txt  (.389) written in the scan's output folder when some files have no recognised
+           header: every such file, with its size and first 16 bytes (the console lists one example per extension).
+  (.391) Mesh buffers OPEN in the 3D view (right click the JSON: Open 3D view of this mesh), read straight
+           from data.zip. Shown in their -1..1 box: the real size isn't in the file.
+  Mesh buffer (no header)  (.389, Star Fox) files with no header that hold one model's mesh: a list of
+           triangle corners (u16), then the vertex data, each attribute as its own block. Recognised only when
+           the corners are in first-use order and the rest divides exactly by the vertex count. Positions are
+           signed 16-bit numbers from -1 to 1, scaled to the model's box (the vertex data starts on a 4-byte
+           boundary, so 2 filler bytes follow an odd number of corners); the real size and what the other
+           blocks hold must be in a file not found yet. OUR reading.
+  nvn_gen2.raw  (.388, Star Fox) <source>.<n>.nvn_gen2.raw: built Switch 2 texture data with no header.
+           Its size and format come from <source>.import; ns2dig matches the file's size against the
+           versions listed there ('.0' usually holds every mip level, '.1' only the small ones). The data
+           is in Switch 2 GPU order: 64-byte x 8-row blocks like Switch 1, but the 16-byte pieces inside
+           a block go in a different order (worked out from the Nintendo logo, OUR reading). BC7 and BC1 ones
+           OPEN in the texture viewer (View textures), straight from inside data.zip, also from a .nup;
+           the record is looked for in the update's data.zip and the base one. Other formats show
+           their record in the JSON but don't open yet.
+  BKHD     Wwise sound banks (.bnk, Audiokinetic's sound engine): version, bank id, platform, sections,
+           objects by type (names from community notes), embedded sounds.
+  (.395, Ocarina of Time)
+  .bphnm   Phive navigation mesh: Havok AI's hkaiNavMesh (the walkable floor used for path finding) and its
+           cluster graph, read through the file's own Havok type descriptions. The JSON gives the counts,
+           bounds and links to neighbouring pieces; the 3D view draws the floor (right click the JSON:
+           Open 3D view of this nav mesh).
+           (.396) Ocarina of Time compresses its files with zstd dictionaries (romfs\Pack\ZsDic.pack.zs);
+           the 3D view now loads them (from the update's romfs, else the base game's), so its collision
+           shapes and nav meshes open. Empty template nav meshes (TemplateSingle) are named as such.
+  BKLT     .bklight baked lights: point lights (28 bytes: position, colour, one value), spot lights (52
+           bytes: position, direction, colour, cone angle and three values) and a third kind (60 bytes:
+           position, two directions, six values - perhaps area lights). OUR reading, accounts for every byte.
+  NDVE     Movie/Ndve/*.dat: a header and two sections (the first tagged NDSR, the second with a table) -
+           described, purpose not known. OUR reading.
+  .bpvsts  Phive volume stats: the grid header (corner, block counts); the packed body isn't decoded.
+  .skybin  Headerless sky data in 4 KB GPU-style pages - described, not decoded.
+
+  RIFF     Wwise audio (.wem): codec (e.g. PTADPCM, Vorbis, Opus - names per vgmstream), channels, rate,
+           length where the codec allows.
+           (.385) PLAYS in the sound player (Play sound), straight from inside data.zip - only that file is
+           read and unpacked, also from a .nup. PTADPCM (Star Fox's codec), 16-bit PCM and (.386) Wwise
+           "Opus WEM" (fmt 0x3041: raw Opus packets, sizes in the 'seek' chunk - layout per vgmstream,
+           decoded with libopus) and (.392) Wwise Vorbis (fmt 0xFFFF, Wwise 2012+ layout: rebuilt into standard Ogg
+           Vorbis, decoded with stb_vorbis) play; Wwise Ogg Opus doesn't yet. The PTADPCM decoder and its table come from vgmstream (ISC licence; its
+           copyright notice is in snd_core.h). Sound banks with sounds inside (DIDX/DATA) list and play them;
+           banks without (like init.bnk) say so.
+
+SENDING A SAMPLE OF A HUGE FILE
+  (.387) In ns2dig: right-click a file or folder > ROM > "Create ZIP of sample...", or the "Bulk sample
+  ZIP" button (paste paths, one per line). Each file goes in the ZIP as a sample: up to 32 MB the whole
+  file; bigger ones their first and last 16 MB (<name>_head.bin, <name>_tail.bin) and <name>_size.txt;
+  a file inside a VZIP archive (Star Fox data.zip) just that file, unpacked (a folder there: every file
+  below it). Nothing is unpacked to disk first. The same as sample_cut.py, without running Python:
+  sample_cut.py (next to ns2dig.py) cuts the first and last 16 MB of a file - also one inside a .nup -
+  so a format can be looked at without sending GBs:
+    py -3 sample_cut.py "X:\path\Game.nup" base/romfs/data.zip
+  It writes <name>_head.bin and <name>_tail.bin in the current folder and prints the full size.
+  .locres  Unreal localised text (namespace -> key -> text); .locmeta: the original and translated languages.
+  .res .brk .dict .icu ...  ICU library data (locale names, line breaking) that Unreal brings along.
+  .mp4     Standard MP4 video: duration, picture size, frame rate, codecs. Only the header box is read.
+           (.385) Plays in the video player (Play video): decoded by Windows' own Media Foundation, so
+           H.264 / AAC need nothing extra (H.265 needs Microsoft's HEVC extension). Sound plays at 1x speed.
+           On Windows "N" editions install the Media Feature Pack.
+  TessellationTable.bin  Unreal Engine renderer data (identified by name; not decoded).
+  A file inside an archive that a reader fails on is now reported on its own; before .384 it made the
+           whole archive (e.g. an actor .pack.zs) be skipped.
   .bushvt  UI layout shader variation tables;
   .webm    videos (romfs\Movie: move guides, skill demos...; VP9, 960x540, 60 frames a second, no
            sound). Click one and press "Play" (or double-click it): the video player plays it in a
@@ -1226,6 +1399,12 @@ THIRD-PARTY CODE AND DATA (all open source; each licence is included)
   libvpx            VP9 video decoding for the video player (source\vpx). BSD licence plus Google's patent
                     grant - source\vpx\LICENSE_libvpx and source\vpx\PATENTS_libvpx.
   texture2ddecoder  ASTC and BC texture decoders (source\t2d). MIT licence - source\t2d\LICENSE_texture2ddecoder.
+  vgmstream         (.385/.392) PTADPCM decoding, Wwise layouts, and the Wwise Vorbis packet / setup rebuilding
+                    with its codebook data (snd_core.h, wwvorbis_core.h). ISC licence - notice in snd_core.h.
+  ww2ogg            hcs's Wwise Vorbis conversion, which vgmstream's code above was converted from; codebooks
+                    from the Wwise SDK as ww2ogg extracted them. BSD-style licence - source\LICENSE_ww2ogg.txt.
+  stb_vorbis        Ogg Vorbis decoding (source\stb_vorbis.c) by Sean Barrett. Public domain or MIT - at the
+                    end of stb_vorbis.c.
   SPIRV-Headers     The SPIR-V instruction tables inside ns2dig.py (used to disassemble Switch 2 shaders)
                     come from the Khronos Group's SPIRV-Headers (https://github.com/KhronosGroup/SPIRV-Headers),
                     MIT-style licence - source\LICENSE_SPIRV-Headers.txt.

@@ -21,14 +21,15 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
-#include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
+#include "nupfs.h"
+#include "vzip_core.h"   // (.387) samples of files inside VZIP archives (Star Fox data.zip)     // (.341) game files can be read straight from a .nup archive
 
 #define PATHBUF 2048
 
 enum {
     ID_ROMFS = 101, ID_ROMFS_BTN, ID_OUT, ID_OUT_BTN, ID_SCRIPT, ID_SCRIPT_BTN,
     ID_EXTRACT, ID_LOAD, ID_SEARCH_EDIT, ID_SEARCH, ID_STOP, ID_NEXT, ID_CASE, ID_ALLFILES, ID_OPENDIR, ID_COPYRES, ID_SCOPE, ID_SCANLOG,
-    ID_STATUS, ID_TREE, ID_RESULTS, ID_RESULTS_LBL, ID_VIEW, ID_VIEW_LBL, ID_GOPATH, ID_GOBTN, ID_VOX3D, ID_PLAYSND, ID_TYPES, ID_ZIPSTOP, ID_VIEWTEX, ID_VIEWLYT, ID_VIEWFNT, ID_VIEWLGT, ID_VIEWEVT, ID_OPENROM, ID_BOOKMARKS, ID_BULKZIP, ID_BMSTAR
+    ID_STATUS, ID_TREE, ID_RESULTS, ID_RESULTS_LBL, ID_VIEW, ID_VIEW_LBL, ID_GOPATH, ID_GOBTN, ID_VOX3D, ID_PLAYSND, ID_TYPES, ID_ZIPSTOP, ID_VIEWTEX, ID_VIEWLYT, ID_VIEWFNT, ID_VIEWLGT, ID_VIEWEVT, ID_OPENROM, ID_BOOKMARKS, ID_BULKZIP, ID_BMSTAR, ID_BULKSAMPLE
 };
 #define WM_APP_LOG      (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -94,6 +95,7 @@ static BOOL IsTerrainLayerOut(const wchar_t *path);
 static BOOL IsClothOut(const wchar_t *path, BOOL isDir);
 static BOOL IsBfresModelOut(const wchar_t *path, BOOL isDir);
 void SndPlayerOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFONT font, int dpi);
+void SndSetStreamIndex(const wchar_t *tsv, const wchar_t *src);   // (.393)
 void TexViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
 void FontViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
 void LgtViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
@@ -110,6 +112,8 @@ static void OpenEvt(const wchar_t *path);
 static void OpenLgt(const wchar_t *path, BOOL isDir);
 static void OpenFont(const wchar_t *outFile);
 static void OpenTex(const wchar_t *outFile);
+static BOOL IsRawMeshOut(const wchar_t *path, BOOL isDir);
+static void OpenRawMesh(const wchar_t *outFile);
 static BOOL IsSoundOut(const wchar_t *path);
 static void OpenSound(const wchar_t *outFile);
 static BOOL VoxPartOutDir(const wchar_t *path, BOOL isDir, wchar_t *outDir);
@@ -205,6 +209,7 @@ static void CrashGuardThread(void) { ULONG g = 64 * 1024; SetThreadStackGuarante
 
 static void *xalloc(size_t n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n); }
 static void xfree(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+static char *xstrdup(const char *t) { size_t l = strlen(t) + 1; char *r = (char *)xalloc(l); if (r) memcpy(r, t, l); return r; }
 static wchar_t *xwcsdup(const wchar_t *s) {
     size_t n = wcslen(s) + 1; wchar_t *d = (wchar_t *)xalloc(n * sizeof(wchar_t));
     if (d) memcpy(d, s, n * sizeof(wchar_t)); return d;
@@ -590,7 +595,7 @@ static BOOL g_filterOn;
 static wchar_t g_sel[MAXTYPES][TYPELEN]; static int g_nsel;
 static uint64_t g_selMask[4];                // g_sel as bits of g_idx
 static HWND g_typesbtn, g_typesDlg;
-static HWND g_bmBtn, g_bmStar, g_bulkBtn;   // "Bookmarks" menu button; star (bookmark what is shown); "Bulk ZIP"
+static HWND g_bmBtn, g_bmStar, g_bulkBtn, g_bulkSmpBtn;   // "Bookmarks" menu button; star (bookmark what is shown); "Bulk ZIP"
 static BOOL g_bmOn;                      // what is shown is bookmarked
 static void CacheDirFor(const wchar_t *scanName, wchar_t *out, size_t n);
 
@@ -995,10 +1000,12 @@ static void TreeMenuDump(HMENU m, const wchar_t *path, BOOL isDir, wchar_t *dump
         swprintf(zt, 600, L"Create ZIP of the selected results' originals (%d results)...", nsel);
         AppendMenuW(m, known && !g_zipping ? MF_STRING : (MF_STRING | MF_GRAYED), 15, zt);
     } else AppendMenuW(m, *dumpKind && !g_zipping ? MF_STRING : (MF_STRING | MF_GRAYED), 13, z);
+    if (nsel <= 1) AppendMenuW(m, *dumpKind && !g_zipping ? MF_STRING : (MF_STRING | MF_GRAYED), 23, L"Create ZIP of sample...");   // (.387)
     if (*dumpKind == 0) AppendMenuW(m, MF_STRING, 14, known ? L"Choose a different game dump folder..." : L"Locate the game dump folder...");
 }
 static void ZipSelectedDump(void);
 static void ZipTreeSel(int mode);
+static void BulkZip(HWND dlg, int mode, const wchar_t *given);
 static void ForgetSearch(void);
 static void CopyAllResults(void);
 // right-click on the results list away from any result (e.g. a search with no matches): the list-wide commands
@@ -1066,6 +1073,7 @@ static struct /* (.346) the sound / video batch, below */ { int on, stop, lowMem
    every sound in the BARS files. A folder that is itself an item (a model's folder, a stage, ...) counts as one item
    and isn't looked inside. */
 static void NupMakeDirs(const wchar_t *dir);
+static BOOL NupUnpackForOpen(const wchar_t *dump, BOOL isDir, wchar_t *out, size_t n);
 typedef struct { wchar_t **p; BOOL *d; wchar_t **sub; int n, cap, folders; } BList;
 static void BListFree(BList *L) { for (int i = 0; i < L->n; i++) { free(L->p[i]); free(L->sub[i]); } free(L->p); free(L->d); free(L->sub); ZeroMemory(L, sizeof *L); }
 static void BListAdd(BList *L, const wchar_t *p, BOOL d, const wchar_t *sub) {
@@ -1108,7 +1116,7 @@ static BOOL BatchCollect(int kind, HTREEITEM *items, int n, BList *L) {
         else if (d) { const wchar_t *bs = wcsrchr(p, L'\\'); BatchWalk(L, kind, p, bs ? bs + 1 : p, 0); L->folders++; }
     }
     SetCursor(oc); SetStatus(L"");
-    static const wchar_t *what[3] = { L"items with a 3D view", L"sound files (BWAV / BARS)", L"videos (WebM)" };
+    static const wchar_t *what[3] = { L"items with a 3D view", L"sound files (BWAV / BARS)", L"videos (WebM / MP4)" };
     if (!L->n) {
         wchar_t m[200]; swprintf(m, 200, L"No %ls were found in %ls.", what[kind], L->folders ? L"this folder or its subfolders" : L"the selection");
         MessageBoxW(g_wnd, m, L"Batch export", MB_OK | MB_ICONINFORMATION); BListFree(L); return FALSE;
@@ -1212,9 +1220,10 @@ static void Batch3DStart(int mode, int fmt, HTREEITEM *items, int n) {
 #define WM_APP_BATCHAV (WM_APP + 15)
 int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar_t *why, int whyN);
 int VidExportWebm(const wchar_t *dumpFile, const wchar_t *dir, const wchar_t *name, wchar_t *why, int whyN);
+static BOOL IsVideoOut(const wchar_t *p) { return p && (EndsWithI(p, L".webm.json") || EndsWithI(p, L".mp4.json")); }   // (.385) + MP4
 static BOOL BatchAvFits(const wchar_t *p, BOOL isDir, int video) {
     if (isDir || !IsSoundOut(p)) return FALSE;
-    return video ? EndsWithI(p, L".webm.json") : !EndsWithI(p, L".webm.json");
+    return video ? IsVideoOut(p) : !IsVideoOut(p);
 }
 static void BatchAvFinish(void) {
     if (g_bav.log) { fwprintf(g_bav.log, L"\nEnd: %d saved (%d files written), %d not saved%ls.\n", g_bav.ok, g_bav.files, g_bav.fail, g_bav.lowMem ? L" - stopped: memory low" : g_bav.i < g_bav.n ? L" - stopped" : L""); fclose(g_bav.log); g_bav.log = NULL; }
@@ -1243,7 +1252,7 @@ static void BatchAvStep(void) {
     else if (w != 1) swprintf(why, 600, known ? L"not found in the game dump" : L"the game dump folder for this scan isn't known");
     else if (g_bav.video) {
         const wchar_t *bs = wcsrchr(dump, L'\\'); wchar_t nm[300]; swprintf(nm, 300, L"%ls", bs ? bs + 1 : dump);
-        wchar_t *dot = wcsstr(nm, L".webm"); if (dot) *dot = 0;
+        wchar_t *dot = wcsstr(nm, L".webm"); if (!dot) dot = wcsstr(nm, L".mp4"); if (dot) *dot = 0;
         ok = VidExportWebm(dump, od, nm, why, 600); if (ok) g_bav.files++;
     } else { int got = SndExportWavs(dump, od, &total, why, 600); g_bav.files += got; ok = got > 0; }
     if (ok) g_bav.ok++; else g_bav.fail++;
@@ -1261,14 +1270,14 @@ static void BatchAvStart(int video, HTREEITEM *items, int n) {
         if (!DumpOrigNoAsk(ps[0], FALSE, d, &known) && !known) AskDumpFolder(); }
     static wchar_t last[PATHBUF];
     wchar_t dir[PATHBUF] = L"", title[200];
-    swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", video ? L"videos (WebM)" : L"sounds (WAV)", m, m == 1 ? L"" : L"s");
+    swprintf(title, 200, L"Choose the folder to save the %ls in (%d file%ls)", video ? L"videos" : L"sounds (WAV)", m, m == 1 ? L"" : L"s");
     if (!UiPickFolder(g_wnd, last, title, dir, PATHBUF)) { BListFree(&L); return; }
     wcscpy(last, dir);
     { size_t l = wcslen(dir); if (l > 3 && dir[l - 1] == L'\\') dir[l - 1] = 0; }
     ZeroMemory(&g_bav, sizeof g_bav);
     g_bav.on = 1; g_bav.video = video; g_bav.n = m; g_bav.path = ps; g_bav.sub = L.sub; wcscpy(g_bav.dir, dir);
     { wchar_t lp[PATHBUF + 32]; swprintf(lp, PATHBUF + 32, L"%ls\\batch_log.txt", dir); g_bav.log = _wfopen(lp, L"w, ccs=UTF-8");
-      if (g_bav.log) fwprintf(g_bav.log, L"ns2dig batch export (%ls), %d items. Item, result, memory in use afterwards, file (and why / a note):\n\t\t%.0f MB\tat the start\n", video ? L"videos as WebM" : L"sounds as WAV", m, Batch3DMemMB(NULL)); }
+      if (g_bav.log) fwprintf(g_bav.log, L"ns2dig batch export (%ls), %d items. Item, result, memory in use afterwards, file (and why / a note):\n\t\t%.0f MB\tat the start\n", video ? L"videos (as they are: WebM / MP4)" : L"sounds as WAV", m, Batch3DMemMB(NULL)); }
     PostMessageW(g_wnd, WM_APP_BATCHAV, 0, 0);
 }
 
@@ -1296,7 +1305,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
         AppendMenuW(m, MF_STRING, 6, L"Select all results\tCtrl+A");
         AppendMenuW(m, MF_STRING | (g_lastTerm[0] ? 0 : MF_GRAYED), 7, L"Search again (don't use saved results)");
         AppendMenuW(m, MF_STRING, 21, L"Clear results and forget this search");
-        if (IsSoundOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 9, EndsWithI(path, L".webm.json") ? L"Play video" : L"Play sound"); }
+        if (IsSoundOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 9, IsVideoOut(path) ? L"Play video" : L"Play sound"); }
         if (IsTexOut(path, FALSE)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 16, L"View textures"); }
         if (IsFontOut(path, FALSE)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 18, L"View font"); }
         if (IsLgtOut(path, FALSE)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 19, L"View lighting"); }
@@ -1320,15 +1329,17 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
             wchar_t zt[160]; UINT gz = g_zipping ? MF_GRAYED : 0;
             swprintf(zt, 160, L"Create ZIP of the %d selected items...", g_nmsel); ModifyMenuW(m, 5, MF_BYCOMMAND | MF_STRING | gz, 5, zt);
             swprintf(zt, 160, L"Create ZIP of the %d selected items' originals...", g_nmsel); ModifyMenuW(m, 13, MF_BYCOMMAND | MF_STRING | gz, 13, zt);
+            swprintf(zt, 160, L"Create ZIP of the %d selected items' samples...", g_nmsel); ModifyMenuW(m, 23, MF_BYCOMMAND | MF_STRING | gz, 23, zt);
         }
         if (VoxPartOutDir(path, isDir, buf0)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this terrain part"); }
         else if (VoxObjOutDir(path, isDir, NULL, NULL)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this voxel object"); }
-        else if (IsPhiveOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this collision shape"); }
+        else if (IsPhiveOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, StrStrIW(path, L".bphnm") ? L"Open 3D view of this nav mesh" : L"Open 3D view of this collision shape"); }
         else if (IsTerrainHeightOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this terrain tile"); }
         else if (IsTerrainSceneOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of the whole terrain (all tiles stitched)"); }
         else if (IsClothOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this cloth (with its model)"); }
         else if (IsBfresModelOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this model"); }
-        if (!isDir && IsSoundOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 9, EndsWithI(path, L".webm.json") ? L"Play video" : L"Play sound"); }
+        else if (IsRawMeshOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 8, L"Open 3D view of this mesh"); }
+        if (!isDir && IsSoundOut(path)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 9, IsVideoOut(path) ? L"Play video" : L"Play sound"); }
         {   wchar_t sp0[PATHBUF]; BOOL d0; char ac0[80];   // (.383) a creature's / object's sounds
             if (ActorOfItem(path, sp0, &d0, ac0)) { wchar_t lt[160]; swprintf(lt, 160, L"Sounds it plays (%hs)...", ac0); AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 22, lt); } }
         if (IsTexOut(path, isDir)) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 16, L"View textures"); }
@@ -1371,7 +1382,7 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
             AppendHeading(m, hd);
             BOOL busy = g_b3.on || g_bav.on;
             AppendMenuW(m, MF_STRING | (((ns || nf) && !busy) ? 0 : MF_GRAYED), 40, L"Export sounds as WAV...");
-            AppendMenuW(m, MF_STRING | (((nv || nf) && !busy) ? 0 : MF_GRAYED), 41, L"Export videos as WebM...");
+            AppendMenuW(m, MF_STRING | (((nv || nf) && !busy) ? 0 : MF_GRAYED), 41, L"Export videos...");
             if (g_bav.on) AppendMenuW(m, MF_STRING, 42, L"Stop the batch export");
         }
     }
@@ -1393,8 +1404,14 @@ static void PathMenu(const wchar_t *path, BOOL isDir, POINT pt, BOOL isResult) {
     else if (cmd == 40 || cmd == 41) { HTREEITEM one = avOne; BatchAvStart(cmd == 41, avItems == g_msel ? g_msel : &one, avCount); }
     else if (cmd == 42) { g_bav.stop = 1; SetStatus(L"Stopping the batch export after this one..."); }
     else if (cmd == 11) { CopyText(dumpPath); SetStatus(L"ROM path copied."); }
-    else if (cmd == 12) ShowInExplorer(dumpPath, dumpKind == 2);
+    else if (cmd == 12) {   // (.384) inside a .nup Explorer can't look in: unpack it (asking first if big), like Open ROM
+        if (NupInside(dumpPath) && !NupIsArchive(dumpPath)) {
+            wchar_t tmp[PATHBUF];
+            if (NupUnpackForOpen(dumpPath, dumpKind == 2, tmp, PATHBUF)) ShowInExplorer(tmp, dumpKind == 2);
+        } else ShowInExplorer(dumpPath, dumpKind == 2 && !NupIsArchive(dumpPath));
+    }
     else if (cmd == 13) { if (!isResult && g_nmsel > 1) ZipTreeSel(2); else ZipTreePath(dumpPath, dumpKind == 2); }
+    else if (cmd == 23) { if (!isResult && g_nmsel > 1) ZipTreeSel(4); else { wchar_t t[PATHBUF + 4]; swprintf(t, PATHBUF + 4, L"%ls\r\n", path); BulkZip(g_wnd, 4, t); } }
     else if (cmd == 14) AskDumpFolder();
     else if (cmd == 15) ZipSelectedDump();
     else if (cmd == 16) OpenTex(path);
@@ -1481,6 +1498,15 @@ static BOOL NupUnpackForOpen(const wchar_t *dump, BOOL isDir, wchar_t *out, size
         int bad = NupCopyTree(dump, out);
         if (bad) { wchar_t m[200]; swprintf(m, 200, L"%d file(s) couldn't be unpacked from the NUP file.", bad); MessageBoxW(g_wnd, m, L"Open ROM", MB_ICONWARNING); }
     } else {
+        WIN32_FILE_ATTRIBUTE_DATA fa;            // (.384) a big file (e.g. a 15 GB archive): ask before unpacking it
+        if (GetFileAttributesExW(dump, GetFileExInfoStandard, &fa)) {
+            unsigned long long sz = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+            if (sz > 200ull * 1024 * 1024) {
+                wchar_t m[300]; swprintf(m, 300, L"This file is %.1f GB inside the NUP file. Unpack it into a temporary folder to show it?\n\n(It's deleted when ns2dig closes.)", sz / 1073741824.0);
+                if (MessageBoxW(g_wnd, m, L"Open ROM", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return FALSE;
+                SetCursor(LoadCursor(NULL, IDC_WAIT));
+            }
+        }
         wchar_t d[PATHBUF]; swprintf(d, PATHBUF, L"%ls", out); wchar_t *sl = wcsrchr(d, L'\\'); if (sl) *sl = 0;
         NupMakeDirs(d);
         if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES && !CopyFileW(dump, out, TRUE)) {
@@ -2097,7 +2123,7 @@ static void BmLoad(void) {
 // what kind of thing is shown (decides the menu it goes in)
 static int BmKindOf(const wchar_t *path, BOOL isDir) {
     if (Open3DFor(path, isDir, FALSE)) return BK_3D;
-    if (!isDir && EndsWithI(path, L".webm.json")) return BK_VIDEO;
+    if (!isDir && IsVideoOut(path)) return BK_VIDEO;
     if (!isDir && IsSoundOut(path)) return BK_AUDIO;
     if (IsTexOut(path, isDir)) return BK_TEX;
     if (IsLytOut(path, isDir)) return BK_LYT;
@@ -2329,16 +2355,16 @@ static void ApplyFilterChange(void) {
     }
 }
 
-enum { TD_LIST = 3001, TD_INFO, TD_SOUNDS, TD_3D, TD_TEXT, TD_ALL, TD_NONE, TD_OFF };
+enum { TD_LIST = 3001, TD_INFO, TD_SOUNDS, TD_3D, TD_TEXT, TD_ALL, TD_NONE, TD_OFF, TD_COPY };
 static const wchar_t *TypeDesc(const wchar_t *t) {
     static const wchar_t *d[][2] = {
         { L"bars", L"Sound bank (several sounds) - Play" }, { L"bwav", L"Sound - Play" },
         { L"vgeob", L"Voxel object shape - 3D view" }, { L"hgeob", L"Voxel object surface detail" },
         { L"voxel terrain", L"Terrain part files - 3D view" }, { L"msbt", L"Text messages" },
         { L"byml", L"Data (BYML)" }, { L"byaml", L"Data (BYML - the same format as .byml)" }, { L"changelist", L"Build note from Nintendo's tools: the source shader database (.fsdb) a shader archive was built from, and its change number" }, { L"bgyml", L"Game parameters (BYML)" }, { L"sarc", L"Archive" },
-        { L"bnvib", L"Rumble (HD Rumble) pattern" }, { L"bfttf", L"Font" }, { L"bfotf", L"Font" }, { L"otf", L"Font (plain OpenType)" }, { L"bffnt", L"Font" }, { L"bfcpx", L"Font" },
+        { L"bnvib", L"Rumble (HD Rumble) pattern" }, { L"bfttf", L"Font" }, { L"bfotf", L"Font" }, { L"otf", L"Font (plain OpenType)" }, 
         { L"bfres", L"3D model / animation - 3D view (models)" }, { L"bntx", L"Textures - Textures button, PNG export" },
-        { L"glsl", L"Shader source (text)" }, { L"txt", L"Text" }, { L"bushvt", L"UI shader table" }, { L"webm", L"Video - Play" }, { L"bnsh", L"Compiled GPU shaders (UI) - inputs, textures, buffers listed" }, { L"sharcb", L"Engine shader archive: programs, options, inputs, textures, buffers listed" }, { L"bfsha", L"Material shader archive: shading models, options, textures, uniforms, programs listed" }, { L"gsh", L"Wii U shader (left over): attributes, uniforms, textures listed" }, { L"pck", L"GPU pack (NDSR): shaders and data buffers listed" },
+        { L"glsl", L"Shader source (text)" }, { L"txt", L"Text" }, { L"bushvt", L"UI shader table" }, { L"webm", L"Video - Play" }, { L"mp4", L"Video - Play (decoded by Windows)" }, { L"bnsh", L"Compiled GPU shaders (UI) - inputs, textures, buffers listed" }, { L"sharcb", L"Engine shader archive: programs, options, inputs, textures, buffers listed" }, { L"bfsha", L"Material shader archive: shading models, options, textures, uniforms, programs listed" }, { L"gsh", L"Wii U shader (left over): attributes, uniforms, textures listed" }, { L"pck", L"GPU pack (NDSR): shaders and data buffers listed" },
         { L"ainb", L"AI / logic node graph" },
         { L"bprojgfxbase", L"Lighting: sun, moon, stars, fog, sky, wind - Lighting button" },
         { L"bssprojgfxbase", L"Lighting: extra screen-space settings - Lighting button" },
@@ -2346,7 +2372,7 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"baglccr", L"Lighting: colour correction - Lighting button" }, { L"baglenv", L"Lighting: lights and fogs - Lighting button" },
         { L"baglenvset", L"Lighting: light / fog presets - Lighting button" }, { L"baglsky", L"Lighting: sky - Lighting button" },
         { L"baglcube", L"Lighting: reflection cubemap capture points - Lighting button" },
-        { L"baglfila", L"Lighting: anti-aliasing (FXAA) settings - Lighting button" }, { L"bofx", L"Lighting: lens flare (textures + settings) - Lighting button" }, { L"baglvolm", L"Lighting: light shafts (volumetric light) - Lighting button" }, { L"baglatex", L"Lighting: auto exposure (eye adaptation to bright and dark) - Lighting button" }, { L"bagllmap", L"Lighting: light maps - shading ramps for each lighting model (Lambert, Half-Lambert, Hemisphere...) - Lighting button" }, { L"bgapkginfo", L"Shader package info (name, number of shader archives)" }, { L"bgapkglist", L"Shader package file list" }, { L"bgmsconf", L"Renderer setup: which graphics features each setup uses" }, { L"bptclconf", L"Particle system setup (buffer sizes)" }, { L"belnk", L"Effect links: which effects each actor plays on which action" }, { L"bslnk", L"Sound links: which sounds each actor plays on which action" }, { L"bagst", L"Sound groups: mixer tree, volumes, duckers, pause groups" }, { L"listing", L"Folder listing made by the dumping tool (not a game file)" }, { L"rsizetable", L"Resource size table: memory size of every file in the game" }, { L"raw", L"Raw data (agl arrow.raw: the 32x32 mouse pointer image - Textures button)" }, { L"bin", L"Data (sead primitive_renderer: debug-shape shaders with readable assembly / SPIR-V)" }, { L"bgsdw", L"Lighting: shadow light, projected shadow, ambient occlusion - Lighting button" }, { L"baglmf", L"UI blur filter chain (shrink, blur, enlarge, colour) - settings listed" },
+        { L"baglfila", L"Lighting: anti-aliasing (FXAA) settings - Lighting button" }, { L"bofx", L"Lighting: lens flare (textures + settings) - Lighting button" }, { L"baglvolm", L"Lighting: light shafts (volumetric light) - Lighting button" }, { L"baglatex", L"Lighting: auto exposure (eye adaptation to bright and dark) - Lighting button" }, { L"bagllmap", L"Lighting: light maps - shading ramps for each lighting model (Lambert, Half-Lambert, Hemisphere...) - Lighting button" }, { L"bgapkginfo", L"Shader package info (name, number of shader archives)" }, { L"bgapkglist", L"Shader package file list" }, { L"bgmsconf", L"Renderer setup: which graphics features each setup uses" }, { L"bptclconf", L"Particle system setup (buffer sizes)" }, { L"belnk", L"Effect links: which effects each actor plays on which action" }, { L"bslnk", L"Sound links: which sounds each actor plays on which action" }, { L"bagst", L"Sound groups: mixer tree, volumes, duckers, pause groups" }, { L"listing", L"Folder listing made by the dumping tool (not a game file)" }, { L"rsizetable", L"Resource size table: memory size of every file in the game" }, { L"raw", L"Raw data: Star Fox *.nvn_gen2.raw = Switch 2 texture data (BC1 / BC7 ones open with the Textures button); agl arrow.raw = the 32x32 mouse pointer image - Textures button" }, { L"bin", L"Data: sead primitive_renderer debug-shape shaders (readable assembly / SPIR-V); in Unreal games AssetRegistry.bin (the asset index) and TessellationTable.bin (engine data)" }, { L"bgsdw", L"Lighting: shadow light, projected shadow, ambient occlusion - Lighting button" }, { L"baglmf", L"UI blur filter chain (shrink, blur, enlarge, colour) - settings listed" },
         { L"bphhb", L"Helper bones: which bones the game moves automatically from other bones' rotation (JSON)" },
         { L"msbp", L"Message project: text colours used by the game's messages (JSON)" },
         { L"baatn", L"Sound attenuation preset (which distance curves a sound uses)" }, { L"baroc", L"Sound roll-off curve (volume by distance)" },
@@ -2364,7 +2390,7 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
 
         { L"executable", L"Program code (NSO): main = the game, sdk = Nintendo SDK, rtld = loader" },
         { L"npdm", L"Program settings and permissions (META)" },
-        { L"tscb", L"Terrain scene: every terrain square, its layers and materials - 3D view of the whole terrain (Mario Kart World)" },
+        { L"tscb", L"Terrain scene: every terrain square, its layers and materials - 3D view of the whole terrain (Mario Kart World, Ocarina of Time)" },
         { L"hght", L"Terrain tile heights - Textures button (picture), 3D view" },
         { L"norm", L"Terrain tile surface normals - Textures button" },
         { L"mate", L"Terrain tile ground materials - Textures button" },
@@ -2383,12 +2409,12 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"bkprmb", L"Baked light probes: a scene's probe grid (corner, block size, blocks)" },
         { L"bkprb", L"Baked light probes: one block's cells (the light values aren't decoded yet)" },
         { L"bkprcb", L"Baked light probes: the scene's coarse probes kept loaded (cells; values not decoded yet)" },
-        { L"dat", L"Mii character (NSSR Mii\\*.dat: name and every face / body setting); NSSR Lib\\NintendoSDK\\IconBody.dat = Mii icon bodies; control\\icon_<language>.dat = the game's HOME Menu icon for each language (JPEG picture) - Textures button" },
+        { L"dat", L"Ocarina of Time Movie\\Ndve\\*.dat = NDVE movie data (sections listed); NSSR Mii character (Mii\\*.dat: name and every face / body setting); NSSR Lib\\NintendoSDK\\IconBody.dat = Mii icon bodies; control\\icon_<language>.dat = the game's HOME Menu icon for each language (JPEG picture) - Textures button" },
         { L"nacp", L"Game details (control.nacp): name and publisher in each language, version, supported languages, game / save / add-on ID numbers" },
         { L"json", L"JSON text (in Mario Kart World: *.changelist.json = build notes from Nintendo's tools - the shader database a shader archive was built from, and its change number)" },
         { L"jpg", L"JPEG picture - Textures button" }, { L"jpeg", L"JPEG picture - Textures button" }, { L"png", L"PNG picture - Textures button" }, { L"gif", L"GIF picture (the startup animation in a NUP's logo folder) - Textures button shows its first frame" },
         { L"cnmt", L"Content list: what a package is (game / update / DLC), its title ID and version, and the content archives it was made of (meta\\*.cnmt)" },
-        { L"(no extension)", L"No extension: in NSSR, VoiceText speech-engine data (dictionaries, word lists, hash tables)" },
+        { L"(no extension)", L"No extension: in Star Fox, data.zip files whose names weren't found (hex names - Wwise sounds (Play), asset records, text, texture copies, meshes (3D view); each JSON says which); in NSSR, VoiceText speech-engine data" },
         { L"rs", L"VoiceText speech engine: compiled pronunciation dictionary (identified, not decoded)" },
         { L"tree3", L"VoiceText speech engine: decision tree (identified, not decoded)" },
         { L"win", L"VoiceText speech engine: window table (numbers listed)" },
@@ -2400,6 +2426,85 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"dic", L"VoiceText user dictionary (Japanese): written form, reading, word kind - lightly scrambled, decoded" },
         { L"bvege", L"Grass / plant settings for a scene (AAMP parameters)" },
         { L"lex", L"VoiceText: how the game's button icons in text are read aloud (e.g. the A-button icon = \"A button\") - text" },
+        // (.398) Ocarina of Time, Super Mario Bros. Wonder, Star Fox, Yoshi and the Mysterious Book
+        { L"flnt", L"Foliage (Ocarina of Time): plant placement, plant cells, tree impostor info or node lists - which kind is in the JSON" },
+        { L"bphnm", L"Nav mesh (Phive/Havok AI): the walkable floor for path finding - 3D view" },
+        { L"bpvsts", L"Phive volume stats: a 3D grid over the level (header read; the packed body isn't decoded)" },
+        { L"bphhf", L"Collision height field (Phive): ground heights for collision" },
+        { L"bpheb", L"Elastic body physics (Phive): springy parts that wobble" },
+        { L"bklight", L"Baked lights: the point, spot and area lights a level's lighting was baked from (positions, colours, directions)" },
+        { L"skybin", L"Sky data with no header (probably precomputed sky lookup tables) - described, not decoded" },
+        { L"wbr", L"Weapon swing blur: the trail drawn behind a swung sword or weapon" },
+        { L"mc", L"MeshCodec-compressed model (the JSON links to MeshCodec, which can unpack it)" },
+        { L"buil", L"UI layout (BFFH container, Switch 2 UI)" }, { L"buif", L"UI resource (BFFH container, Switch 2 UI)" },
+        { L"zsdic", L"zstd dictionary: needed to unpack the game's other .zs files (ns2dig loads them itself)" },
+        { L"pack", L"Archive (SARC): files loaded together - opened as a folder" },
+        { L"blarc", L"Archive of UI layouts and their pictures (SARC) - opened as a folder" },
+        { L"bfarc", L"Archive of UI fonts / layouts (SARC) - opened as a folder" },
+        { L"arc", L"Archive (SARC) - opened as a folder" },
+        { L"bcett", L"Level layout: the objects placed in a level and their settings (BYML)" },
+        { L"import", L"Star Fox asset record (VIPR): the source files an asset was made from; a texture's record lists its versions (format, size)" },
+        { L"zip", L"Star Fox data.zip: the game's VZIP archive holding nearly all its files - opened as a folder" },
+        { L"bnk", L"Wwise sound bank: events, sounds and containers, and short sounds kept inside it - Play" },
+        { L"wem", L"Wwise sound - Play" },
+        { L"pak", L"Unreal Engine pak archive - opened as a folder" },
+        { L"utoc", L"Unreal IoStore table of contents: the packages in the matching .ucas" },
+        { L"ucas", L"Unreal IoStore data: the game's packaged assets (packages and their script objects listed)" },
+        { L"locres", L"Unreal localised text: the game's text in one language" },
+        { L"locmeta", L"Unreal localisation info: the languages and the native one" },
+        { L"uasset", L"Unreal asset (package header)" }, { L"uexp", L"Unreal asset data (the rest of a .uasset)" },
+        { L"ubulk", L"Unreal asset bulk data (textures, sounds)" }, { L"umap", L"Unreal level (map)" },
+        { L"uplugin", L"Unreal plugin description (JSON text)" }, { L"uproject", L"Unreal project description (JSON text)" },
+        { L"ushaderbytecode", L"Unreal compiled shader library" },
+        { L"res", L"ICU data (Unicode / language tables Unreal uses: locale names, dates...)" },
+        { L"icu", L"ICU data (Unicode / language tables Unreal uses)" }, { L"brk", L"ICU line / word breaking rules" },
+        { L"dict", L"ICU word dictionary for line breaking (e.g. Thai, Chinese, Japanese)" }, { L"nrm", L"ICU Unicode normalisation data" },
+        { L"cfu", L"ICU confusable characters data" }, { L"spp", L"ICU string preparation profile" },
+        { L"ttf", L"Font (TrueType / OpenType)" }, { L"ufont", L"Unreal font (an OpenType / TrueType font inside)" },
+        { L"m4v", L"Video - Play (decoded by Windows)" }, { L"mov", L"Video - Play (decoded by Windows)" },
+        { L"bfcpx", L"Font combination: which fonts make up a game font (NintendoWare 'pair font')" },
+        { L"bffnt", L"Bitmap font: character pictures and widths" },
+        // (.399) from the .398 Copy lists
+        { L"bglght", L"Lighting: light settings (Super Mario Bros. Wonder)" },
+        { L"bgssao", L"Lighting: screen-space ambient occlusion (soft shadows in corners) settings" },
+        { L"svg", L"SVG vector picture (text)" },
+        { L"tps", L"TexturePacker project: how a sprite sheet was packed (XML text)" },
+        { L"upluginmanifest", L"Unreal plugin manifest: the game's plugins and their descriptions (JSON text)" },
+        { L"actionmap", L"Star Fox (text): controller action map - which buttons do what" },
+        { L"amiibo_character_data", L"Star Fox (text): amiibo character data" },
+        { L"anim_group", L"Star Fox (text): animation group" },
+        { L"anim_mask", L"Star Fox (text): animation mask - which bones an animation moves" },
+        { L"anim_spreadsheet", L"Star Fox (text): animation spreadsheet (animation settings in a table)" },
+        { L"anim_tree", L"Star Fox (text): animation tree - how animations blend and switch" },
+        { L"animation", L"Star Fox (text): animation asset (the motion data itself is in other files)" },
+        { L"blendspace", L"Star Fox (text): blend space - animations mixed by speed / direction" },
+        { L"budget_data", L"Star Fox (text): memory / performance budgets" },
+        { L"cinematic", L"Star Fox (text): cutscene" },
+        { L"collision_group", L"Star Fox (text): collision group" },
+        { L"collision_mask", L"Star Fox (text): collision mask - what collides with what" },
+        { L"color_palette", L"Star Fox (text): colour palette" },
+        { L"config", L"Star Fox (text): settings" },
+        { L"curve", L"Star Fox (text): curve (values over time or distance)" },
+        { L"cvar", L"Star Fox (text): console variables (engine settings)" },
+        { L"enum", L"Star Fox (text): list of named values" },
+        { L"font_list", L"Star Fox (text): font list" },
+        { L"game_release_version", L"Star Fox (text): the game's release version" },
+        { L"glyphs", L"Star Fox (text): font glyph list" },
+        { L"html", L"Web page (text)" },
+        { L"js", L"JavaScript (text)" },
+        { L"level", L"Star Fox (text): level / scene: the objects placed in it" },
+        { L"locs_config", L"Star Fox (text): localisation settings" },
+        { L"locs_strings", L"Star Fox (text): translated text strings" },
+        { L"material", L"Star Fox (text): material - shader and its settings" },
+        { L"material_instance", L"Star Fox (text): material instance - a material with its own textures and values" },
+        { L"material_physics", L"Star Fox (text): physical material (friction, sounds...)" },
+        { L"model", L"Star Fox (text): model asset - its meshes and materials (mesh data is in other files)" },
+        { L"package", L"Star Fox (text): package - files loaded together" },
+        { L"render_config", L"Star Fox (text): renderer settings" },
+        { L"sampler", L"Star Fox (text): texture sampler settings (filtering, wrapping)" },
+        { L"shader", L"Star Fox (text): shader asset" },
+        { L"timeline", L"Star Fox (text): timeline - events in time order (cutscenes, effects)" },
+        { L"wwise_listener_offsets", L"Star Fox (text): Wwise sound listener offsets (where the 'ears' are)" },
     };
     for (size_t i = 0; i < sizeof d / sizeof d[0]; i++) if (!wcscmp(d[i][0], t)) return d[i][1];
     return L"";
@@ -2481,6 +2586,7 @@ static LRESULT CALLBACK TypesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             { L"BUTTON", L"Tick all", BS_PUSHBUTTON | WS_TABSTOP, 0, TD_ALL },
             { L"BUTTON", L"Untick all", BS_PUSHBUTTON | WS_TABSTOP, 0, TD_NONE },
             { L"BUTTON", L"Show all types (no filter)", BS_PUSHBUTTON | WS_TABSTOP, 0, TD_OFF },
+            { L"BUTTON", L"Copy list", BS_PUSHBUTTON | WS_TABSTOP, 0, TD_COPY },
             { L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, IDOK },
             { L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, IDCANCEL },
         };
@@ -2509,6 +2615,7 @@ static LRESULT CALLBACK TypesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         for (int i = 0; i < 5; i++) { MoveWindow(GetDlgItem(hwnd, ids[i]), x, y, S(bw[i]), bh, TRUE); x += S(bw[i]) + g; }
         y += bh + g;
         MoveWindow(GetDlgItem(hwnd, TD_OFF), m, y, S(190), bh, TRUE);
+        MoveWindow(GetDlgItem(hwnd, TD_COPY), m + S(190) + g, y, S(85), bh, TRUE);
         MoveWindow(GetDlgItem(hwnd, IDCANCEL), w - m - S(85), y, S(85), bh, TRUE);
         MoveWindow(GetDlgItem(hwnd, IDOK), w - m - S(85) - g - S(85), y, S(85), bh, TRUE);
         return 0;
@@ -2522,8 +2629,21 @@ static LRESULT CALLBACK TypesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case WM_COMMAND:
         switch (LOWORD(wp)) {
-        case TD_SOUNDS: { const wchar_t *t[] = { L"bars", L"bwav" }; TypesDlgCheck(hwnd, t, 2, -1); return 0; }
-        case TD_3D:     { const wchar_t *t[] = { L"vgeob", L"voxel terrain", L"bphsh", L"bphsc" }; TypesDlgCheck(hwnd, t, 4, -1); return 0; }
+        case TD_SOUNDS: { const wchar_t *t[] = { L"bars", L"bwav", L"bnk", L"wem" }; TypesDlgCheck(hwnd, t, 4, -1); return 0; }
+        case TD_3D:     { const wchar_t *t[] = { L"vgeob", L"voxel terrain", L"bphsh", L"bphsc", L"bphnm", L"bphcl", L"bfres" }; TypesDlgCheck(hwnd, t, 7, -1); return 0; }
+        case TD_COPY: {                                   // (.398) the list as text: type, files, what it is
+            HWND lv = GetDlgItem(hwnd, TD_LIST); int n = ListView_GetItemCount(lv);
+            size_t cap = (size_t)n * 640 + 64; wchar_t *t = (wchar_t *)xalloc(cap * sizeof(wchar_t)); if (!t) return 0;
+            size_t l = 0; t[0] = 0;
+            for (int r = 0; r < n; r++) {
+                wchar_t a[TYPELEN], b[40], c[600];
+                ListView_GetItemText(lv, r, 0, a, TYPELEN); ListView_GetItemText(lv, r, 1, b, 40); ListView_GetItemText(lv, r, 2, c, 600);
+                l += swprintf(t + l, cap - l, L"%ls\t%ls\t%ls\r\n", a, b, c);
+            }
+            CopyText(t); xfree(t);
+            SetWindowTextW(GetDlgItem(hwnd, TD_INFO), L"The list was copied (type, files, what it is) - paste it anywhere.");
+            return 0;
+        }
         case TD_TEXT:   { const wchar_t *t[] = { L"msbt" }; TypesDlgCheck(hwnd, t, 1, -1); return 0; }
         case TD_ALL:  TypesDlgCheck(hwnd, NULL, 0, 1); return 0;
         case TD_NONE: TypesDlgCheck(hwnd, NULL, 0, 0); return 0;
@@ -2865,7 +2985,8 @@ static void OpenVoxObj(const wchar_t *outDir, const wchar_t *geomJson) {
 // a Phive collision shape in the output (X.bphsh.zs.json)
 static BOOL IsPhiveOut(const wchar_t *path, BOOL isDir) {
     return !isDir && path && (EndsWithI(path, L".bphsh.zs.json") || EndsWithI(path, L".bphsh.json") ||
-                                  EndsWithI(path, L".bphsc.zs.json") || EndsWithI(path, L".bphsc.json"));
+                                  EndsWithI(path, L".bphsc.zs.json") || EndsWithI(path, L".bphsc.json") ||
+                                  EndsWithI(path, L".bphnm.zs.json") || EndsWithI(path, L".bphnm.json"));   // (.395) nav meshes
 }
 static BOOL IsClothOut(const wchar_t *path, BOOL isDir) {
     return !isDir && path && (EndsWithI(path, L".bphcl.json") || EndsWithI(path, L".bphcl.zs.json"));
@@ -2942,7 +3063,8 @@ static BOOL IsTexOut(const wchar_t *path, BOOL isDir) {
                                           EndsWithI(path, L".xtx.json") ||          // plain NVN texture (sead debug font)
                                           EndsWithI(path, L".jpg.json") || EndsWithI(path, L".jpeg.json") || EndsWithI(path, L".png.json") || EndsWithI(path, L".gif.json") ||
                                           IsIconDatOut(path) ||                     // control\icon_<language>.dat (JPEG HOME Menu icons)
-                                          IsTerrainLayerOut(path));                 // Mario Kart World terrain tile layers
+                                          IsTerrainLayerOut(path) ||                // Mario Kart World terrain tile layers
+                                          EndsWithI(path, L".nvn_gen2.raw.json"));  // (.388) Star Fox's Switch 2 textures (inside data.zip)
 }
 // the dump file for an output file, plus its path inside an archive (UTF-8, "" if it isn't in one). FALSE if not found.
 static BOOL DumpFileAndInner(const wchar_t *outFile, wchar_t *dump, char *inner, size_t innerN) {
@@ -3034,6 +3156,41 @@ static void OpenFont(const wchar_t *outFile) {
     FontViewOpen(g_wnd, dump, inner, title, g_font, g_dpi);
     SetStatus(L"");
 }
+// (.391) a scan output file inside an archive (dump = the archive): its path within the archive, '/' separated
+static BOOL ArchInnerOf(const wchar_t *outFile, const wchar_t *dump, wchar_t *in) {
+    wchar_t src[PATHBUF], scan[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
+    size_t sl = wcslen(src); while (sl > 3 && src[sl - 1] == L'\\') src[--sl] = 0;
+    if (wcslen(dump) <= sl + 1) return FALSE;
+    const wchar_t *archRel = dump + sl + 1;
+    const wchar_t *rel = outFile + wcslen(g_root) + 1;
+    size_t al = wcslen(archRel);
+    if (wcslen(rel) <= al + 1 || _wcsnicmp(rel, archRel, al)) return FALSE;
+    swprintf(in, PATHBUF, L"%ls", rel + al + 1);
+    size_t l = wcslen(in); if (l > 5 && !_wcsicmp(in + l - 5, L".json")) in[l - 5] = 0;
+    for (wchar_t *q = in; *q; q++) if (*q == L'\\') *q = L'/';
+    return TRUE;
+}
+// (.391) Star Fox's headerless mesh buffers: the scan's JSON says "Mesh buffer (no header)" near its start
+static BOOL IsRawMeshOut(const wchar_t *path, BOOL isDir) {
+    if (isDir || !path || !EndsWithI(path, L".json") || !wcsstr(path, L".zip\\")) return FALSE;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    char b[900]; DWORD got = 0; ReadFile(h, b, sizeof b - 1, &got, NULL); CloseHandle(h); b[got] = 0;
+    return strstr(b, "\"_binary_format\": \"Mesh buffer (no header)\"") != NULL;
+}
+static void OpenRawMesh(const wchar_t *outFile) {
+    wchar_t dump[PATHBUF]; BOOL known;
+    int k = DumpOrigNoAsk(outFile, FALSE, dump, &known);
+    if (!k && !known) { AskDumpFolder(); k = DumpOrigNoAsk(outFile, FALSE, dump, &known); }
+    if (k != 3) { MessageBoxW(g_wnd, known ? L"This file wasn't found in the game dump." : L"The game dump folder for this scan isn't known.", L"ns2dig", MB_ICONINFORMATION); return; }
+    wchar_t in[PATHBUF], geom[PATHBUF];
+    if (!ArchInnerOf(outFile, dump, in)) { MessageBoxW(g_wnd, L"Couldn't work out where this file is inside its archive.", L"ns2dig", MB_ICONINFORMATION); return; }
+    swprintf(geom, PATHBUF, L"vzmesh:%ls", in);
+    wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
+    size_t l = wcslen(title); if (l > 5 && !_wcsicmp(title + l - 5, L".json")) title[l - 5] = 0;
+    SetStatus(L"Opening the 3D view...");
+    Vox3DOpen(g_wnd, dump, geom, title, g_font, g_dpi);
+}
 static void OpenTex(const wchar_t *outFile) {
     wchar_t dump[PATHBUF]; BOOL known;
     int k = DumpOrigNoAsk(outFile, FALSE, dump, &known);
@@ -3044,15 +3201,8 @@ static void OpenTex(const wchar_t *outFile) {
     }
     char inner[PATHBUF] = "";
     if (k == 3) {                          // inside an archive: its path within it
-        wchar_t src[PATHBUF], scan[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
-        size_t sl = wcslen(src); while (sl > 3 && src[sl - 1] == L'\\') src[--sl] = 0;
-        const wchar_t *archRel = dump + sl + 1;
-        const wchar_t *rel = outFile + wcslen(g_root) + 1;
-        size_t al = wcslen(archRel);
-        if (wcslen(rel) <= al + 1 || _wcsnicmp(rel, archRel, al)) { MessageBoxW(g_wnd, L"Couldn't work out where this file is inside its archive.", L"ns2dig", MB_ICONINFORMATION); return; }
-        wchar_t in[PATHBUF]; swprintf(in, PATHBUF, L"%ls", rel + al + 1);
-        size_t l = wcslen(in); if (l > 5 && !_wcsicmp(in + l - 5, L".json")) in[l - 5] = 0;
-        for (wchar_t *q = in; *q; q++) if (*q == L'\\') *q = L'/';
+        wchar_t in[PATHBUF];
+        if (!ArchInnerOf(outFile, dump, in)) { MessageBoxW(g_wnd, L"Couldn't work out where this file is inside its archive.", L"ns2dig", MB_ICONINFORMATION); return; }
         WideCharToMultiByte(CP_UTF8, 0, in, -1, inner, PATHBUF, NULL, NULL);
     }
     wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
@@ -3089,6 +3239,7 @@ static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen) {
     if (IsTerrainSceneOut(path, isDir)) { if (doOpen) OpenTerrainWorld3D(path); return TRUE; }
     if (IsClothOut(path, isDir)) { if (doOpen) OpenCloth(path); return TRUE; }
     if (IsBfresModelOut(path, isDir)) { if (doOpen) OpenBfres(path); return TRUE; }
+    if (IsRawMeshOut(path, isDir)) { if (doOpen) OpenRawMesh(path); return TRUE; }   // (.391)
     if (DkbStageOut(path, isDir, od)) { if (doOpen) OpenDkbLayer(od); return TRUE; }
     if (VoxPartOutDir(path, isDir, od)) { if (doOpen) OpenVox3D(od); return TRUE; }
     if (VoxObjOutDir(path, isDir, od, doOpen ? gj : NULL)) { if (doOpen) OpenVoxObj(od, gj); return TRUE; }
@@ -3096,17 +3247,34 @@ static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen) {
 }
 
 // a sound file in the output? (*.bwav.json, *.bars.json, and their .zs versions)
+/* (.385) Wwise sounds and banks (Star Fox): by name (.wem / .bnk) or, for files that only have a hashed name, by what
+   their JSON says they are (the first few hundred bytes are read; the last answer is kept) */
+static BOOL IsWwiseOut(const wchar_t *path) {
+    if (EndsWithI(path, L".wem.json") || EndsWithI(path, L".bnk.json")) return TRUE;
+    if (!EndsWithI(path, L".json") || !StrStrIW(path, L".zip\\")) return FALSE;
+    static wchar_t last[PATHBUF]; static BOOL lastR;
+    if (!_wcsicmp(last, path)) return lastR;
+    swprintf(last, PATHBUF, L"%ls", path); lastR = FALSE;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        char b[400]; DWORD got = 0;
+        if (ReadFile(h, b, sizeof b - 1, &got, NULL)) { b[got] = 0; lastR = strstr(b, "\"_binary_format\": \"Wwise audio") || strstr(b, "\"_binary_format\": \"Wwise sound bank"); }
+        CloseHandle(h);
+    }
+    return lastR;
+}
 static BOOL IsSoundOut(const wchar_t *path) {
     if (!path || !path[0]) return FALSE;
     return EndsWithI(path, L".bwav.json") || EndsWithI(path, L".bwav.zs.json") || EndsWithI(path, L".bars.json") || EndsWithI(path, L".bars.zs.json") ||
-           EndsWithI(path, L".webm.json");             // videos: the Play button opens the video player
+           IsVideoOut(path) ||                         // videos: the Play button opens the video player
+           IsWwiseOut(path);
 }
 static void OpenVideo(const wchar_t *outFile) {
     wchar_t dump[PATHBUF]; char inner[PATHBUF];
     if (!DumpFileAndInner(outFile, dump, inner, PATHBUF)) return;
     if (inner[0]) { MessageBoxW(g_wnd, L"This video is inside an archive; the player reads loose Movie files.", L"ns2dig", MB_ICONINFORMATION); return; }
     const wchar_t *bs = wcsrchr(dump, L'\\'); wchar_t title[PATHBUF]; swprintf(title, PATHBUF, L"%ls", bs ? bs + 1 : dump);
-    wchar_t *dot = wcsstr(title, L".webm"); if (dot) *dot = 0;
+    wchar_t *dot = wcsstr(title, L".webm"); if (!dot) dot = wcsstr(title, L".mp4"); if (dot) *dot = 0;
     SetStatus(L"Opening the video...");
     VidViewOpen(g_wnd, dump, title, g_font, g_dpi);
     SetStatus(L"");
@@ -3139,8 +3307,27 @@ static void OpenActorSounds(const wchar_t *path) {
 }
 
 static void OpenSound(const wchar_t *outFile) {
-    if (EndsWithI(outFile, L".webm.json")) { OpenVideo(outFile); return; }
+    if (IsVideoOut(outFile)) { OpenVideo(outFile); return; }
+    {   wchar_t tsv[PATHBUF], scan[PATHBUF], src[PATHBUF];   // (.393) Wwise: where the full streamed sounds are
+        swprintf(tsv, PATHBUF, L"%ls\\_wwise_streams.tsv", g_root); ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
+        SndSetStreamIndex(GetFileAttributesW(tsv) != INVALID_FILE_ATTRIBUTES ? tsv : L"", src); }
     wchar_t f[PATHBUF];
+    if (IsWwiseOut(outFile) && StrStrIW(outFile, L".zip\\")) {   // (.385) inside a VZIP archive: the player reads it from there
+        BOOL known; wchar_t arch[PATHBUF];
+        if (DumpOrigNoAsk(outFile, FALSE, arch, &known) == 3) {
+            const wchar_t *rel = outFile + wcslen(g_root) + 1; wchar_t scan[PATHBUF], src[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
+            size_t sl = wcslen(src); while (sl > 3 && src[sl - 1] == L'\\') src[--sl] = 0;
+            const wchar_t *archRel = arch + sl + 1; size_t al = wcslen(archRel);
+            if (wcslen(rel) > al + 1 && !_wcsnicmp(rel, archRel, al)) {
+                swprintf(f, PATHBUF, L"%ls\\%ls", arch, rel + al + 1);
+                size_t l = wcslen(f); if (l > 5 && !_wcsicmp(f + l - 5, L".json")) f[l - 5] = 0;
+                wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
+                SetStatus(L"Opening the sound player...");
+                SndPlayerOpen(g_wnd, f, title, g_font, g_dpi);
+                return;
+            }
+        }
+    }
     if (!DumpPathFor(outFile, FALSE, NULL, L"sound player", f)) return;
     wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
     SetStatus(L"Opening the sound player...");
@@ -3743,7 +3930,7 @@ static unsigned char *DeflateBuf(const unsigned char *in, size_t n, size_t *outn
     return o.p;
 }
 
-typedef struct { wchar_t *src; char *name; } ZipItem;
+typedef struct { wchar_t *src; char *name; char *inner; } ZipItem;   // inner (.387): a file inside a VZIP archive (samples)
 typedef struct {
     wchar_t out[PATHBUF];
     ZipItem *items; int n, cap;
@@ -3753,6 +3940,8 @@ typedef struct {
     // results
     int written, skipped; unsigned long long bytes; BOOL ok, cancelled; wchar_t err[512];
     wchar_t *note;                   // Bulk ZIP: the pasted paths that weren't found (shown when the ZIP is done)
+    BOOL sample;                     // (.387) samples: files up to 32 MB whole, bigger ones their first and last 16 MB,
+                                     // a file inside a VZIP archive that file unpacked (as sample_cut.py does)
 } ZipJob;
 typedef struct { char *name; DWORD crc, csize, usize; WORD method, time, date; unsigned long long off; } ZipEnt;
 
@@ -3768,10 +3957,10 @@ static void ZipAdd(ZipJob *j, const wchar_t *src, const wchar_t *zname) {
     int k = WideCharToMultiByte(CP_UTF8, 0, nm, -1, NULL, 0, NULL, NULL);
     char *u = (char *)xalloc(k + 1); if (!u) return;
     WideCharToMultiByte(CP_UTF8, 0, nm, -1, u, k, NULL, NULL);
-    j->items[j->n].src = xwcsdup(src); j->items[j->n].name = u; j->n++;
+    j->items[j->n].src = xwcsdup(src); j->items[j->n].name = u; j->items[j->n].inner = NULL; j->n++;
 }
 static void FreeZipJob(ZipJob *j) {
-    for (int i = 0; i < j->n; i++) { xfree(j->items[i].src); xfree(j->items[i].name); }
+    for (int i = 0; i < j->n; i++) { xfree(j->items[i].src); xfree(j->items[i].name); xfree(j->items[i].inner); }
     xfree(j->items); xfree(j->note); xfree(j);
 }
 
@@ -3831,48 +4020,92 @@ static DWORD ZipWorkerBody(LPVOID p) {
         swprintf(j->err, 512, j->filt ? L"There are no files of the chosen file types there." : L"There are no files to put in the ZIP.");
         PostMessageW(g_wnd, WM_APP_ZIPDONE, 0, (LPARAM)j); return 0;
     }
-    ZipEnt *ents = (ZipEnt *)xalloc(sizeof(ZipEnt) * (j->n ? j->n : 1));
+    ZipEnt *ents = (ZipEnt *)xalloc(sizeof(ZipEnt) * (j->n ? j->n : 1) * (j->sample ? 3 : 1));
+    char **made = j->sample ? (char **)xalloc(sizeof(char *) * (j->n ? j->n : 1) * 3) : NULL; int nmade = 0;   // names made here
     wchar_t lp[PATHBUF + 16]; LongPath(j->out, lp, PATHBUF + 16);
     ZOut z = { 0 };
     z.h = CreateFileW(lp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (!ents || z.h == INVALID_HANDLE_VALUE) {
+    if (!ents || (j->sample && !made) || z.h == INVALID_HANDLE_VALUE) {
         swprintf(j->err, 512, L"Couldn't create the ZIP file (error %lu).", GetLastError());
-        xfree(ents); PostMessageW(g_wnd, WM_APP_ZIPDONE, 0, (LPARAM)j); return 0;
+        xfree(ents); xfree(made); PostMessageW(g_wnd, WM_APP_ZIPDONE, 0, (LPARAM)j); return 0;
     }
     int ne = 0; DWORD lastPost = 0;
     for (int i = 0; i < j->n && !z.fail; i++) {
         if (g_zipCancel) { j->cancelled = TRUE; break; }
-        wchar_t sp[PATHBUF + 16]; LongPath(j->items[i].src, sp, PATHBUF + 16);
-        HANDLE h = CreateFileW(sp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-        if (h == INVALID_HANDLE_VALUE) { j->skipped++; continue; }
-        LARGE_INTEGER sz; GetFileSizeEx(h, &sz);
-        FILETIME ft, lt; GetFileTime(h, NULL, NULL, &ft); FileTimeToLocalFileTime(&ft, &lt);
-        WORD dd = 0, dt = 0; FileTimeToDosDateTime(&lt, &dd, &dt);
-        if (sz.QuadPart >= 0xF0000000LL) { CloseHandle(h); j->skipped++; continue; }   // over ~4 GB: not supported
-        size_t n = (size_t)sz.QuadPart;
-        unsigned char *buf = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, n ? n : 1);
-        DWORD got = 0; BOOL rd = buf && (n == 0 || (ReadFile(h, buf, (DWORD)n, &got, NULL) && got == n));
-        CloseHandle(h);
-        if (!rd) { xfree(buf); j->skipped++; continue; }
-        DWORD crc = Crc32(buf, n);
-        size_t cn = 0; unsigned char *cbuf = n >= 64 ? DeflateBuf(buf, n, &cn) : NULL;
-        WORD method = 8; const unsigned char *data = cbuf; size_t dn = cn;
-        if (!cbuf || cn >= n) { method = 0; data = buf; dn = n; }
-        ZipEnt *e = &ents[ne];
-        e->name = j->items[i].name; e->crc = crc; e->csize = (DWORD)dn; e->usize = (DWORD)n;
-        e->method = method; e->time = dt; e->date = dd; e->off = z.pos;
-        size_t nl = strlen(e->name);
-        unsigned char hdr[30], *q = hdr;
-        Z32(&q, 0x04034b50); Z16(&q, 20); Z16(&q, 0x0800); Z16(&q, method); Z16(&q, dt); Z16(&q, dd);
-        Z32(&q, crc); Z32(&q, (DWORD)dn); Z32(&q, (DWORD)n); Z16(&q, (unsigned)nl); Z16(&q, 0);
-        ZW(&z, hdr, 30); ZW(&z, e->name, nl); ZW(&z, data, dn);
-        j->bytes += n; ne++; j->written++;
-        xfree(cbuf); xfree(buf);
+        // what goes in the ZIP for this item: up to 3 parts (name, bytes)
+        struct { char *name; unsigned char *buf; size_t n; BOOL heap; } part[3]; int np = 0;
+        WORD dd = 0, dt = 0;
+        { SYSTEMTIME st; GetLocalTime(&st); FILETIME ft; SystemTimeToFileTime(&st, &ft); FileTimeToDosDateTime(&ft, &dd, &dt); }
+        unsigned long long fsz = 0;
+        if (j->sample && j->items[i].inner) {                    // a file inside a VZIP archive: just that file
+            char err[300]; size_t n = 0;
+            unsigned char *d = VzReadMember(j->items[i].src, j->items[i].inner, &n, err, sizeof err);
+            if (!d) { j->skipped++; continue; }
+            part[np].name = j->items[i].name; part[np].buf = d; part[np].n = n; part[np].heap = FALSE; np++;
+        } else if (j->sample && NupReadAt(j->items[i].src, 0, NULL, 0, &fsz) && fsz > (32ull << 20)) {
+            const unsigned long long H = 16ull << 20;              // big: its first and last 16 MB, and its size
+            unsigned char *hb = (unsigned char *)malloc((size_t)H), *tb = (unsigned char *)malloc((size_t)H);
+            BOOL ok = hb && tb && NupReadAt(j->items[i].src, 0, hb, (unsigned long)H, NULL) && NupReadAt(j->items[i].src, fsz - H, tb, (unsigned long)H, NULL);
+            if (!ok && hb && tb) {                                 // (zstd-packed inside a .nup: read it through)
+                wchar_t sp[PATHBUF + 16]; LongPath(j->items[i].src, sp, PATHBUF + 16);
+                HANDLE h = CreateFileW(sp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) {
+                    DWORD got = 0; LARGE_INTEGER o; o.QuadPart = (LONGLONG)(fsz - H);
+                    ok = ReadFile(h, hb, (DWORD)H, &got, NULL) && got == H && SetFilePointerEx(h, o, NULL, FILE_BEGIN) && ReadFile(h, tb, (DWORD)H, &got, NULL) && got == H;
+                    CloseHandle(h);
+                }
+            }
+            if (!ok) { free(hb); free(tb); j->skipped++; continue; }
+            const char *nm = j->items[i].name; size_t nl = strlen(nm) + 16;
+            char *n1 = (char *)xalloc(nl), *n2 = (char *)xalloc(nl), *n3 = (char *)xalloc(nl);
+            char *sz = (char *)malloc(200);
+            if (!n1 || !n2 || !n3 || !sz) { free(hb); free(tb); xfree(n1); xfree(n2); xfree(n3); free(sz); j->skipped++; continue; }
+            snprintf(n1, nl, "%s_head.bin", nm); snprintf(n2, nl, "%s_tail.bin", nm); snprintf(n3, nl, "%s_size.txt", nm);
+            int sl = snprintf(sz, 200, "Size: %llu bytes\r\nhead = bytes 0 to %llu, tail = bytes %llu to %llu\r\n", fsz, H - 1, fsz - H, fsz - 1);
+            made[nmade++] = n1; made[nmade++] = n2; made[nmade++] = n3;
+            part[0].name = n1; part[0].buf = hb; part[0].n = (size_t)H; part[0].heap = FALSE;
+            part[1].name = n2; part[1].buf = tb; part[1].n = (size_t)H; part[1].heap = FALSE;
+            part[2].name = n3; part[2].buf = (unsigned char *)sz; part[2].n = (size_t)sl; part[2].heap = FALSE; np = 3;
+        } else {
+            wchar_t sp[PATHBUF + 16]; LongPath(j->items[i].src, sp, PATHBUF + 16);
+            HANDLE h = CreateFileW(sp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+            if (h == INVALID_HANDLE_VALUE) { j->skipped++; continue; }
+            LARGE_INTEGER sz; GetFileSizeEx(h, &sz);
+            FILETIME ft, lt; GetFileTime(h, NULL, NULL, &ft); FileTimeToLocalFileTime(&ft, &lt);
+            FileTimeToDosDateTime(&lt, &dd, &dt);
+            if (sz.QuadPart >= 0xF0000000LL) { CloseHandle(h); j->skipped++; continue; }   // over ~4 GB: not supported
+            size_t n = (size_t)sz.QuadPart;
+            unsigned char *buf = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, n ? n : 1);
+            DWORD got = 0; BOOL rd = buf && (n == 0 || (ReadFile(h, buf, (DWORD)n, &got, NULL) && got == n));
+            CloseHandle(h);
+            if (!rd) { xfree(buf); j->skipped++; continue; }
+            part[0].name = j->items[i].name; part[0].buf = buf; part[0].n = n; part[0].heap = TRUE; np = 1;
+        }
+        for (int k = 0; k < np && !z.fail; k++) {
+            unsigned char *buf = part[k].buf; size_t n = part[k].n;
+            DWORD crc = Crc32(buf, n);
+            size_t cn = 0; unsigned char *cbuf = n >= 64 ? DeflateBuf(buf, n, &cn) : NULL;
+            WORD method = 8; const unsigned char *data = cbuf; size_t dn = cn;
+            if (!cbuf || cn >= n) { method = 0; data = buf; dn = n; }
+            ZipEnt *e = &ents[ne];
+            e->name = part[k].name; e->crc = crc; e->csize = (DWORD)dn; e->usize = (DWORD)n;
+            e->method = method; e->time = dt; e->date = dd; e->off = z.pos;
+            size_t nl = strlen(e->name);
+            unsigned char hdr[30], *q = hdr;
+            Z32(&q, 0x04034b50); Z16(&q, 20); Z16(&q, 0x0800); Z16(&q, method); Z16(&q, dt); Z16(&q, dd);
+            Z32(&q, crc); Z32(&q, (DWORD)dn); Z32(&q, (DWORD)n); Z16(&q, (unsigned)nl); Z16(&q, 0);
+            ZW(&z, hdr, 30); ZW(&z, e->name, nl); ZW(&z, data, dn);
+            j->bytes += n; ne++;
+            xfree(cbuf);
+        }
+        for (int k = 0; k < np; k++) { if (part[k].heap) xfree(part[k].buf); else free(part[k].buf); }
+        j->written++;
         DWORD now = GetTickCount();
         if (now - lastPost > 100) { lastPost = now; PostMessageW(g_wnd, WM_APP_ZIPPROG, i + 1, j->n); }
     }
     if (j->cancelled) {                                   // stopped: remove the unfinished ZIP
         CloseHandle(z.h); DeleteFileW(lp); xfree(ents);
+        for (int k = 0; k < nmade; k++) xfree(made[k]); xfree(made);
         PostMessageW(g_wnd, WM_APP_ZIPDONE, 0, (LPARAM)j); return 0;
     }
     // central directory
@@ -3911,6 +4144,7 @@ static DWORD ZipWorkerBody(LPVOID p) {
     BOOL fail = z.fail;
     CloseHandle(z.h);
     xfree(ents);
+    for (int k = 0; k < nmade; k++) xfree(made[k]); xfree(made);
     if (fail) { DeleteFileW(lp); swprintf(j->err, 512, L"Writing the ZIP file failed (disk full?)."); }
     else j->ok = TRUE;
     PostMessageW(g_wnd, WM_APP_ZIPDONE, 0, (LPARAM)j);
@@ -4060,7 +4294,8 @@ static void ZipSelectedDump(void) {
    (folders JSON\ and ROM\). A file that was inside an archive gives the archive itself. Lines that aren't found are
    listed when the ZIP is done; the rest are still zipped. */
 static HWND g_bulkDlg;
-enum { BZ_HEAD = 6101, BZ_EDIT, BZ_JSON, BZ_ROM, BZ_BOTH, BZ_CLEAR };
+static BOOL g_bulkSample;            // (.387) the window opened by "Bulk sample ZIP": one button, samples of the ROM files
+enum { BZ_HEAD = 6101, BZ_EDIT, BZ_JSON, BZ_ROM, BZ_BOTH, BZ_CLEAR, BZ_SAMPLE };
 // one pasted line -> its file or folder in the scan's output (FALSE: not found, or not a path at all: *isPath)
 static BOOL BulkResolve(const wchar_t *line, wchar_t *found, BOOL *isPath) {
     wchar_t in[PATHBUF]; swprintf(in, PATHBUF, L"%ls", line); *isPath = FALSE; found[0] = 0;
@@ -4108,7 +4343,61 @@ static void BulkNote(wchar_t **note, size_t *cap, const wchar_t *line, const wch
     if (need > *cap) { size_t nc = need * 2; wchar_t *n2 = (wchar_t *)xalloc(nc * sizeof(wchar_t)); if (!n2) return; if (*note) { wcscpy(n2, *note); xfree(*note); } else n2[0] = 0; *note = n2; *cap = nc; }
     swprintf(*note + have, *cap - have, L"%ls  (%ls)\n", line, why);
 }
-// mode 1 = JSON, 2 = ROM, 3 = both; given: the paths (one per line) instead of the box's text (.367: the file tree's selection)
+// (.387) an output path inside a VZIP archive's folder -> the path below the archive (UTF-8, '.json' dropped)
+static BOOL VzInnerOf(const wchar_t *found, BOOL isDir, const wchar_t *arch, const wchar_t *src, size_t dl, char *inner, size_t n) {
+    if (isDir || !dl || _wcsnicmp(arch, src, dl) || arch[dl] != L'\\') return FALSE;
+    const wchar_t *rel = found + wcslen(g_root) + 1, *archRel = arch + dl + 1; size_t al = wcslen(archRel);
+    if (wcslen(rel) <= al + 1 || _wcsnicmp(rel, archRel, al) || rel[al] != L'\\') return FALSE;
+    wchar_t t[PATHBUF]; swprintf(t, PATHBUF, L"%ls", rel + al + 1);
+    size_t l = wcslen(t); if (l > 5 && !_wcsicmp(t + l - 5, L".json")) t[l - 5] = 0;
+    for (wchar_t *q = t; *q; q++) if (*q == L'\\') *q = L'/';
+    return WideCharToMultiByte(CP_UTF8, 0, t, -1, inner, (int)n, NULL, NULL) > 0;
+}
+/* (.388) samples: a line "...\\<name>.zip\\<16-digit name>" for a file inside a VZIP archive, given by its hash even
+   when the scan shows it under its real path (or the line doesn't match the scan's tree at all) */
+static BOOL BulkVzHash(ZipJob *j, const wchar_t *line, const wchar_t *src, size_t dl) {
+    if (!dl) return FALSE;
+    wchar_t t[PATHBUF]; swprintf(t, PATHBUF, L"%ls", line);
+    wchar_t *s0 = t; while (*s0 == L' ' || *s0 == L'\t' || *s0 == L'"') s0++;
+    size_t l = wcslen(s0); while (l && (s0[l - 1] == L' ' || s0[l - 1] == L'"' || s0[l - 1] == L'\\' || s0[l - 1] == L'/')) s0[--l] = 0;
+    for (wchar_t *q = s0; *q; q++) if (*q == L'/') *q = L'\\';
+    wchar_t *bs = wcsrchr(s0, L'\\'); if (!bs || bs - s0 < 5 || _wcsnicmp(bs - 4, L".zip", 4)) return FALSE;
+    const wchar_t *h = bs + 1; size_t hl = wcslen(h);
+    if (hl < 1 || hl > 16) return FALSE;
+    for (size_t k = 0; k < hl; k++) if (!iswxdigit(h[k])) return FALSE;
+    *bs = 0;
+    const wchar_t *arel = s0;                          // the archive: a path in the game dump, or within the scan
+    if (!_wcsnicmp(arel, src, dl) && arel[dl] == L'\\') arel += dl + 1;
+    else if (arel[1] == L':') return FALSE;
+    wchar_t arch[PATHBUF]; swprintf(arch, PATHBUF, L"%ls\\%ls", src, arel);
+    if (!VzIsVzip(arch)) return FALSE;
+    wchar_t zn[PATHBUF]; swprintf(zn, PATHBUF, L"%ls\\%ls", arel, h);
+    char inner[40]; WideCharToMultiByte(CP_UTF8, 0, h, -1, inner, sizeof inner, NULL, NULL);
+    int before = j->n; ZipAddOnce(j, arch, zn);
+    if (j->n > before) j->items[j->n - 1].inner = xstrdup(inner);
+    return TRUE;
+}
+// (.387) a folder of a VZIP archive's output: every file below it, as samples (the file inside the archive)
+static void VzAddFolder(ZipJob *j, const wchar_t *dir, const wchar_t *arch, const wchar_t *src, size_t dl, const wchar_t *zarch, int *added) {
+    wchar_t pat[PATHBUF + 8]; swprintf(pat, PATHBUF + 8, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        wchar_t p[PATHBUF]; swprintf(p, PATHBUF, L"%ls\\%ls", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { VzAddFolder(j, p, arch, src, dl, zarch, added); continue; }
+        if (!EndsWithI(p, L".json")) continue;
+        char inner[1200];
+        if (!VzInnerOf(p, FALSE, arch, src, dl, inner, sizeof inner)) continue;
+        wchar_t wi[1200]; MultiByteToWideChar(CP_UTF8, 0, inner, -1, wi, 1200);
+        wchar_t zn[PATHBUF]; swprintf(zn, PATHBUF, L"%ls\\%ls", zarch, wi);
+        int before = j->n; ZipAddOnce(j, arch, zn);
+        if (j->n > before) { j->items[j->n - 1].inner = xstrdup(inner); (*added)++; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+// mode 1 = JSON, 2 = ROM, 3 = both, 4 = (.387) samples of the ROM files; given: the paths (one per line) instead of the
+// box's text (.367: the file tree's selection)
 static void BulkZip(HWND dlg, int mode, const wchar_t *given) {
     if (!g_root[0]) { MessageBoxW(dlg, L"Open a scan first (pick it from the Scan name list).", L"Bulk ZIP", MB_ICONINFORMATION); return; }
     if (g_zipping) { MessageBoxW(dlg, L"A ZIP file is still being made. Wait for it to finish first.", L"Bulk ZIP", MB_ICONINFORMATION); return; }
@@ -4124,6 +4413,7 @@ static void BulkZip(HWND dlg, int mode, const wchar_t *given) {
     wchar_t *note = NULL; size_t ncap = 0; int nPaths = 0, nMiss = 0, nArc = 0;
     HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
     const wchar_t *pj = mode == 3 ? L"JSON\\" : L"", *pr = mode == 3 ? L"ROM\\" : L"";
+    j->sample = mode == 4;
     for (wchar_t *line = txt; line && *line; ) {
         wchar_t *e = line; while (*e && *e != L'\r' && *e != L'\n') e++;
         wchar_t keep = *e; *e = 0;
@@ -4132,22 +4422,35 @@ static void BulkZip(HWND dlg, int mode, const wchar_t *given) {
             nPaths++;
             BOOL isDir = FALSE; PathExists(found, &isDir);
             const wchar_t *relOut = found + rl + (found[rl] == L'\\');
-            if (mode & 1) {
+            if ((mode & 1) && mode != 4) {
                 wchar_t zn[PATHBUF]; swprintf(zn, PATHBUF, L"%ls%ls", pj, relOut);
                 if (isDir) { DWORD lp0 = 0; wchar_t zp[PATHBUF]; swprintf(zp, PATHBUF, L"%ls", zn); for (wchar_t *q = zp; *q; q++) if (*q == L'\\') *q = L'/'; ZipFolderRec(j, found, zp, &lp0); }
                 else ZipAddOnce(j, found, zn);
             }
-            if (mode & 2) {
+            if ((mode & 2) || mode == 4) {   // (4 = samples of the ROM files)
                 wchar_t d[PATHBUF]; BOOL known; int k = DumpOrigNoAsk(found, isDir, d, &known);
                 if (k == 0) { BulkNote(&note, &ncap, line, known ? L"not in the game dump" : L"the game dump folder for this scan isn't known"); nMiss++; }
                 else {
                     const wchar_t *relD = (dl && !_wcsnicmp(d, src, dl) && d[dl] == L'\\') ? d + dl + 1 : wcsrchr(d, L'\\') ? wcsrchr(d, L'\\') + 1 : d;
                     wchar_t zn[PATHBUF]; swprintf(zn, PATHBUF, L"%ls%ls", pr, relD);
                     if (k == 2) { DWORD lp0 = 0; wchar_t zp[PATHBUF]; swprintf(zp, PATHBUF, L"%ls", zn); for (wchar_t *q = zp; *q; q++) if (*q == L'\\') *q = L'/'; ZipFolderRec(j, d, zp, &lp0); }
+                    else if (k == 3 && mode == 4 && VzIsVzip(d)) {    // (.387) inside a VZIP archive: that file
+                        char inner[1200]; int added = 0;
+                        if (isDir) {
+                            VzAddFolder(j, found, d, src, dl, zn, &added);
+                            if (!added) { BulkNote(&note, &ncap, line, L"no files below it inside the archive"); nMiss++; }
+                        } else if (VzInnerOf(found, isDir, d, src, dl, inner, sizeof inner)) {
+                            wchar_t wi[1200]; MultiByteToWideChar(CP_UTF8, 0, inner, -1, wi, 1200);
+                            wchar_t zn2[PATHBUF]; swprintf(zn2, PATHBUF, L"%ls\\%ls", zn, wi);
+                            int before = j->n; ZipAddOnce(j, d, zn2);
+                            if (j->n > before) j->items[j->n - 1].inner = xstrdup(inner);
+                        } else { BulkNote(&note, &ncap, line, L"its place inside the archive couldn't be worked out"); nMiss++; }
+                    }
                     else { if (k == 3) nArc++; ZipAddOnce(j, d, zn); }
                 }
             }
-        } else if (isPath) { nPaths++; nMiss++; BulkNote(&note, &ncap, line, L"not found in this scan"); }
+        } else if (isPath && mode == 4 && BulkVzHash(j, line, src, dl)) nPaths++;   // (.388) <archive>.zip\<16-digit name>
+        else if (isPath) { nPaths++; nMiss++; BulkNote(&note, &ncap, line, L"not found in this scan"); }
         *e = keep;
         line = e; while (*line == L'\r' || *line == L'\n') line++;
     }
@@ -4164,12 +4467,13 @@ static void BulkZip(HWND dlg, int mode, const wchar_t *given) {
         if (m) {
             int o = swprintf(m, nl, L"Pasted paths: %d - found %d.\n", nPaths, nPaths - nMiss);
             if (nMiss) o += swprintf(m + o, nl - o, L"%d of the pasted paths couldn't be found (everything else is in the ZIP):\n%ls", nMiss, note);
-            if (nArc) o += swprintf(m + o, nl - o, L"%ls%d of the files are inside archives in the game dump: the archive itself is in the ZIP.", nMiss ? L"\n" : L"", nArc);
+            if (nArc) o += swprintf(m + o, nl - o, L"%ls%d of the files are inside archives in the game dump: the archive itself is in the ZIP%ls.", nMiss ? L"\n" : L"", nArc, mode == 4 ? L" (its first and last 16 MB if it's over 32 MB)" : L"");
+            if (mode == 4) o += swprintf(m + o, nl - o, L"\nSamples: files up to 32 MB are whole; bigger ones are their first and last 16 MB (_head.bin, _tail.bin) and their size (_size.txt); a file inside a VZIP archive is that file, unpacked.");
         }
         j->note = m;
     }
     xfree(note);
-    wchar_t sug[MAX_PATH]; swprintf(sug, MAX_PATH, L"%.80ls - %ls.zip", scan, mode == 1 ? L"JSON" : mode == 2 ? L"ROM" : L"JSON and ROM");
+    wchar_t sug[MAX_PATH]; swprintf(sug, MAX_PATH, L"%.80ls - %ls.zip", scan, mode == 1 ? L"JSON" : mode == 2 ? L"ROM" : mode == 4 ? L"ROM samples" : L"JSON and ROM");
     if (!AskZipPath(sug, j->out)) { FreeZipJob(j); return; }
     StartZip(j);
 }
@@ -4216,14 +4520,17 @@ static LRESULT CALLBACK BulkDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         HINSTANCE inst = GetModuleHandleW(NULL);
         struct { const wchar_t *cls, *txt; DWORD st, ex; int id; } c[] = {
-            { L"STATIC", L"Paste full file paths here to generate a ZIP file of all those files", 0, 0, BZ_HEAD },
+            { L"STATIC", g_bulkSample ? L"Paste file paths here to ZIP a sample of each from the ROM: up to 32 MB the whole file, bigger ones their first and last 16 MB; a file inside data.zip (VZIP) just that file"
+                                      : L"Paste full file paths here to generate a ZIP file of all those files", SS_ENDELLIPSIS, 0, BZ_HEAD },
             { L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, BZ_EDIT },
             { L"BUTTON", L"ZIP JSON", BS_PUSHBUTTON | WS_TABSTOP, 0, BZ_JSON },
             { L"BUTTON", L"ZIP ROM", BS_PUSHBUTTON | WS_TABSTOP, 0, BZ_ROM },
             { L"BUTTON", L"ZIP both", BS_PUSHBUTTON | WS_TABSTOP, 0, BZ_BOTH },
             { L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, 0, BZ_CLEAR },
+            { L"BUTTON", L"ZIP samples", BS_PUSHBUTTON | WS_TABSTOP, 0, BZ_SAMPLE },
         };
         for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+            if (g_bulkSample ? (c[i].id == BZ_JSON || c[i].id == BZ_ROM || c[i].id == BZ_BOTH) : c[i].id == BZ_SAMPLE) continue;
             HWND h = CreateWindowExW(c[i].ex, c[i].cls, c[i].txt, WS_CHILD | WS_VISIBLE | c[i].st, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)c[i].id, inst, NULL);
             SendMessageW(h, WM_SETFONT, (WPARAM)g_font, TRUE);
         }
@@ -4237,8 +4544,8 @@ static LRESULT CALLBACK BulkDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int ey = m + hh + S(4), eh = h - ey - bh - g - m;
         MoveWindow(GetDlgItem(hwnd, BZ_EDIT), m, ey, w - 2 * m, eh, TRUE);
         int y = ey + eh + g, bw = S(110), x = m;
-        int ids[3] = { BZ_JSON, BZ_ROM, BZ_BOTH };
-        for (int i = 0; i < 3; i++) { MoveWindow(GetDlgItem(hwnd, ids[i]), x, y, bw, bh, TRUE); x += bw + g; }
+        int ids[4] = { BZ_JSON, BZ_ROM, BZ_BOTH, BZ_SAMPLE };
+        for (int i = 0; i < 4; i++) if (GetDlgItem(hwnd, ids[i])) { MoveWindow(GetDlgItem(hwnd, ids[i]), x, y, bw, bh, TRUE); x += bw + g; }
         MoveWindow(GetDlgItem(hwnd, BZ_CLEAR), w - m - S(80), y, S(80), bh, TRUE);
         return 0;
     }
@@ -4248,6 +4555,7 @@ static LRESULT CALLBACK BulkDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case BZ_JSON: BulkZip(hwnd, 1, NULL); return 0;
         case BZ_ROM:  BulkZip(hwnd, 2, NULL); return 0;
         case BZ_BOTH: BulkZip(hwnd, 3, NULL); return 0;
+        case BZ_SAMPLE: BulkZip(hwnd, 4, NULL); return 0;
         case BZ_CLEAR: SetWindowTextW(GetDlgItem(hwnd, BZ_EDIT), L""); SetFocus(GetDlgItem(hwnd, BZ_EDIT)); return 0;
         case IDCANCEL: DestroyWindow(hwnd); return 0;
         }
@@ -4257,8 +4565,10 @@ static LRESULT CALLBACK BulkDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
-static void ShowBulkZip(void) {
-    if (g_bulkDlg) { ShowWindow(g_bulkDlg, SW_RESTORE); SetForegroundWindow(g_bulkDlg); return; }
+static void ShowBulkZip(BOOL sample) {
+    if (g_bulkDlg && g_bulkSample == sample) { ShowWindow(g_bulkDlg, SW_RESTORE); SetForegroundWindow(g_bulkDlg); return; }
+    if (g_bulkDlg) DestroyWindow(g_bulkDlg);         // the other kind is open: one window at a time
+    g_bulkSample = sample;
     static int reg = 0;
     HINSTANCE inst = GetModuleHandleW(NULL);
     if (!reg) {
@@ -4269,7 +4579,7 @@ static void ShowBulkZip(void) {
     }
     RECT r; GetWindowRect(g_wnd, &r);
     int w = S(760), h = S(520);
-    g_bulkDlg = CreateWindowExW(0, L"Ns2digBulkZip", L"Bulk ZIP", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    g_bulkDlg = CreateWindowExW(0, L"Ns2digBulkZip", sample ? L"Bulk sample ZIP" : L"Bulk ZIP", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                 r.left + (r.right - r.left - w) / 2, r.top + (r.bottom - r.top - h) / 2, w, h, g_wnd, NULL, inst, NULL);
     if (!g_bulkDlg) return;
     UiSkinWindow(g_bulkDlg);
@@ -4794,6 +5104,114 @@ static int FlowRow(FlowItem *it, int n, int x0, int y, int maxw, int rh, int gap
     return y + rh;
 }
 
+/* ------------------------------------------------------------------ (.400) update check: click the build number
+   Asks GitHub for the newest release of blamesociety/ns2dig (api.github.com/.../releases/latest), compares its tag
+   (e.g. 2026-11-25.399) with this build's stamp number by number, and offers to download it if it's newer.
+   WinHTTP is loaded when needed, so nothing extra is linked. */
+#define WM_APP_UPDATE (WM_APP + 31)
+#define NS2DIG_REPO L"blamesociety/ns2dig"
+typedef struct { int ok; char tag[64], page[512], zip[512], err[200]; } UpdInfo;
+typedef void *HINET_;
+static int UpdNums(const char *s, long *v, int mx) {     // the numbers in a version string, in order
+    int n = 0;
+    while (*s && n < mx) { if (*s >= '0' && *s <= '9') { v[n++] = strtol(s, (char **)&s, 10); } else s++; }
+    return n;
+}
+static int UpdCompare(const char *a, const char *b) {    // >0 if a is newer than b
+    long x[8] = { 0 }, y[8] = { 0 }; int nx = UpdNums(a, x, 8), ny = UpdNums(b, y, 8), n = nx > ny ? nx : ny;
+    for (int i = 0; i < n; i++) if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1;
+    return 0;
+}
+static void UpdJsonStr(const char *js, const char *key, char *out, size_t n, const char *after) {
+    out[0] = 0; const char *p = after ? strstr(js, after) : js; if (!p) return;
+    char k[64]; snprintf(k, sizeof k, "\"%s\"", key);
+    p = strstr(p, k); if (!p) return;
+    p = strchr(p + strlen(k), ':'); if (!p) return;
+    while (*++p == ' ');
+    if (*p != '"') return;
+    size_t i = 0; for (p++; *p && *p != '"' && i + 1 < n; p++) { if (*p == '\\' && p[1]) p++; out[i++] = *p; }
+    out[i] = 0;
+}
+static DWORD WINAPI UpdThread(LPVOID arg) {
+    HWND wnd = (HWND)arg;
+    UpdInfo *u = (UpdInfo *)calloc(1, sizeof *u);
+    if (!u) { InterlockedExchange(&g_updChecking, 0); return 0; }
+    HMODULE w = LoadLibraryW(L"winhttp.dll");
+    typedef HINET_ (WINAPI *Open_)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
+    typedef HINET_ (WINAPI *Conn_)(HINET_, LPCWSTR, WORD, DWORD);
+    typedef HINET_ (WINAPI *Req_)(HINET_, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD);
+    typedef BOOL (WINAPI *Send_)(HINET_, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
+    typedef BOOL (WINAPI *Recv_)(HINET_, LPVOID);
+    typedef BOOL (WINAPI *Read_)(HINET_, LPVOID, DWORD, LPDWORD);
+    typedef BOOL (WINAPI *Hdr_)(HINET_, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
+    typedef BOOL (WINAPI *Close_)(HINET_);
+    Open_ hOpen = w ? (Open_)(void *)GetProcAddress(w, "WinHttpOpen") : NULL;
+    Conn_ hConn = w ? (Conn_)(void *)GetProcAddress(w, "WinHttpConnect") : NULL;
+    Req_ hReq = w ? (Req_)(void *)GetProcAddress(w, "WinHttpOpenRequest") : NULL;
+    Send_ hSend = w ? (Send_)(void *)GetProcAddress(w, "WinHttpSendRequest") : NULL;
+    Recv_ hRecv = w ? (Recv_)(void *)GetProcAddress(w, "WinHttpReceiveResponse") : NULL;
+    Read_ hRead = w ? (Read_)(void *)GetProcAddress(w, "WinHttpReadData") : NULL;
+    Hdr_ hHdr = w ? (Hdr_)(void *)GetProcAddress(w, "WinHttpQueryHeaders") : NULL;
+    Close_ hClose = w ? (Close_)(void *)GetProcAddress(w, "WinHttpCloseHandle") : NULL;
+    if (!hOpen || !hConn || !hReq || !hSend || !hRecv || !hRead || !hHdr || !hClose) snprintf(u->err, sizeof u->err, "Windows' web access (WinHTTP) isn't available.");
+    else {
+        HINET_ s = hOpen(L"ns2dig/" TEXT(BUILD_STAMP), 0 /* default proxy */, NULL, NULL, 0), c = NULL, r = NULL;
+        if (s) c = hConn(s, L"api.github.com", 443, 0);
+        if (c) r = hReq(c, L"GET", L"/repos/" NS2DIG_REPO L"/releases/latest", NULL, NULL, NULL, 0x00800000 /* WINHTTP_FLAG_SECURE */);
+        if (r && hSend(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, NULL, 0, 0, 0) && hRecv(r, NULL)) {
+            DWORD st = 0, sl = sizeof st;
+            hHdr(r, 19 /* STATUS_CODE */ | 0x20000000 /* FLAG_NUMBER */, NULL, &st, &sl, NULL);
+            size_t cap = 1 << 16, len = 0; char *b = (char *)malloc(cap + 1); DWORD got;
+            while (b && hRead(r, b + len, (DWORD)(cap - len), &got) && got) {
+                len += got;
+                if (len == cap) { char *t = (char *)realloc(b, cap * 2 + 1); if (!t) break; b = t; cap *= 2; }
+            }
+            if (b) {
+                b[len] = 0;
+                if (st == 200) {
+                    UpdJsonStr(b, "tag_name", u->tag, sizeof u->tag, NULL);
+                    UpdJsonStr(b, "html_url", u->page, sizeof u->page, NULL);
+                    UpdJsonStr(b, "browser_download_url", u->zip, sizeof u->zip, "\"assets\"");
+                    u->ok = u->tag[0] != 0;
+                    if (!u->ok) snprintf(u->err, sizeof u->err, "GitHub's answer had no release in it.");
+                } else if (st == 404) snprintf(u->err, sizeof u->err, "No releases were found on GitHub.");
+                else if (st == 403 || st == 429) snprintf(u->err, sizeof u->err, "GitHub is limiting requests right now (status %lu) - try again in a while.", (unsigned long)st);
+                else snprintf(u->err, sizeof u->err, "GitHub answered with status %lu.", (unsigned long)st);
+                free(b);
+            }
+        } else snprintf(u->err, sizeof u->err, "Couldn't reach GitHub (error %lu) - check the internet connection.", (unsigned long)GetLastError());
+        if (r) hClose(r); if (c) hClose(c); if (s) hClose(s);
+    }
+    if (!PostMessageW(wnd, WM_APP_UPDATE, 0, (LPARAM)u)) free(u);
+    return 0;
+}
+static void StartUpdateCheck(void) {
+    if (InterlockedCompareExchange(&g_updChecking, 1, 0)) return;
+    InvalidateRect(g_wnd, &g_sbRect, FALSE);
+    HANDLE t = CreateThread(NULL, 0, UpdThread, g_wnd, 0, NULL);
+    if (t) CloseHandle(t); else { InterlockedExchange(&g_updChecking, 0); InvalidateRect(g_wnd, &g_sbRect, FALSE); }
+}
+static void UpdateCheckDone(UpdInfo *u) {
+    InterlockedExchange(&g_updChecking, 0); InvalidateRect(g_wnd, &g_sbRect, FALSE);
+    wchar_t m[1400];
+    if (!u->ok) {
+        swprintf(m, 1400, L"Couldn't check for a newer version.\n\n%hs\n\nYou can look yourself at:\nhttps://github.com/" NS2DIG_REPO L"/releases", u->err);
+        MessageBoxW(g_wnd, m, L"ns2dig - updates", MB_ICONINFORMATION);
+    } else if (UpdCompare(u->tag, BUILD_STAMP) > 0) {
+        swprintf(m, 1400, L"A newer version of ns2dig is on GitHub.\n\nYou have:   Build " TEXT(BUILD_STAMP) L"\nNewest:      %hs\n\n"
+                          L"Download it now? (It opens in your web browser%ls.)", u->tag, u->zip[0] ? L" and downloads ns2dig.zip" : L" on the release page");
+        if (MessageBoxW(g_wnd, m, L"ns2dig - update available", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            wchar_t url[600]; MultiByteToWideChar(CP_UTF8, 0, u->zip[0] ? u->zip : u->page, -1, url, 600);
+            if (!url[0]) swprintf(url, 600, L"https://github.com/" NS2DIG_REPO L"/releases/latest");
+            ShellExecuteW(g_wnd, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+        }
+    } else {
+        swprintf(m, 1400, L"You have the latest version.\n\nYou have:   Build " TEXT(BUILD_STAMP) L"\nNewest on GitHub:   %hs", u->tag);
+        MessageBoxW(g_wnd, m, L"ns2dig - updates", MB_ICONINFORMATION);
+    }
+    free(u);
+}
+
 static void Layout(int w, int h) {
     int m = S(10), gap = S(6), rh = g_rowH, y = m;
     // status bar along the bottom: a "ready" dot and the status text, the build number on the right, and under
@@ -4867,8 +5285,8 @@ static void Layout(int w, int h) {
         int tb = BtnW(g_typesbtn, 110); if (tb > split) tb = split;
         MoveWindow(g_typesbtn, m, y, tb, rh, TRUE);
         // extra buttons go to the right of the file-type filter (Stop ZIP while a ZIP is being made)
-        FlowItem extra[] = { { g_bmBtn, BtnW(g_bmBtn, 90), 0 }, { g_bulkBtn, BtnW(g_bulkBtn, 80), 0 }, { g_zipstop, BtnW(g_zipstop, 80), 0 } };
-        FlowRow(extra, 3, m + tb + gap, y, split - tb - gap, rh, S(4));
+        FlowItem extra[] = { { g_bmBtn, BtnW(g_bmBtn, 90), 0 }, { g_bulkBtn, BtnW(g_bulkBtn, 80), 0 }, { g_bulkSmpBtn, BtnW(g_bulkSmpBtn, 120), 0 }, { g_zipstop, BtnW(g_zipstop, 80), 0 } };
+        FlowRow(extra, 4, m + tb + gap, y, split - tb - gap, rh, S(4));
         ShowWindow(g_gobtn, SW_SHOW);
     }
     int treeTop = y + rh + S(6);
@@ -4957,6 +5375,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_typesbtn = MakeCtl(L"BUTTON", L"File types: all", BS_PUSHBUTTON, 0, ID_TYPES);
         g_bmBtn   = MakeCtl(L"BUTTON", L"Bookmarks", BS_PUSHBUTTON, 0, ID_BOOKMARKS);
         g_bulkBtn = MakeCtl(L"BUTTON", L"Bulk ZIP", BS_PUSHBUTTON, 0, ID_BULKZIP);
+        g_bulkSmpBtn = MakeCtl(L"BUTTON", L"Bulk sample ZIP", BS_PUSHBUTTON, 0, ID_BULKSAMPLE);
         g_zipstop = MakeCtl(L"BUTTON", L"Stop ZIP", BS_PUSHBUTTON, 0, ID_ZIPSTOP);
         ShowWindow(g_zipstop, SW_HIDE);
         SendMessageW(g_gopath, EM_SETCUEBANNER, TRUE, (LPARAM)L"Paste any path and press Enter to go to it");
@@ -5075,6 +5494,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_CTLCOLORBTN:
         return UiCtlColor(msg, (HDC)wp, (HWND)lp);
     case WM_APP_THUMB: UiThumbArrived((ThumbJob *)lp); return 0;
+    case WM_APP_UPDATE: UpdateCheckDone((UpdInfo *)lp); return 0;
     case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize.x = S(1000); ((MINMAXINFO *)lp)->ptMinTrackSize.y = S(520); return 0;
     case 0x02E0: { /* WM_DPICHANGED */
         g_dpi = HIWORD(wp) ? HIWORD(wp) : 96;
@@ -5088,12 +5508,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETCURSOR: {
         POINT pt; GetCursorPos(&pt); ScreenToClient(hwnd, &pt);
         if ((HWND)wp == hwnd && OverSplitter(pt.x, pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
+        if ((HWND)wp == hwnd && PtInRect(&g_buildRect, pt)) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }   // (.400)
         break;
     }
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+        POINT bp = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        if (PtInRect(&g_buildRect, bp)) { StartUpdateCheck(); return 0; }    // (.400) click the build number
         if (OverSplitter((short)LOWORD(lp), (short)HIWORD(lp))) { g_dragging = 1; SetCapture(hwnd); }
         return 0;
+    }
+    case WM_MOUSELEAVE: if (g_buildHot) { g_buildHot = FALSE; InvalidateRect(hwnd, &g_sbRect, FALSE); } return 0;
     case WM_MOUSEMOVE:
+        {   POINT bp = { (short)LOWORD(lp), (short)HIWORD(lp) }; BOOL hot = PtInRect(&g_buildRect, bp);   // (.400) underline on hover
+            if (hot != g_buildHot) { g_buildHot = hot; InvalidateRect(hwnd, &g_sbRect, FALSE);
+                if (hot) { TRACKMOUSEEVENT te = { sizeof te, TME_LEAVE, hwnd, 0 }; TrackMouseEvent(&te); } } }
         if (g_dragging) {
             RECT rc; GetClientRect(hwnd, &rc);
             g_split = MulDiv((short)LOWORD(lp) - S(8) - S(3), 96, g_dpi);
@@ -5215,7 +5643,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_GOBTN:      GoToPath(); break;
         case ID_TYPES:      ShowTypesDialog(); break;
         case ID_BOOKMARKS:  ShowBookmarksMenu(); break;
-        case ID_BULKZIP:    ShowBulkZip(); break;
+        case ID_BULKZIP:    ShowBulkZip(FALSE); break;
+        case ID_BULKSAMPLE: ShowBulkZip(TRUE); break;
         case ID_BMSTAR:     ToggleBookmark(); break;
         case ID_ZIPSTOP:    StopZip(); break;
         case ID_PLAYSND: if (IsSoundOut(g_cur)) OpenSound(g_cur); break;

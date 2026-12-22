@@ -17,6 +17,8 @@ void UiSkinWindow(HWND top);
 #include <objbase.h>
 #include <wincodec.h>
 #include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
+#include "vzip_core.h" // (.388) and from inside a VZIP archive (Star Fox data.zip)
+#include "nvn2_core.h" // (.388) Star Fox's headerless Switch 2 textures (*.nvn_gen2.raw)
 
 // JPEG / PNG / GIF (e.g. Mario Kart World control\icon_<language>.dat) -> "NSDIGIMG" + width + height + RGBA, using
 // Windows' own picture decoder (WIC). NULL if it can't be decoded.
@@ -90,9 +92,66 @@ static int S_(TV *v, int x) { return MulDiv(x, v->dpi, 96); }
 
 // read the texture container from the dump (decompressed, taken out of its archive, terrain/XTX turned into
 // RGBA, BFRES -> embedded BNTX). Returns malloc'd bytes or NULL with err set.
+// (.388) the same file inside the game's other VZIP archives: <game>\updates\*\romfs\<name> (newest first), then
+// <game>\base\romfs\<name>, where <name> is the archive's own path below romfs
+static unsigned char *TvVzOther(const wchar_t *arch, const char *inner, size_t *n) {
+    wchar_t root[2100], tail[600], cand[2100]; swprintf(root, 2100, L"%ls", arch);
+    wchar_t *rf = NULL, *q = root;
+    while ((q = wcsstr(q, L"\\romfs\\")) != NULL) { rf = q; q++; }
+    if (!rf) return NULL;
+    swprintf(tail, 600, L"%ls", rf + 7); *rf = 0;                     // root = <game>\base or <game>\updates\<n>
+    wchar_t *bs = wcsrchr(root, L'\\'); if (!bs) return NULL;
+    if (bs > root && !_wcsicmp(bs + 1, L"base")) *bs = 0;
+    else { *bs = 0; bs = wcsrchr(root, L'\\'); if (!bs || _wcsicmp(bs + 1, L"updates")) return NULL; *bs = 0; }
+    wchar_t ups[16][64]; int nu = 0; WIN32_FIND_DATAW fd;
+    swprintf(cand, 2100, L"%ls\\updates\\*", root);
+    HANDLE h = NupFindFirstFileW(cand, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do { if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.' && nu < 16) swprintf(ups[nu++], 64, L"%ls", fd.cFileName); }
+        while (NupFindNextFileW(h, &fd));
+        NupFindClose(h);
+    }
+    for (int i = 0; i < nu; i++) for (int j = i + 1; j < nu; j++) if (_wtoi(ups[j]) > _wtoi(ups[i])) { wchar_t t[64]; wcscpy(t, ups[i]); wcscpy(ups[i], ups[j]); wcscpy(ups[j], t); }
+    for (int i = 0; i <= nu; i++) {
+        if (i < nu) swprintf(cand, 2100, L"%ls\\updates\\%ls\\romfs\\%ls", root, ups[i], tail);
+        else swprintf(cand, 2100, L"%ls\\base\\romfs\\%ls", root, tail);
+        if (!_wcsicmp(cand, arch) || !VzIsVzip(cand)) continue;
+        char e[200]; unsigned char *r = VzReadMember(cand, inner, n, e, sizeof e);
+        if (r) return r;
+    }
+    return NULL;
+}
+
 static unsigned char *TvLoadBytes(const wchar_t *path, const char *inner, size_t *outN, char *tdesc, size_t tdn, char *err, size_t errn) {
     size_t n; tdesc[0] = 0;
-    unsigned char *b = TvReadAll(path, &n);
+    unsigned char *b;
+    if (inner && inner[0] && VzIsVzip(path)) {      // (.388) a file inside a VZIP archive: just that file
+        b = VzReadMember(path, inner, &n, err, errn);
+        if (!b) return NULL;
+        size_t il = strlen(inner); const char *suf = ".nvn_gen2.raw";
+        if (il > strlen(suf) + 2 && !_stricmp(inner + il - strlen(suf), suf)) {   // <source>.<n>.nvn_gen2.raw + <source>.import
+            char rec[1300]; snprintf(rec, sizeof rec, "%.*s", (int)(il - strlen(suf)), inner);
+            char *dot = strrchr(rec, '.'); if (dot) *dot = 0;               // drop .<n>
+            strncat(rec, ".import", sizeof rec - strlen(rec) - 1);
+            size_t rn = 0; char e2[300] = "";
+            unsigned char *r = VzReadMember(path, rec, &rn, e2, sizeof e2);
+            if (!r) r = TvVzOther(path, rec, &rn);   // the record may be in another data.zip (base / update)
+            if (!r) { free(b); snprintf(err, errn, "This texture's record %s couldn't be read: %s", rec, e2); return NULL; }
+            int w = 0, h = 0;
+            unsigned char *img = Nvn2Decode(b, n, r, rn, &w, &h, tdesc, tdn, err, errn);
+            free(b); free(r);
+            if (!img) return NULL;
+            unsigned char *o = (unsigned char *)malloc(16 + (size_t)w * h * 4);
+            if (!o) { free(img); snprintf(err, errn, "Out of memory."); return NULL; }
+            memcpy(o, "NSDIGIMG", 8);
+            o[8] = (unsigned char)w; o[9] = (unsigned char)(w >> 8); o[10] = o[11] = 0;
+            o[12] = (unsigned char)h; o[13] = (unsigned char)(h >> 8); o[14] = o[15] = 0;
+            memcpy(o + 16, img, (size_t)w * h * 4); free(img);
+            *outN = 16 + (size_t)w * h * 4;
+            return o;
+        }
+        inner = NULL;                                // the file itself goes through the checks below
+    } else b = TvReadAll(path, &n);
     if (!b) { snprintf(err, errn, "The file couldn't be read from the game dump."); return NULL; }
     b = TvUnzstd(b, n, &n);
     if (!b) { snprintf(err, errn, "The file couldn't be decompressed."); return NULL; }
@@ -294,6 +353,14 @@ static LRESULT CALLBACK TvImgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (v) {
             SetBkMode(mem, TRANSPARENT); SetTextColor(mem, RGB(220, 220, 220)); SelectObject(mem, v->font);
             const wchar_t *m = !v->loaded ? (v->err[0] ? L"Couldn't load the textures." : L"Loading...") : v->err[0] ? L"This texture can't be shown." : L"";
+            if (v->err[0]) {                       // (.389) say why in the middle too, not only in the info line
+                wchar_t t[900]; int l = swprintf(t, 900, L"%ls\n\n", m);
+                MultiByteToWideChar(CP_UTF8, 0, v->err, -1, t + l, 900 - l);
+                RECT r2 = rc; InflateRect(&r2, -24, 0);
+                RECT m2 = r2; DrawTextW(mem, t, -1, &m2, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+                r2.top = (rc.bottom - (m2.bottom - m2.top)) / 2; if (r2.top < 0) r2.top = 0;
+                DrawTextW(mem, t, -1, &r2, DT_CENTER | DT_WORDBREAK);
+            } else
             DrawTextW(mem, m, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
         BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);

@@ -19,6 +19,7 @@ void UiSkinWindow(HWND top);
 #include <stdarg.h>
 #include <ctype.h>
 #include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
+#include "vzip_core.h" // (.391) Star Fox: files inside a VZIP archive (data.zip)
 #include "dkb_jp.h"    // (.344) voxel material labels in English
 
 #define V3_MAXTEX 16384             // (was 4096: walking with a big full-detail area (6000 x 6000) and all the foliage met more
@@ -6478,6 +6479,40 @@ static int V3LoadDkbLayer(V3 *v) {
     return 1;
 }
 
+// (.391) Star Fox's headerless mesh buffers inside data.zip (geom = L"vzmesh:<path inside the archive>"): u16 triangle
+// corners in first-use order, then the vertex data from the next 4-byte boundary, each attribute a block of its own; the
+// first block is the positions, x y z w as signed 16-bit numbers (-1..1 of the model's box; w is +-1). Same checks as
+// ns2dig.py's read_raw_mesh. The real size isn't in the file, so the model is shown in its -1..1 box. OUR reading.
+static int VoxLoadRawMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW) {
+    memset(p, 0, sizeof(*p));
+    p->isTriMesh = 1; p->scale[0] = p->scale[1] = p->scale[2] = 1;
+    char inner[2048]; WideCharToMultiByte(CP_UTF8, 0, innerW, -1, inner, sizeof inner, NULL, NULL);
+    size_t n = 0; char e[300] = "";
+    unsigned char *b = VzReadMember(arch, inner, &n, e, sizeof e);
+    if (!b) { snprintf(p->err, sizeof p->err, "The file couldn't be read from data.zip: %s", e); return 0; }
+    size_t n2 = n / 2, i = 0; int m = -1;
+    while (i < n2) { int x = b[2 * i] | (b[2 * i + 1] << 8); if (x > m + 1) break; if (x > m) m = x; i++; }
+    i -= i % 3;
+    int V = 0; for (size_t k = 0; k < i; k++) { int x = b[2 * k] | (b[2 * k + 1] << 8); if (x + 1 > V) V = x + 1; }
+    size_t vo = (2 * i + 3) & ~(size_t)3;
+    if (i < 12 || V < 3 || vo >= n || (n - vo) % V || (n - vo) / V < 8 || (n - vo) / V > 128) {
+        free(b); snprintf(p->err, sizeof p->err, "This doesn't look like a mesh buffer (corner list / vertex data don't fit)."); return 0; }
+    int ok1 = 0;
+    for (int k = 0; k < V; k++) { int w = (short)(b[vo + 8 * k + 6] | (b[vo + 8 * k + 7] << 8)); if (w == 32767 || w == -32767) ok1++; }
+    if (ok1 < V * 95 / 100) { free(b); snprintf(p->err, sizeof p->err, "The first vertex block isn't positions as expected."); return 0; }
+    p->tv = (float *)malloc((size_t)V * 12); p->ti = (uint32_t *)malloc(i * 4); p->tmat = (uint16_t *)calloc(i / 3 + 1, 2);
+    if (!p->tv || !p->ti || !p->tmat) { free(b); free(p->tv); free(p->ti); free(p->tmat); p->tv = NULL; p->ti = NULL; p->tmat = NULL; snprintf(p->err, sizeof p->err, "Out of memory."); return 0; }
+    for (int k = 0; k < V; k++) for (int c = 0; c < 3; c++) {
+        const unsigned char *q = b + vo + 8 * k + 2 * c; p->tv[3 * k + c] = (short)(q[0] | (q[1] << 8)) / 32767.0f; }
+    for (size_t k = 0; k < i; k++) p->ti[k] = b[2 * k] | (b[2 * k + 1] << 8);
+    p->ntv = V; p->nti = i / 3; p->solid = p->nti;
+    snprintf(p->matName[0], VOX_MATN, "mesh"); p->nmat = 1; p->matCount[0] = p->nti;
+    snprintf(p->shapeType, sizeof p->shapeType, "Mesh buffer (no header): %u triangles, %d vertices, %u bytes each - shown in its -1..1 box (the real size isn't in the file)",
+             (unsigned)p->nti, V, (unsigned)((n - vo) / V));
+    free(b);
+    return 1;
+}
+
 static DWORD WINAPI V3Worker(LPVOID p) {
     V3Job *j = (V3Job *)p;
     V3 *v = j->v;
@@ -6485,6 +6520,7 @@ static DWORD WINAPI V3Worker(LPVOID p) {
     if (j->doLoad) {
         int ok = !wcscmp(v->geom, L"phive") ? VoxLoadPhive(&v->part, v->dir) : !wcscmp(v->geom, L"terrain") ? VoxLoadTerrain(&v->part, v->dir) : V3IsTerrainGrid(v) ? V3LoadTerrainGrid(v) : !wcscmp(v->geom, L"bfres") ? VoxLoadBfres(&v->part, v->dir)
                : !wcscmp(v->geom, L"cloth") ? V3LoadClothView(v) : V3IsDkbLayer(v) ? V3LoadDkbLayer(v)
+               : !wcsncmp(v->geom, L"vzmesh:", 7) ? VoxLoadRawMesh(&v->part, v->dir, v->geom + 7)
                : v->geom[0] ? VoxLoadObject(&v->part, v->dir, v->geom) : VoxLoad(&v->part, v->dir);
         if (ok && v->part.isModel) {
             v->bodyN = v->part.skN;

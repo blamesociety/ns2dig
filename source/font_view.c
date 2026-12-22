@@ -11,6 +11,7 @@ void UiSkinWindow(HWND top);
 #include <stdio.h>
 #include <stdint.h>
 #include <wchar.h>
+#include "nupfs.h"     // (.385) game files can be read straight from a .nup archive (was missing: error 3)
 #include "font_win.h"
 
 #define FV_CLASS L"AlsarcFontView"

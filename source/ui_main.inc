@@ -589,6 +589,7 @@ static void UiPaintHeader(HDC dc) {
 }
 
 /* ------------------------------------------------------------------ status bar */
+static RECT g_buildRect; static BOOL g_buildHot; static volatile LONG g_updChecking;   // (.400) update check
 static void UiPaintStatusBar(HDC dc) {
     if (g_sbRect.bottom <= g_sbRect.top) return;
     FillRect(dc, &g_sbRect, g_brStatus);
@@ -597,7 +598,17 @@ static void UiPaintStatusBar(HDC dc) {
     HFONT of = (HFONT)SelectObject(dc, g_smallFont ? g_smallFont : g_font);
     SetBkMode(dc, TRANSPARENT); SetTextColor(dc, UI_DIM);
     RECT r = g_sbRect; r.right -= S(12); r.top += S(4); r.bottom = r.top + S(24);
-    DrawTextW(dc, L"Build " TEXT(BUILD_STAMP), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    {   // (.400) the build number is a link: click it to check GitHub for a newer release
+        RECT m = r; DrawTextW(dc, L"Build " TEXT(BUILD_STAMP), -1, &m, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+        int tw = m.right - m.left; SetRect(&g_buildRect, r.right - tw, r.top, r.right, r.bottom);
+        if (g_buildHot || g_updChecking) SetTextColor(dc, UI_ACC_HOT);
+    }
+    DrawTextW(dc, g_updChecking ? L"Checking for updates..." : L"Build " TEXT(BUILD_STAMP), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    if (g_buildHot && !g_updChecking) {               // underline it while the mouse is over it
+        RECT u = { g_buildRect.left, (r.top + r.bottom) / 2 + S(7), g_buildRect.right, (r.top + r.bottom) / 2 + S(8) };
+        HBRUSH ub = CreateSolidBrush(UI_ACC_HOT); FillRect(dc, &u, ub); DeleteObject(ub);
+    }
+    SetTextColor(dc, UI_DIM);
     // a green "ready" dot, amber while working
     int cy = g_sbRect.top + S(16), cx = g_sbRect.left + S(14), rr = S(4);
     COLORREF dotc = (g_running || g_searching || g_zipping) ? UI_ACC2 : RGB(0x5C, 0xCF, 0x7A);

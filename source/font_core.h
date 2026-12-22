@@ -172,7 +172,10 @@ static int FcpxParse(Fcpx *c, const unsigned char *b, size_t n) {
     return FcpxBlock(c, b, n, 0x18, 0);
 }
 static int FcpxEntHas(const FcpxEnt *e, unsigned cp) {
-    for (int i = 0; i < e->nr; i++) if (cp >= e->r[i].lo && cp <= e->r[i].hi) return 1;
+    // (.384) a range whose start has the top bit set is left out (SMBW's AccountNameFont: 1-FFFF except U+0409 U+040A
+    // U+20A7 U+20AF) - our reading
+    for (int i = 0; i < e->nr; i++) if ((e->r[i].lo & 0x80000000u) && cp >= (e->r[i].lo & 0x7FFFFFFFu) && cp <= e->r[i].hi) return 0;
+    for (int i = 0; i < e->nr; i++) if (!(e->r[i].lo & 0x80000000u) && cp >= e->r[i].lo && cp <= e->r[i].hi) return 1;
     return 0;
 }
 

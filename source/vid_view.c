@@ -1,10 +1,44 @@
-/* Video player: the game's WebM movies (romfs\Movie\*.webm - VP9, no sound), decoded with libvpx.
+/* Video player: the game's WebM movies (romfs\Movie\*.webm - VP9, no sound), decoded with libvpx, and (.385) MP4 videos
+   (H.264 / H.265 with AAC sound, e.g. Unreal Engine games), decoded by Windows' own Media Foundation.
    Play / pause, frame stepping, a position slider, looping, playback speed and saving the current frame as PNG. */
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #define _UNICODE
+#define COBJMACROS
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 void UiSkinWindow(HWND top);
+#include <mmsystem.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+/* (.385) Media Foundation is loaded only when an MP4 is opened: Windows "N" editions have no mfplat.dll until the
+   Media Feature Pack is installed, and linking it directly would stop ns2dig starting there at all */
+static HRESULT (WINAPI *pMFStartup)(ULONG, DWORD);
+static HRESULT (WINAPI *pMFCreateAttributes)(IMFAttributes **, UINT32);
+static HRESULT (WINAPI *pMFCreateMediaType)(IMFMediaType **);
+static HRESULT (WINAPI *pMFCreateMFByteStreamOnStream)(IStream *, IMFByteStream **);
+static HRESULT (WINAPI *pMFCreateSourceReaderFromByteStream)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
+static int VvMfLoad(void) {
+    static int st = 0;
+    if (st) return st > 0;
+    HMODULE a = LoadLibraryW(L"mfplat.dll"), b = LoadLibraryW(L"mfreadwrite.dll");
+    st = -1;
+    if (!a || !b) return 0;
+    pMFStartup = (void *)GetProcAddress(a, "MFStartup"); pMFCreateAttributes = (void *)GetProcAddress(a, "MFCreateAttributes");
+    pMFCreateMediaType = (void *)GetProcAddress(a, "MFCreateMediaType"); pMFCreateMFByteStreamOnStream = (void *)GetProcAddress(a, "MFCreateMFByteStreamOnStream");
+    pMFCreateSourceReaderFromByteStream = (void *)GetProcAddress(b, "MFCreateSourceReaderFromByteStream");
+    if (!pMFStartup || !pMFCreateAttributes || !pMFCreateMediaType || !pMFCreateMFByteStreamOnStream || !pMFCreateSourceReaderFromByteStream) return 0;
+    st = 1; return 1;
+}
+#define MFStartup pMFStartup
+#define MFCreateAttributes pMFCreateAttributes
+#define MFCreateMediaType pMFCreateMediaType
+#define MFCreateMFByteStreamOnStream pMFCreateMFByteStreamOnStream
+#define MFCreateSourceReaderFromByteStream pMFCreateSourceReaderFromByteStream
 #include <commctrl.h>
 #include <commdlg.h>
 #include <stdio.h>
@@ -38,7 +72,13 @@ typedef struct {
     int goal;                      // frame being sought (decoded a little at a time from the timer), -1 none
     int threads;
     char err[200];
+    // (.385) MP4 through Media Foundation: frame i is the picture at time i / fps
+    int mf; HGLOBAL hg; IMFSourceReader *rd; int mfStride, mfBottomUp, mfEnded;
+    char mfCodec[32]; int hasAudio, aRate, aCh;
+    HANDLE aThr; volatile LONG aStop; double aFrom;
 } VV;
+static void VvAudioStop(VV *v);
+static void VvAudioStart(VV *v);
 
 static int VvS(VV *v, int x) { return MulDiv(x, v->dpi, 96); }
 
@@ -78,7 +118,205 @@ static int VvFeed(VV *v, int i, int convert) {
 }
 // decode towards frame target for at most budget ms (carry on from the last decoded frame, or start again at the keyframe
 // before it). Shows the last frame decoded. 1 when target is on screen.
+/* ---------------- MP4 (Media Foundation) ---------------- */
+static IMFSourceReader *VvMfReader(VV *v, int audio) {
+    IStream *st = NULL; IMFByteStream *bs = NULL; IMFAttributes *at = NULL; IMFSourceReader *r = NULL;
+    if (FAILED(CreateStreamOnHGlobal(v->hg, FALSE, &st))) return NULL;
+    ULARGE_INTEGER sz; sz.QuadPart = v->fileN; IStream_SetSize(st, sz);
+    if (SUCCEEDED(MFCreateMFByteStreamOnStream(st, &bs)) && SUCCEEDED(MFCreateAttributes(&at, 2))) {
+        if (!audio) IMFAttributes_SetUINT32(at, &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        if (FAILED(MFCreateSourceReaderFromByteStream(bs, at, &r))) r = NULL;
+    }
+    if (at) IMFAttributes_Release(at);
+    if (bs) IMFByteStream_Release(bs);
+    IStream_Release(st);
+    return r;
+}
+static void VvMfFrame(VV *v, IMFSample *smp) {
+    IMFMediaBuffer *mb = NULL; BYTE *p = NULL; DWORD len = 0;
+    if (FAILED(IMFSample_ConvertToContiguousBuffer(smp, &mb))) return;
+    if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &p, NULL, &len))) {
+        if (!v->rgb) v->rgb = (unsigned char *)malloc((size_t)v->w * v->h * 4);
+        int st = v->mfStride ? v->mfStride : v->w * 4;
+        if (v->rgb && (size_t)st * v->h <= len)
+            for (int y = 0; y < v->h; y++) {
+                const BYTE *src = p + (size_t)st * (v->mfBottomUp ? v->h - 1 - y : y);
+                unsigned char *o = v->rgb + (size_t)y * v->w * 4;
+                memcpy(o, src, (size_t)v->w * 4);
+                for (int x = 0; x < v->w; x++) o[x * 4 + 3] = 255;
+            }
+        IMFMediaBuffer_Unlock(mb);
+    }
+    IMFMediaBuffer_Release(mb);
+}
+static int VvMfStep(VV *v, int target, DWORD budget) {
+    double fps = v->wm.fps > 0 ? v->wm.fps : 30;
+    if (!v->rd || !v->wm.nf) return 1;
+    if (target < 0) target = 0;
+    if (target >= v->wm.nf) target = v->wm.nf - 1;
+    if (target == v->shown) return 1;
+    if (v->dec < 0 || target <= v->dec || target > v->dec + (int)(fps * 2) || v->mfEnded) {
+        PROPVARIANT pv; PropVariantInit(&pv); pv.vt = VT_I8; pv.hVal.QuadPart = (LONGLONG)(target / fps * 1e7);
+        if (FAILED(IMFSourceReader_SetCurrentPosition(v->rd, &GUID_NULL, &pv))) { snprintf(v->err, sizeof v->err, "seeking failed"); return 1; }
+        v->dec = -1; v->mfEnded = 0;
+    }
+    DWORD t0 = GetTickCount();
+    for (;;) {
+        DWORD si = 0, fl = 0; LONGLONG ts = 0; IMFSample *smp = NULL;
+        HRESULT hr = IMFSourceReader_ReadSample(v->rd, MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &fl, &ts, &smp);
+        if (FAILED(hr)) { snprintf(v->err, sizeof v->err, "decoding failed (0x%08lX)", (unsigned long)hr); return 1; }
+        if (fl & MF_SOURCE_READERF_ENDOFSTREAM) { if (smp) IMFSample_Release(smp); v->mfEnded = 1; v->shown = target; break; }
+        if (!smp) continue;
+        int fi = (int)(ts / 1e7 * fps + 0.5);
+        v->dec = fi;
+        int last = fi >= target || GetTickCount() - t0 >= budget;
+        if (last) { VvMfFrame(v, smp); v->shown = fi >= target ? target : fi; }
+        IMFSample_Release(smp);
+        if (last) break;
+    }
+    if (v->panel) InvalidateRect(v->panel, NULL, FALSE);
+    return v->shown == target;
+}
+static int VvMfOpen(VV *v, const char **err) {
+    static int started = 0;
+    if (!VvMfLoad()) { *err = "Windows' video decoders (Media Foundation) aren't installed. On a Windows \"N\" edition, install the Media Feature Pack."; return 0; }
+    if (!started) { CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) { *err = "Media Foundation (Windows' video decoders) couldn't be started."; return 0; } started = 1; }
+    v->hg = GlobalAlloc(GMEM_MOVEABLE, v->fileN ? v->fileN : 1);
+    void *g = v->hg ? GlobalLock(v->hg) : NULL;
+    if (!g) { *err = "Not enough memory for this video."; return 0; }
+    memcpy(g, v->file, v->fileN); free(v->file); v->file = (unsigned char *)g;
+    v->rd = VvMfReader(v, 0);
+    if (!v->rd) { *err = "Windows couldn't open this video (Media Foundation)."; return 0; }
+    IMFSourceReader_SetStreamSelection(v->rd, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    IMFSourceReader_SetStreamSelection(v->rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+    IMFMediaType *nt = NULL; GUID sub = GUID_NULL; UINT32 fn = 0, fd = 1;
+    if (SUCCEEDED(IMFSourceReader_GetNativeMediaType(v->rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &nt))) {
+        IMFMediaType_GetGUID(nt, &MF_MT_SUBTYPE, &sub);
+        UINT64 fr = 0; if (SUCCEEDED(IMFMediaType_GetUINT64(nt, &MF_MT_FRAME_RATE, &fr))) { fn = (UINT32)(fr >> 32); fd = (UINT32)fr; }
+        IMFMediaType_Release(nt);
+    }
+    snprintf(v->mfCodec, sizeof v->mfCodec, "%s", IsEqualGUID(&sub, &MFVideoFormat_H264) ? "H.264" : IsEqualGUID(&sub, &MFVideoFormat_HEVC) ? "H.265" :
+             IsEqualGUID(&sub, &MFVideoFormat_VP90) ? "VP9" : IsEqualGUID(&sub, &MFVideoFormat_AV1) ? "AV1" : "video");
+    IMFMediaType *ot = NULL; MFCreateMediaType(&ot);
+    IMFMediaType_SetGUID(ot, &MF_MT_MAJOR_TYPE, &MFMediaType_Video); IMFMediaType_SetGUID(ot, &MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
+    HRESULT hr = IMFSourceReader_SetCurrentMediaType(v->rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, ot);
+    IMFMediaType_Release(ot);
+    if (FAILED(hr)) { *err = "Windows has no decoder for this video's format (for H.265 install Microsoft's HEVC Video Extensions)."; return 0; }
+    IMFMediaType *ct = NULL;
+    if (SUCCEEDED(IMFSourceReader_GetCurrentMediaType(v->rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &ct))) {
+        UINT64 fs = 0; IMFMediaType_GetUINT64(ct, &MF_MT_FRAME_SIZE, &fs);
+        v->w = (int)(fs >> 32); v->h = (int)(UINT32)fs;
+        MFVideoArea ap; UINT32 apN = 0;
+        if (SUCCEEDED(IMFMediaType_GetBlob(ct, &MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&ap, sizeof ap, &apN)) && apN == sizeof ap && ap.Area.cx > 0 && ap.Area.cy > 0 && ap.Area.cy <= v->h) {
+            int bufH = v->h; v->w = ap.Area.cx; v->h = ap.Area.cy; (void)bufH;
+        }
+        UINT32 stv = 0;
+        if (SUCCEEDED(IMFMediaType_GetUINT32(ct, &MF_MT_DEFAULT_STRIDE, &stv))) { INT32 st = (INT32)stv; v->mfBottomUp = st < 0; v->mfStride = st < 0 ? -st : st; }
+        else v->mfStride = (int)(fs >> 32) * 4;
+        IMFMediaType_Release(ct);
+    }
+    if (v->w <= 0 || v->h <= 0) { *err = "The video's picture size couldn't be read."; return 0; }
+    PROPVARIANT pv; PropVariantInit(&pv); double dur = 0;
+    if (SUCCEEDED(IMFSourceReader_GetPresentationAttribute(v->rd, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &pv))) { dur = pv.uhVal.QuadPart / 1e7; PropVariantClear(&pv); }
+    v->wm.fps = fn && fd ? (double)fn / fd : 30;
+    v->wm.nf = (int)(dur * v->wm.fps + 0.5); if (v->wm.nf < 1) v->wm.nf = 1;
+    v->wm.width = v->w; v->wm.height = v->h;
+    // sound: is there an audio stream Windows can turn into PCM?
+    IMFSourceReader *ar = VvMfReader(v, 1);
+    if (ar) {
+        IMFSourceReader_SetStreamSelection(ar, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        if (SUCCEEDED(IMFSourceReader_SetStreamSelection(ar, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE))) {
+            IMFMediaType *at = NULL; MFCreateMediaType(&at);
+            IMFMediaType_SetGUID(at, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio); IMFMediaType_SetGUID(at, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+            IMFMediaType_SetUINT32(at, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            if (SUCCEEDED(IMFSourceReader_SetCurrentMediaType(ar, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, at))) {
+                IMFMediaType *ct2 = NULL;
+                if (SUCCEEDED(IMFSourceReader_GetCurrentMediaType(ar, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &ct2))) {
+                    UINT32 r = 0, c = 0; IMFMediaType_GetUINT32(ct2, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &r); IMFMediaType_GetUINT32(ct2, &MF_MT_AUDIO_NUM_CHANNELS, &c);
+                    if (r && c && c <= 8) { v->hasAudio = 1; v->aRate = (int)r; v->aCh = (int)c; }
+                    IMFMediaType_Release(ct2);
+                }
+            }
+            IMFMediaType_Release(at);
+        }
+        IMFSourceReader_Release(ar);
+    }
+    v->mf = 1;
+    return 1;
+}
+// sound: its own reader in a thread, from v->aFrom seconds, into waveOut; stopped on pause / seek / speed change
+static DWORD WINAPI VvAudioThread(LPVOID p) {
+    VV *v = (VV *)p;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMFSourceReader *ar = VvMfReader(v, 1);
+    HWAVEOUT wo = NULL; enum { NB = 6 }; WAVEHDR wh[NB]; char *buf[NB] = { 0 }; HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ZeroMemory(wh, sizeof wh);
+    if (!ar || !ev) goto done;
+    IMFSourceReader_SetStreamSelection(ar, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    IMFSourceReader_SetStreamSelection(ar, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+    IMFMediaType *at = NULL; MFCreateMediaType(&at);
+    IMFMediaType_SetGUID(at, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio); IMFMediaType_SetGUID(at, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+    IMFMediaType_SetUINT32(at, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    HRESULT hr = IMFSourceReader_SetCurrentMediaType(ar, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, at);
+    IMFMediaType_Release(at);
+    if (FAILED(hr)) goto done;
+    PROPVARIANT pv; PropVariantInit(&pv); pv.vt = VT_I8; pv.hVal.QuadPart = (LONGLONG)(v->aFrom * 1e7);
+    IMFSourceReader_SetCurrentPosition(ar, &GUID_NULL, &pv);
+    WAVEFORMATEX wf; ZeroMemory(&wf, sizeof wf);
+    wf.wFormatTag = WAVE_FORMAT_PCM; wf.nChannels = (WORD)v->aCh; wf.nSamplesPerSec = (DWORD)v->aRate; wf.wBitsPerSample = 16;
+    wf.nBlockAlign = (WORD)(wf.nChannels * 2); wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
+    if (waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)ev, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) { wo = NULL; goto done; }
+    LONGLONG skipTo = pv.hVal.QuadPart; int bi = 0;
+    while (!v->aStop) {
+        DWORD si = 0, fl = 0; LONGLONG ts = 0; IMFSample *smp = NULL;
+        if (FAILED(IMFSourceReader_ReadSample(ar, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &si, &fl, &ts, &smp))) break;
+        if (fl & MF_SOURCE_READERF_ENDOFSTREAM) { if (smp) IMFSample_Release(smp); break; }
+        if (!smp) continue;
+        IMFMediaBuffer *mb = NULL; BYTE *pp = NULL; DWORD len = 0;
+        if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(smp, &mb)) && SUCCEEDED(IMFMediaBuffer_Lock(mb, &pp, NULL, &len))) {
+            DWORD off = 0;                 // seeking lands on the packet before: drop the part before the start time
+            if (ts < skipTo) { LONGLONG d = (skipTo - ts) * wf.nSamplesPerSec / 10000000 * wf.nBlockAlign; off = d >= len ? len : (DWORD)d; }
+            if (len > off) {
+                while (!v->aStop && wh[bi].dwFlags & WHDR_PREPARED && !(wh[bi].dwFlags & WHDR_DONE)) WaitForSingleObject(ev, 50);
+                if (wh[bi].dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(wo, &wh[bi], sizeof wh[bi]);
+                free(buf[bi]); buf[bi] = (char *)malloc(len - off);
+                if (buf[bi] && !v->aStop) {
+                    memcpy(buf[bi], pp + off, len - off);
+                    ZeroMemory(&wh[bi], sizeof wh[bi]); wh[bi].lpData = buf[bi]; wh[bi].dwBufferLength = len - off;
+                    waveOutPrepareHeader(wo, &wh[bi], sizeof wh[bi]); waveOutWrite(wo, &wh[bi], sizeof wh[bi]);
+                    bi = (bi + 1) % NB;
+                }
+            }
+            IMFMediaBuffer_Unlock(mb);
+        }
+        if (mb) IMFMediaBuffer_Release(mb);
+        IMFSample_Release(smp);
+    }
+    // let what's queued finish unless stopped
+    for (int k = 0; k < NB && !v->aStop; k++) while (!v->aStop && wh[k].dwFlags & WHDR_PREPARED && !(wh[k].dwFlags & WHDR_DONE)) WaitForSingleObject(ev, 50);
+done:
+    if (wo) { waveOutReset(wo); for (int k = 0; k < NB; k++) if (wh[k].dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(wo, &wh[k], sizeof wh[k]); waveOutClose(wo); }
+    for (int k = 0; k < NB; k++) free(buf[k]);
+    if (ev) CloseHandle(ev);
+    if (ar) IMFSourceReader_Release(ar);
+    CoUninitialize();
+    return 0;
+}
+static void VvAudioStop(VV *v) {
+    if (!v->aThr) return;
+    InterlockedExchange(&v->aStop, 1);
+    WaitForSingleObject(v->aThr, 5000); CloseHandle(v->aThr); v->aThr = NULL;
+}
+static void VvAudioStart(VV *v) {
+    VvAudioStop(v);
+    if (!v->mf || !v->hasAudio || v->speed != 1) return;
+    v->aFrom = (v->shown < 0 ? 0 : v->shown) / (v->wm.fps > 0 ? v->wm.fps : 30);
+    InterlockedExchange(&v->aStop, 0);
+    v->aThr = CreateThread(NULL, 0, VvAudioThread, v, 0, NULL);
+}
+
 static int VvStep(VV *v, int target, DWORD budget) {
+    if (v->mf) return VvMfStep(v, target, budget);
     if (!v->cxOk || !v->wm.nf) return 1;
     if (target < 0) target = 0;
     if (target >= v->wm.nf) target = v->wm.nf - 1;
@@ -114,8 +352,10 @@ static void VvUpdateTime(VV *v) {
     SetWindowTextW(v->play, v->playing ? L"Pause" : L"Play");
 }
 static void VvSetPlaying(VV *v, int on) {
+    VvAudioStop(v);
     if (on && v->shown >= v->wm.nf - 1 && SendMessageW(v->loop, BM_GETCHECK, 0, 0) != BST_CHECKED) VvGoto(v, 0);
     v->playing = on;
+    if (on) VvAudioStart(v);
     if (on) { v->goal = -1; v->t0 = GetTickCount(); v->t0Frame = v->shown; VvTimerOn(v); }
     else if (v->goal < 0) KillTimer(v->wnd, VV_TIMER);
     VvUpdateTime(v);
@@ -130,7 +370,7 @@ static void VvTick(VV *v) {
     double f = v->t0Frame + (GetTickCount() - v->t0) / 1000.0 * fps * v->speed;
     int target = (int)f;
     if (target >= v->wm.nf) {
-        if (SendMessageW(v->loop, BM_GETCHECK, 0, 0) == BST_CHECKED) { v->t0 = GetTickCount(); v->t0Frame = 0; target = 0; }
+        if (SendMessageW(v->loop, BM_GETCHECK, 0, 0) == BST_CHECKED) { v->t0 = GetTickCount(); v->t0Frame = 0; target = 0; VvGoto(v, 0); VvAudioStart(v); }
         else { VvGoto(v, v->wm.nf - 1); VvSetPlaying(v, 0); return; }
     }
     if (target != v->shown) {
@@ -147,10 +387,11 @@ static void VvExportVideo(VV *v) {
     const wchar_t *leaf = v->name; for (const wchar_t *q = v->name; *q; q++) if (*q == L'/' || *q == L'\\') leaf = q + 1;
     wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls", leaf);
     for (wchar_t *q = path; *q; q++) if (wcschr(L"\\/:*?\"<>|", *q)) *q = L'_';
-    { size_t l = wcslen(path); if (l < 5 || _wcsicmp(path + l - 5, L".webm")) wcsncat(path, L".webm", MAX_PATH - l - 1); }
+    const wchar_t *ex = v->mf ? L".mp4" : L".webm";
+    { size_t l = wcslen(path); if (l < wcslen(ex) || _wcsicmp(path + l - wcslen(ex), ex)) wcsncat(path, ex, MAX_PATH - l - 1); }
     OPENFILENAMEW of; ZeroMemory(&of, sizeof of);
-    of.lStructSize = sizeof of; of.hwndOwner = v->wnd; of.lpstrFilter = L"WebM video (*.webm)\0*.webm\0";
-    of.lpstrFile = path; of.nMaxFile = MAX_PATH; of.lpstrDefExt = L"webm"; of.lpstrTitle = L"Export video";
+    of.lStructSize = sizeof of; of.hwndOwner = v->wnd; of.lpstrFilter = v->mf ? L"MP4 video (*.mp4)\0*.mp4\0" : L"WebM video (*.webm)\0*.webm\0";
+    of.lpstrFile = path; of.nMaxFile = MAX_PATH; of.lpstrDefExt = ex + 1; of.lpstrTitle = L"Export video";
     of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetSaveFileNameW(&of)) {
         FILE *f = _wfopen(path, L"wb"); int ok = 0;
@@ -290,8 +531,11 @@ static LRESULT CALLBACK VvProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         v->time = VvCtl(v, L"STATIC", L"", SS_LEFT, 0, VV_TIME);
         v->save = VvCtl(v, L"BUTTON", L"Save frame as PNG...", BS_PUSHBUTTON | WS_TABSTOP, 0, VV_SAVE);
         v->exportBtn = VvCtl(v, L"BUTTON", L"Export video...", BS_PUSHBUTTON | WS_TABSTOP, 0, VV_EXPORT);
-        wchar_t inf[400]; int nkey = 0; for (int k = 0; k < v->wm.nf; k++) nkey += v->wm.f[k].key != 0;
-        swprintf(inf, 400, L"%d \x00D7 %d   \x00B7   %.0f frames a second   \x00B7   %.2f seconds (%d frames, %d keyframes)   \x00B7   %hs, no sound, %d decoding threads   \x00B7   Space = play/pause, \x2190 \x2192 = one frame",
+        wchar_t inf[400]; int nkey = 0; if (!v->mf) for (int k = 0; k < v->wm.nf; k++) nkey += v->wm.f[k].key != 0;
+        if (v->mf) swprintf(inf, 400, L"%d \x00D7 %d   \x00B7   %.2f frames a second   \x00B7   %.2f seconds   \x00B7   %hs, %ls (decoded by Windows)   \x00B7   Space = play/pause, \x2190 \x2192 = one frame",
+                            v->w, v->h, v->wm.fps, v->wm.nf / (v->wm.fps > 0 ? v->wm.fps : 30), v->mfCodec,
+                            v->hasAudio ? (v->aCh == 1 ? L"sound (mono) - plays at 1\x00D7 speed" : L"sound - plays at 1\x00D7 speed") : L"no sound");
+        else swprintf(inf, 400, L"%d \x00D7 %d   \x00B7   %.0f frames a second   \x00B7   %.2f seconds (%d frames, %d keyframes)   \x00B7   %hs, no sound, %d decoding threads   \x00B7   Space = play/pause, \x2190 \x2192 = one frame",
                  v->w ? v->w : v->wm.width, v->h ? v->h : v->wm.height, v->wm.fps, v->wm.nf / (v->wm.fps > 0 ? v->wm.fps : 60), v->wm.nf, nkey,
                  !strcmp(v->wm.codec, "V_VP9") ? "VP9" : v->wm.codec, v->threads);
         SetWindowTextW(v->info, inf);
@@ -305,7 +549,7 @@ static LRESULT CALLBACK VvProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: if (wp == VV_TIMER) VvTick(v); return 0;
     case WM_HSCROLL:
         // read the slider before pausing: pausing redraws the time line, which puts the slider back on the current frame
-        if ((HWND)lp == v->pos) { int to = (int)SendMessageW(v->pos, TBM_GETPOS, 0, 0); v->playing = 0; VvSeek(v, to); VvUpdateTime(v); }
+        if ((HWND)lp == v->pos) { int to = (int)SendMessageW(v->pos, TBM_GETPOS, 0, 0); VvAudioStop(v); v->playing = 0; VvSeek(v, to); VvUpdateTime(v); }
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
@@ -326,10 +570,12 @@ static LRESULT CALLBACK VvProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
-    case WM_DESTROY: KillTimer(hwnd, VV_TIMER); return 0;
+    case WM_DESTROY: KillTimer(hwnd, VV_TIMER); VvAudioStop(v); return 0;
     case WM_NCDESTROY:
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         if (v->cxOk) vpx_codec_destroy(&v->cx);
+        if (v->rd) IMFSourceReader_Release(v->rd);
+        if (v->hg) { GlobalUnlock(v->hg); GlobalFree(v->hg); v->file = NULL; }
         WmFree(&v->wm); free(v->file); free(v->rgb); free(v);
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -346,7 +592,8 @@ int VidExportWebm(const wchar_t *dumpFile, const wchar_t *dir, const wchar_t *na
     if (!b) { swprintf(why, whyN, L"the file couldn't be read from the game dump"); return 0; }
     wchar_t leaf[300]; swprintf(leaf, 300, L"%ls", name);
     for (wchar_t *q = leaf; *q; q++) if (wcschr(L"\\/:*?\"<>|", *q)) *q = L'_';
-    { size_t l = wcslen(leaf); if (l < 5 || _wcsicmp(leaf + l - 5, L".webm")) wcsncat(leaf, L".webm", 300 - l - 1); }
+    const wchar_t *ex = n > 8 && !memcmp(b + 4, "ftyp", 4) ? L".mp4" : L".webm";     // (.385) MP4 too
+    { size_t l = wcslen(leaf), el = wcslen(ex); if (l < el || _wcsicmp(leaf + l - el, ex)) wcsncat(leaf, ex, 300 - l - 1); }
     wchar_t out[2600]; swprintf(out, 2600, L"%ls\\%ls", dir, leaf);
     FILE *f = _wfopen(out, L"wb"); int ok = 0;
     if (f) { ok = fwrite(b, 1, n, f) == n; if (fclose(f)) ok = 0; }
@@ -374,6 +621,16 @@ void VidViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFON
     if (b) b = ArcUnzstd(b, n, &n);
     const char *err = NULL;
     if (!b) err = "The file couldn't be read from the game dump.";
+    else if (n > 8 && !memcmp(b + 4, "ftyp", 4)) {                 // (.385) MP4: Windows' own decoders
+        v->file = b; v->fileN = n; b = NULL;
+        if (!VvMfOpen(v, &err)) {
+            wchar_t m[2600]; swprintf(m, 2600, L"This video can't be played.\n\n%hs\n\nFile: %ls", err, dumpFile);
+            MessageBoxW(owner, m, L"Video", MB_ICONINFORMATION);
+            if (v->rd) IMFSourceReader_Release(v->rd);
+            if (v->hg) { GlobalUnlock(v->hg); GlobalFree(v->hg); } else free(v->file);
+            free(v); return;
+        }
+    }
     else if (!WmOpen(&v->wm, b, n)) err = v->wm.err;
     else if (strcmp(v->wm.codec, "V_VP9")) err = "Only VP9 video is supported (this one isn't).";
     else {
@@ -387,7 +644,7 @@ void VidViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFON
         MessageBoxW(owner, m, L"Video", MB_ICONINFORMATION);
         WmFree(&v->wm); free(b); free(v); return;
     }
-    v->cxOk = 1; v->file = b; v->fileN = n;
+    if (!v->mf) { v->cxOk = 1; v->file = b; v->fileN = n; }
     VvGoto(v, 0);
     // window: the video at its own size (or smaller on a small screen) plus the controls
     int vw = v->w ? v->w : 960, vh = v->h ? v->h : 540;
@@ -398,7 +655,12 @@ void VidViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFON
     RECT r = { 0, 0, (LONG)(vw * s) + MulDiv(16, v->dpi, 96), (LONG)(vh * s) + extra };
     AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
     HWND wnd = CreateWindowExW(0, VV_CLASS, v->title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, in, v);
-    if (!wnd) { vpx_codec_destroy(&v->cx); WmFree(&v->wm); free(v->file); free(v->rgb); free(v); return; }
+    if (!wnd) {
+        if (v->cxOk) vpx_codec_destroy(&v->cx);
+        if (v->rd) IMFSourceReader_Release(v->rd);
+        if (v->hg) { GlobalUnlock(v->hg); GlobalFree(v->hg); v->file = NULL; }
+        WmFree(&v->wm); free(v->file); free(v->rgb); free(v); return;
+    }
     if (wnd) UiSkinWindow(wnd);                 // the main window's dark look
     ShowWindow(wnd, SW_SHOW);
 }

@@ -200,12 +200,65 @@ static int VoxLoad(VoxPart *p, const VOXCHAR *dir) {
           s8 signed distance (negative inside), u32 empty cells skipped first, u32 extra cells with the same value.
    Grid size and cell size: Voxel/Geometry/<name>.al__gen__VoxelGeometry (GridNum, CellSize) - read here from the
    extracted JSON, whose first "GridNum" and "CellSize" are the top-level ones. */
+/* (.396) zstd dictionaries: games like Ocarina of Time compress most files with dictionaries kept in
+   romfs/Pack/ZsDic.pack.zs (a zstd-compressed SARC of *.zsdic). VoxUseZsDicFor(path) loads them for the game a file
+   belongs to (its own romfs, else the base game's); VoxUnzstd then picks the one a frame names. */
+static ZSTD_DDict *g_voxDD[16]; static unsigned g_voxDDid[16]; static int g_voxNDD;
+static unsigned char *VoxUnzstd(const unsigned char *src, size_t n, size_t *outN);
+static int VoxLoadZsDicPack(const VOXCHAR *pack) {
+    size_t zn; unsigned char *z = VoxReadFile(pack, &zn); if (!z) return 0;
+    size_t sn; unsigned char *sa = VoxUnzstd(z, zn, &sn); free(z);
+    int got = 0;
+    if (sa && sn >= 0x20 && !memcmp(sa, "SARC", 4)) {
+        uint32_t dataOff = (uint32_t)(sa[0x0C] | sa[0x0D] << 8 | sa[0x0E] << 16 | (uint32_t)sa[0x0F] << 24); size_t o = (size_t)(sa[4] | sa[5] << 8);
+        if (o + 12 <= sn && !memcmp(sa + o, "SFAT", 4)) {
+            int cnt = sa[o + 6] | sa[o + 7] << 8; size_t e = o + 12;
+            for (int k = 0; k < cnt && e + 16 * (size_t)(k + 1) <= sn; k++) {
+                const unsigned char *ee = sa + e + 16 * k; uint32_t a0 = (uint32_t)(ee[8] | ee[9] << 8 | ee[10] << 16 | (uint32_t)ee[11] << 24), a1 = (uint32_t)(ee[12] | ee[13] << 8 | ee[14] << 16 | (uint32_t)ee[15] << 24);
+                size_t s0 = dataOff + a0, s1 = dataOff + a1;
+                if (s1 > sn || s1 <= s0 + 8 || memcmp(sa + s0, "\x37\xA4\x30\xEC", 4) || g_voxNDD >= 16) continue;
+                unsigned id = ZSTD_getDictID_fromDict(sa + s0, s1 - s0);
+                int dup = 0; for (int q = 0; q < g_voxNDD; q++) if (g_voxDDid[q] == id) dup = 1;
+                if (dup) continue;
+                ZSTD_DDict *dd = ZSTD_createDDict(sa + s0, s1 - s0);
+                if (dd) { g_voxDD[g_voxNDD] = dd; g_voxDDid[g_voxNDD++] = id; got++; }
+            }
+        }
+    }
+    free(sa);
+    return got;
+}
+static void VoxUseZsDicFor(const VOXCHAR *path) {
+    static VOXCHAR last[2048];
+    VOXCHAR root[2048], pk[2200];
+    VOXSPRINTF(root, 2048, VOXSTR("%") VOXFMT, path);
+    VOXCHAR *r = NULL;
+    for (VOXCHAR *q = root; *q; q++)
+        if ((q[0] == '\\' || q[0] == '/') && (q[1] == 'r' || q[1] == 'R') && (q[2] == 'o' || q[2] == 'O') && (q[3] == 'm' || q[3] == 'M') &&
+            (q[4] == 'f' || q[4] == 'F') && (q[5] == 's' || q[5] == 'S') && (q[6] == '\\' || q[6] == '/')) r = q;
+    if (!r) return;
+    r[6] = 0;                                                    // root = ...\romfs
+    int same = 1; for (int k = 0; same && (root[k] || last[k]); k++) if (root[k] != last[k]) same = 0;
+    if (same && g_voxNDD) return;
+    VOXSPRINTF(last, 2048, VOXSTR("%") VOXFMT, root);
+    VOXSPRINTF(pk, 2200, VOXSTR("%") VOXFMT VOXSEP VOXSTR("Pack") VOXSEP VOXSTR("ZsDic.pack.zs"), root);
+    if (VoxLoadZsDicPack(pk)) return;
+    // an update's romfs may not have it: the base game's (...\updates\<n>\romfs -> ...\base\romfs)
+    VOXCHAR *u = NULL;
+    for (VOXCHAR *q = root; *q; q++)
+        if ((q[0] == '\\' || q[0] == '/') && (q[1] == 'u' || q[1] == 'U') && (q[2] == 'p' || q[2] == 'P') && (q[3] == 'd' || q[3] == 'D') &&
+            (q[4] == 'a' || q[4] == 'A') && (q[5] == 't' || q[5] == 'T') && (q[6] == 'e' || q[6] == 'E') && (q[7] == 's' || q[7] == 'S') && (q[8] == '\\' || q[8] == '/')) u = q;
+    if (u) { *u = 0; VOXSPRINTF(pk, 2200, VOXSTR("%") VOXFMT VOXSEP VOXSTR("base") VOXSEP VOXSTR("romfs") VOXSEP VOXSTR("Pack") VOXSEP VOXSTR("ZsDic.pack.zs"), root); VoxLoadZsDicPack(pk); }
+}
 static unsigned char *VoxUnzstd(const unsigned char *src, size_t n, size_t *outN) {
     if (n < 4 || !(src[0] == 0x28 && src[1] == 0xB5 && src[2] == 0x2F && src[3] == 0xFD)) {   // not compressed
         unsigned char *c = (unsigned char *)malloc(n ? n : 1); if (c) memcpy(c, src, n); *outN = n; return c;
     }
     ZSTD_DStream *ds = ZSTD_createDStream(); if (!ds) return NULL;
     ZSTD_initDStream(ds);
+    {   unsigned did = ZSTD_getDictID_fromFrame(src, n);           // (.396) a frame made with a dictionary
+        if (did) { int f = 0; for (int q = 0; q < g_voxNDD; q++) if (g_voxDDid[q] == did) { ZSTD_DCtx_refDDict(ds, g_voxDD[q]); f = 1; }
+                   if (!f) { ZSTD_freeDStream(ds); *outN = 0; return NULL; } } }
     size_t cap = n * 4 + 65536, len = 0;
     unsigned char *out = (unsigned char *)malloc(cap);
     ZSTD_inBuffer in = { src, n, 0 };
@@ -2561,6 +2614,32 @@ static void PhPut(PhSoup *S, const float *X, float x, float y, float z) {
     if (!X) { o[0] = x; o[1] = y; o[2] = z; return; }
     for (int r = 0; r < 3; r++) o[r] = X[r * 4] * x + X[r * 4 + 1] * y + X[r * 4 + 2] * z + X[r * 4 + 3];
 }
+// (.395) Havok AI nav mesh (hkaiNavMesh, Ocarina of Time .bphnm): faces are runs of edges, each edge starting at vertex
+// 'a'; vertices are hkVector4. Each face is drawn as a fan. returns 1 ok, 0 bad data, -1 out of memory
+static int PhNavMeshAt(const HkFile *h, int ti, size_t base, PhSoup *S) {
+    int fT, eT, vT, fN, eN, vN; size_t f0, e0, v0;
+    if (!HkArr(h, ti, base, "faces", &fT, &f0, &fN) || !HkArr(h, ti, base, "edges", &eT, &e0, &eN) || !HkArr(h, ti, base, "vertices", &vT, &v0, &vN)) return 0;
+    int oS, oN, oA, fs = HkSize(h, fT), es = HkSize(h, eT), vs = HkSize(h, vT);
+    if (!fN || !vN || fs <= 0 || es <= 0 || vs < 12 || !HkMember(h, HkBody(h, fT), "startEdgeIndex", &oS, NULL) ||
+        !HkMember(h, HkBody(h, fT), "numEdges", &oN, NULL) || !HkMember(h, HkBody(h, eT), "a", &oA, NULL)) return 0;
+    if (v0 + (size_t)vN * vs > h->n || f0 + (size_t)fN * fs > h->n || e0 + (size_t)eN * es > h->n) return 0;
+    size_t vb = S->nv;
+    if (!PhGrow(S, (size_t)vN, 0)) return -1;
+    for (int k = 0; k < vN; k++) { const unsigned char *q = h->b + v0 + (size_t)k * vs; PhPut(S, NULL, BfFloat_(q), BfFloat_(q + 4), BfFloat_(q + 8)); }
+    for (int f = 0; f < fN; f++) {
+        const unsigned char *q = h->b + f0 + (size_t)f * fs;
+        int32_t st = (int32_t)VoxRd32(q + oS); int ne = (int16_t)(q[oN] | (q[oN + 1] << 8));
+        if (st < 0 || ne < 3 || st + ne > eN) continue;
+        if (!PhGrow(S, 0, (size_t)ne)) return -1;
+        uint32_t a0 = VoxRd32(h->b + e0 + (size_t)st * es + oA);
+        for (int k = 1; k + 1 < ne; k++) {
+            uint32_t a1 = VoxRd32(h->b + e0 + (size_t)(st + k) * es + oA), a2 = VoxRd32(h->b + e0 + (size_t)(st + k + 1) * es + oA);
+            if (a0 >= (uint32_t)vN || a1 >= (uint32_t)vN || a2 >= (uint32_t)vN) continue;
+            uint32_t *t = S->t + S->nt * 3; t[0] = (uint32_t)vb + a0; t[1] = (uint32_t)vb + a1; t[2] = (uint32_t)vb + a2; S->tag[S->nt++] = 0;
+        }
+    }
+    return S->nt ? 1 : 0;
+}
 // hknpMeshShape at 'base' -> soup. returns 1 ok, 0 bad data, -1 out of memory
 static int PhMeshAt(const HkFile *h, int rti, size_t base, const float *X, PhSoup *S) {
     const unsigned char *b = h->b; size_t n = h->n;
@@ -2657,7 +2736,10 @@ static int VoxLoadPhive(VoxPart *p, const VOXCHAR *path) {
     p->isTriMesh = 1; p->scale[0] = p->scale[1] = p->scale[2] = 1;
     size_t zn; unsigned char *z = VoxReadFile(path, &zn);
     if (!z) { snprintf(p->err, sizeof p->err, "The file couldn't be read from the dump."); return 0; }
-    size_t n; unsigned char *b = VoxUnzstd(z, zn, &n); free(z);
+    VoxUseZsDicFor(path);                            // (.396)
+    size_t n; unsigned char *b = VoxUnzstd(z, zn, &n);
+    if (!b && zn >= 8 && ZSTD_getDictID_fromFrame(z, zn)) { free(z); snprintf(p->err, sizeof p->err, "This file needs the game's zstd dictionary (romfs\\Pack\\ZsDic.pack.zs), which wasn't found."); return 0; }
+    free(z);
     if (!b || n < 0x40 || memcmp(b, "Phive\0", 6)) { free(b); snprintf(p->err, sizeof p->err, "Not a Phive file."); return 0; }
     int v2 = b[6] == 2;
     size_t start = v2 ? VoxRd32(b + 0x0C + 8 * 4) : 0x30;
@@ -2672,13 +2754,27 @@ static int VoxLoadPhive(VoxPart *p, const VOXCHAR *path) {
             int t = (int)(VoxRd32(b + o) & 0xFFFFFF);
             if (t && HkIsA(&h, t, "hknpShape")) { rti = t; base = h.d0 + VoxRd32(b + o + 4); break; }
         }
+        if (!rti) {                                   // (.395) no collision shape: a nav mesh?
+            for (size_t o = h.itemA; o + 12 <= h.itemE; o += 12) {
+                int t = (int)(VoxRd32(b + o) & 0xFFFFFF);
+                if (t && HkIsA(&h, t, "hkaiNavMesh") && VoxRd32(b + o + 8) == 1) {
+                    int r = PhNavMeshAt(&h, t, h.d0 + VoxRd32(b + o + 4), &S);
+                    snprintf(p->shapeType, sizeof p->shapeType, "hkaiNavMesh (walkable floor for path finding)");
+                    if (r < 0) why = "Out of memory."; else if (!r) why = "The nav mesh's data doesn't fit in the file.";
+                    if (S.nt) { p->nmat = 0; tmat = (int *)malloc(S.nt * sizeof(int)); if (tmat) { int m0 = PhMat(p, "walkable floor"); for (size_t q = 0; q < S.nt; q++) tmat[q] = m0; } }
+                    p->sections = 1;
+                    break;
+                }
+            }
+            if (!S.nt && !strstr(why, "memory") && !strstr(why, "fit")) why = "No collision shape or nav mesh in this file (an empty template has none).";
+        }
         if (rti) snprintf(p->shapeType, sizeof p->shapeType, "%s", HkName(&h, rti));
         int r = rti ? PhShapeAt(&h, rti, base, NULL, &S) : 0, oG;
         p->sections = 1;
         if (r > 0 && HkMember(&h, rti, "geometrySections", &oG, NULL) && base + oG + 8 <= n) p->sections = (int)VoxRd32(b + base + oG + 4);
         if (r < 0) why = "Out of memory.";
         else if (rti && !r) why = HkIsA(&h, rti, "hknpMeshShape") ? "The collision mesh's data doesn't fit in the file." : "This shape type isn't drawn yet.";
-        if (S.nt) {
+        if (S.nt && rti) {
             // material table after the tagfile: (o1, size1) at 0x10 / 0x20 -> 16 bytes per material, two numbers
             uint32_t o1 = VoxRd32(b + 0x10), s1 = VoxRd32(b + 0x20); int nm = 0;
             for (uint32_t i = 0; i + 16 <= s1 && o1 + i + 16 <= n && nm < 254; i += 16, nm++)

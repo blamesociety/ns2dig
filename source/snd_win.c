@@ -17,6 +17,7 @@ void UiSkinWindow(HWND top);
 #include <wchar.h>
 #include <stdio.h>
 #include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
+#include "vzip_core.h" // (.385) and from inside a VZIP archive (Star Fox data.zip)
 #include "zstd.h"
 #include "snd_core.h"
 
@@ -192,7 +193,9 @@ static void SPShowInfo(SP *s) {
         else swprintf(extra, 400, L"Doesn't loop");
         swprintf(t, 1400, L"%ls\r\n%d sound%ls in this file\r\n\r\nSelected: %hs\r\n%ls, %d channel%ls, %d Hz, %ls\r\n%ls",
                  s->title, s->file.n, s->file.n == 1 ? L"" : L"s", e->name, len, e->nch, e->nch == 1 ? L"" : L"s", e->rate,
-                 e->codec == 1 ? L"DSP-ADPCM" : L"PCM 16-bit", extra);
+                 e->codec == 1 ? L"DSP-ADPCM" : e->codec == 2 ? L"Opus" : e->codec == SND_WW_PTADPCM ? L"Wwise PTADPCM" : e->codec == SND_WW_OPUS ? L"Wwise Opus"
+                 : e->codec == SND_WW_VORBIS ? L"Wwise Vorbis" : L"PCM 16-bit", extra);
+        if (!e->prefetch && sel == s->cur && s->streamNote[0]) { size_t l = wcslen(t); swprintf(t + l, 1400 - l, L"\r\n%ls", s->streamNote); }   // (.393)
         if (e->prefetch) {
             size_t l = wcslen(t);
             if (sel == s->cur && s->streamNote[0]) swprintf(t + l, 1400 - l, L"\r\n%ls", s->streamNote);
@@ -200,6 +203,41 @@ static void SPShowInfo(SP *s) {
         }
     } else swprintf(t, 1400, L"%ls\r\n%d sound%ls in this file", s->title, s->file.n, s->file.n == 1 ? L"" : L"s");
     SetWindowTextW(s->info, t);
+}
+
+// (.393) the scan's list of Wwise sound files stored on their own (_wwise_streams.tsv: link hex, archive, file name in
+// it) and the game dump folder, so a bank's prefetch-only sound can be played in full
+static wchar_t g_spTsv[2100], g_spSrc[2100];
+static char *g_spTsvData; static wchar_t g_spTsvLoaded[2100];
+void SndSetStreamIndex(const wchar_t *tsv, const wchar_t *src) {
+    swprintf(g_spTsv, 2100, L"%ls", tsv ? tsv : L""); swprintf(g_spSrc, 2100, L"%ls", src ? src : L"");
+    size_t l = wcslen(g_spSrc); while (l > 3 && g_spSrc[l - 1] == L'\\') g_spSrc[--l] = 0;
+}
+static int SPFindWwStream(uint32_t link, wchar_t *path, size_t pathN) {
+    if (!g_spTsv[0] || !g_spSrc[0]) return 0;
+    if (wcscmp(g_spTsvLoaded, g_spTsv)) {
+        free(g_spTsvData); g_spTsvData = NULL; swprintf(g_spTsvLoaded, 2100, L"%ls", g_spTsv);
+        HANDLE h = CreateFileW(g_spTsv, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER sz; GetFileSizeEx(h, &sz); DWORD got = 0;
+            if (sz.QuadPart > 0 && sz.QuadPart < 0x10000000 && (g_spTsvData = (char *)malloc((size_t)sz.QuadPart + 1)) != NULL) {
+                ReadFile(h, g_spTsvData, (DWORD)sz.QuadPart, &got, NULL); g_spTsvData[got] = 0; }
+            CloseHandle(h);
+        }
+    }
+    if (!g_spTsvData) return 0;
+    char key[16]; snprintf(key, sizeof key, "%08x\t", link);
+    for (const char *p = g_spTsvData; (p = strstr(p, key)) != NULL; p++) {
+        if (p != g_spTsvData && p[-1] != '\n') continue;
+        const char *a = p + 9, *t = strchr(a, '\t'); if (!t) return 0;
+        const char *m = t + 1, *nl = strpbrk(m, "\r\n"); size_t ml = nl ? (size_t)(nl - m) : strlen(m);
+        char rel[1200]; snprintf(rel, sizeof rel, "%.*s\\%.*s", (int)(t - a), a, (int)ml, m);
+        for (char *q = rel; *q; q++) if (*q == '/') *q = '\\';
+        wchar_t wr[1200]; MultiByteToWideChar(CP_UTF8, 0, rel, -1, wr, 1200);
+        swprintf(path, pathN, L"%ls\\%ls", g_spSrc, wr);
+        return 1;
+    }
+    return 0;
 }
 
 // decode the selected entry (if not already) - returns 0 if it can't be played
@@ -213,6 +251,19 @@ static int SPLoadSel(SP *s) {
     HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
     s->streamNote[0] = 0;
     SndEntry use = *e;
+    if (s->file.isBank && e->hasLink && e->codec >= SND_WW_PTADPCM) {   // (.393) the full sound may be a .wem of its own
+        wchar_t cand[2300];
+        if (SPFindWwStream(e->wwLink, cand, 2300)) {
+            size_t n = 0; char err[200];
+            unsigned char *d = SPRead(cand, &n, err, sizeof err);
+            SndFile sf;
+            if (d && SndOpenData(&sf, d, n) && sf.n >= 1 && sf.e[0].ok && sf.e[0].samples >= e->samples) {
+                s->pcm = SndDecode(&sf, &sf.e[0], &s->pch);
+                if (s->pcm) { use = sf.e[0]; swprintf(s->streamNote, 1200, L"Full sound read from its own file: %ls", cand + wcslen(g_spSrc) + 1); }
+                SndClose(&sf);
+            } else if (d) { SndClose(&sf); }
+        }
+    }
     if (e->prefetch) {
         // only the start is in this BARS: look for the full sound in a Stream folder nearby
         wchar_t cand[2300]; int k = 0, found = 0, rel;
@@ -415,6 +466,8 @@ static LRESULT CALLBACK SPProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 // read a whole file (long paths ok); zstd-compressed files are decompressed
 static unsigned char *SPRead(const wchar_t *path, size_t *size, char *err, size_t errn) {
+    {   wchar_t arch[2100]; char inner[1200];       // (.385) a file inside a VZIP archive: just that file, unpacked
+        if (VzSplit(path, arch, 2100, inner, sizeof inner)) return VzReadMember(arch, inner, size, err, errn); }
     wchar_t lp[2200];
     if (wcsncmp(path, L"\\\\", 2) == 0) swprintf(lp, 2200, L"%ls", path); else swprintf(lp, 2200, L"\\\\?\\%ls", path);
     HANDLE h = CreateFileW(lp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
