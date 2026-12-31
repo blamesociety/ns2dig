@@ -85,6 +85,7 @@ static void StartSearch(BOOL force);
 static void ShowDirTree(HTREEITEM it);
 static void RootLabel(wchar_t *out, size_t n);
 void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, const wchar_t *title, HFONT font, int dpi);
+void Vox3DSetTrOut(const wchar_t *dir);   // (.415) a Pokémon Z-A model's scan folder: its .tranm animations
 static BOOL VoxObjOutDir(const wchar_t *path, BOOL isDir, wchar_t *outDir, wchar_t *geomJson);
 static void OpenVoxObj(const wchar_t *outDir, const wchar_t *geomJson);
 static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen);
@@ -967,6 +968,8 @@ static void CopyAllResults(void) {
 }
 
 static int DumpOrigNoAsk(const wchar_t *outPath, BOOL isDir, wchar_t *out, BOOL *srcKnown);
+static BOOL InVzArch(const wchar_t *p);                                       // (.405)
+static BOOL ArchInnerOf(const wchar_t *outFile, const wchar_t *dump, wchar_t *in);
 static void AskDumpFolder(void);
 static void TreeClearFast(void);
 static void LockUi(BOOL lock);
@@ -2364,7 +2367,7 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"byml", L"Data (BYML)" }, { L"byaml", L"Data (BYML - the same format as .byml)" }, { L"changelist", L"Build note from Nintendo's tools: the source shader database (.fsdb) a shader archive was built from, and its change number" }, { L"bgyml", L"Game parameters (BYML)" }, { L"sarc", L"Archive" },
         { L"bnvib", L"Rumble (HD Rumble) pattern" }, { L"bfttf", L"Font" }, { L"bfotf", L"Font" }, { L"otf", L"Font (plain OpenType)" }, 
         { L"bfres", L"3D model / animation - 3D view (models)" }, { L"bntx", L"Textures - Textures button, PNG export" },
-        { L"glsl", L"Shader source (text)" }, { L"txt", L"Text" }, { L"bushvt", L"UI shader table" }, { L"webm", L"Video - Play" }, { L"mp4", L"Video - Play (decoded by Windows)" }, { L"bnsh", L"Compiled GPU shaders (UI) - inputs, textures, buffers listed" }, { L"sharcb", L"Engine shader archive: programs, options, inputs, textures, buffers listed" }, { L"bfsha", L"Material shader archive: shading models, options, textures, uniforms, programs listed" }, { L"gsh", L"Wii U shader (left over): attributes, uniforms, textures listed" }, { L"pck", L"GPU pack (NDSR): shaders and data buffers listed" },
+        { L"glsl", L"Shader source (text)" }, { L"txt", L"Text" }, { L"bushvt", L"UI shader table" }, { L"webm", L"Video - Play" }, { L"mp4", L"Video - Play (decoded by Windows)" }, { L"bnsh", L"Compiled GPU shaders (UI) - inputs, textures, buffers listed" }, { L"sharcb", L"Engine shader archive: programs, options, inputs, textures, buffers listed" }, { L"bfsha", L"Material shader archive: shading models, options, textures, uniforms, programs listed" }, { L"gsh", L"Wii U shader (left over): attributes, uniforms, textures listed" }, { L"pck", L"GPU pack (NDSR): shaders and data buffers listed; Pokémon Legends Z-A audio\\...\\*.pck = Wwise file package (AKPK): its banks and sounds by Wwise id and language - opened as a folder, sounds Play" },
         { L"ainb", L"AI / logic node graph" },
         { L"bprojgfxbase", L"Lighting: sun, moon, stars, fog, sky, wind - Lighting button" },
         { L"bssprojgfxbase", L"Lighting: extra screen-space settings - Lighting button" },
@@ -2409,7 +2412,7 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"bkprmb", L"Baked light probes: a scene's probe grid (corner, block size, blocks)" },
         { L"bkprb", L"Baked light probes: one block's cells (the light values aren't decoded yet)" },
         { L"bkprcb", L"Baked light probes: the scene's coarse probes kept loaded (cells; values not decoded yet)" },
-        { L"dat", L"Ocarina of Time Movie\\Ndve\\*.dat = NDVE movie data (sections listed); NSSR Mii character (Mii\\*.dat: name and every face / body setting); NSSR Lib\\NintendoSDK\\IconBody.dat = Mii icon bodies; control\\icon_<language>.dat = the game's HOME Menu icon for each language (JPEG picture) - Textures button" },
+        { L"dat", L"Ocarina of Time Movie\\Ndve\\*.dat = NDVE movie data (sections listed); NSSR Mii character (Mii\\*.dat: name and every face / body setting); NSSR Lib\\NintendoSDK\\IconBody.dat = Mii icon bodies; control\\icon_<language>.dat = the game's HOME Menu icon for each language (JPEG picture) - Textures button; Pokémon Legends Z-A ik_message\\dat\\<language>\\*.dat = the game's text (Game Freak text, unscrambled; line names in the .tbl of the same name)" },
         { L"nacp", L"Game details (control.nacp): name and publisher in each language, version, supported languages, game / save / add-on ID numbers" },
         { L"json", L"JSON text (in Mario Kart World: *.changelist.json = build notes from Nintendo's tools - the shader database a shader archive was built from, and its change number)" },
         { L"jpg", L"JPEG picture - Textures button" }, { L"jpeg", L"JPEG picture - Textures button" }, { L"png", L"PNG picture - Textures button" }, { L"gif", L"GIF picture (the startup animation in a NUP's logo folder) - Textures button shows its first frame" },
@@ -2445,6 +2448,55 @@ static const wchar_t *TypeDesc(const wchar_t *t) {
         { L"bcett", L"Level layout: the objects placed in a level and their settings (BYML)" },
         { L"import", L"Star Fox asset record (VIPR): the source files an asset was made from; a texture's record lists its versions (format, size)" },
         { L"zip", L"Star Fox data.zip: the game's VZIP archive holding nearly all its files - opened as a folder" },
+        { L"trpfs", L"Pokémon Legends Z-A data.trpfs: the game's pack file (ONEPACK) holding nearly all its files, Oodle-compressed - opened as a folder (needs oo2core_9_win64.dll next to ns2dig)" },
+        { L"trpfd", L"Pokémon Legends Z-A data.trpfd: the table of contents of data.trpfs - every file's path hash, its pack, pack names" },
+        { L"trfmd", L"Pokémon Legends Z-A file dates: for every file, when it was built" },
+        { L"bkup", L"Pokémon Legends Z-A data.trfmd.bkup: a copy of the file dates (data.trfmd)" },
+        { L"trowc", L"Pokémon Legends Z-A engine config: the memory heaps" },
+        { L"trpak", L"Pokémon Legends Z-A pack (inside data.trpfs): the files loaded together" },
+        { L"trmdl", L"Pokémon Legends Z-A model: lists its mesh, skeleton and material files - opens its mesh in the 3D view" },
+        { L"trmsh", L"Pokémon Legends Z-A mesh: shapes, parts (material, triangles), vertex layout - 3D view" },
+        { L"trmbf", L"Pokémon Legends Z-A mesh buffers: vertex and index data" },
+        { L"trmtr", L"Pokémon Legends Z-A materials: shaders, textures, settings (words listed)" },
+        { L"trskl", L"Pokémon Legends Z-A skeleton: the bones (words listed)" },
+        { L"tranm", L"Pokémon Legends Z-A animation" },
+        { L"traef", L"Pokémon Legends Z-A animation events: effects and sounds an animation starts (OUR guess from its contents)" },
+        { L"tracm", L"Pokémon Legends Z-A animation (OUR guess from the name)" },
+        { L"trcrv", L"Pokémon Legends Z-A curves (OUR guess from the name)" },
+        { L"trcol", L"Pokémon Legends Z-A collision" },
+        { L"trsha", L"Pokémon Legends Z-A shader: one material or system shader (words and structure listed)" },
+        { L"ccdata", L"Pokémon Legends Z-A character data, one per character (OUR guess from its folders ik_chara\\sav_uq) - words and structure listed" },
+        { L"ccdatam", L"Pokémon Legends Z-A character data, one per character (OUR guess from its folders ik_chara\\savm_uq) - words and structure listed" },
+        { L"h", L"C header text file (Pokémon Legends Z-A ik_message\\grammar\\grammar_wordform.h: the names of the grammar word forms)" },
+        { L"hkx", L"Havok tagfile (Havok 2022): objects by Havok class and their full contents; Pokémon Legends Z-A *_defence.hkx = OUR guess: the shapes attacks hit (capsules on a skeleton)" },
+        { L"tracn", L"Pokémon Legends Z-A animation settings (OUR guess from the name) - words and structure listed" },
+        { L"trbik", L"Pokémon Legends Z-A IK (inverse kinematics) settings for a skeleton (OUR guess from the name)" },
+        { L"trbsm", L"Pokémon Legends Z-A per-Pokémon-form file, type not known" },
+        { L"trcma", L"Pokémon Legends Z-A camera animation (OUR guess from its folder, ik_demo)" },
+        { L"trhcl", L"Pokémon Legends Z-A collision layers (from its folder, CollisionLayer)" },
+        { L"trins", L"Pokémon Legends Z-A objects placed in an area - instances (OUR guess from its folder, unity_output)" },
+        { L"trmae", L"Pokémon Legends Z-A model effects: effect files tied to bones (e.g. eff_left_hand_sharp.ptcl on left_hand)" },
+        { L"trmmt", L"Pokémon Legends Z-A material variations (e.g. colour versions of a model)" },
+        { L"trpmcatalog", L"Pokémon Legends Z-A Pokémon resource table: each form's model, skeleton, icon and Havok files" },
+        { L"trpokecfg", L"Pokémon Legends Z-A Pokémon settings, one per form" },
+        { L"trslt", L"Pokémon Legends Z-A per-Pokémon-form file, type not known" },
+        { L"trspn", L"Pokémon Legends Z-A per-Pokémon-form settings naming bones (OUR guess: spawn / placement settings)" },
+        { L"truiv", L"Pokémon Legends Z-A UI view (OUR guess from its folder, ui\\data)" },
+        { L"truno", L"Pokémon Legends Z-A per-Pokémon-form file, type not known" },
+        { L"trvat", L"Pokémon Legends Z-A vertex animation (OUR guess from the name)" },
+        { L"trtch", L"Pokémon Legends Z-A shader technique list" },
+        { L"blua", L"Pokémon Legends Z-A compiled Lua 5.4 script: source name and words listed" }, { L"trlgt", L"Pokémon Legends Z-A lighting" },
+        { L"trnm", L"Pokémon Legends Z-A navigation mesh" }, { L"trscn", L"Pokémon Legends Z-A scene: what is placed in an area" },
+        { L"trsot", L"Pokémon Legends Z-A scene object template" }, { L"trtml", L"Pokémon Legends Z-A timeline (an event or effect sequence)" },
+        { L"trslp", L"Pokémon Legends Z-A per-Pokémon settings (OUR guess)" }, { L"trmdt", L"Pokémon Legends Z-A model data per Pokémon form (OUR guess)" },
+        { L"trmdd", L"Pokémon Legends Z-A motion detector settings for a model (OUR guess from the name)" },
+        { L"tracs", L"Pokémon Legends Z-A animation settings (OUR guess)" }, { L"tracr", L"Pokémon Legends Z-A animation settings (OUR guess)" },
+        { L"tracp", L"Pokémon Legends Z-A animation settings (OUR guess)" }, { L"tracl", L"Pokémon Legends Z-A animation settings (OUR guess)" },
+        { L"tralk", L"Pokémon Legends Z-A animation settings (OUR guess)" }, { L"trssp", L"Pokémon Legends Z-A settings (OUR guess from the name)" },
+        { L"imap", L"Pokémon Legends Z-A AI influence map (from its folder)" },
+        { L"bfbs", L"FlatBuffers binary schema or data (Pokémon Legends Z-A parameters)" },
+        { L"tbl", L"Pokémon Legends Z-A label table (AHTB): the names of the lines in the text file (.dat) of the same name" },
+        { L"ptcl", L"Effects (VFXB, Nintendo's particle effects): emitter set names listed" },
         { L"bnk", L"Wwise sound bank: events, sounds and containers, and short sounds kept inside it - Play" },
         { L"wem", L"Wwise sound - Play" },
         { L"pak", L"Unreal Engine pak archive - opened as a folder" },
@@ -2986,7 +3038,8 @@ static void OpenVoxObj(const wchar_t *outDir, const wchar_t *geomJson) {
 static BOOL IsPhiveOut(const wchar_t *path, BOOL isDir) {
     return !isDir && path && (EndsWithI(path, L".bphsh.zs.json") || EndsWithI(path, L".bphsh.json") ||
                                   EndsWithI(path, L".bphsc.zs.json") || EndsWithI(path, L".bphsc.json") ||
-                                  EndsWithI(path, L".bphnm.zs.json") || EndsWithI(path, L".bphnm.json"));   // (.395) nav meshes
+                                  EndsWithI(path, L".bphnm.zs.json") || EndsWithI(path, L".bphnm.json") ||   // (.395) nav meshes
+                                  EndsWithI(path, L".trcol.json"));                                            // (.405) Pokémon Z-A collision
 }
 static BOOL IsClothOut(const wchar_t *path, BOOL isDir) {
     return !isDir && path && (EndsWithI(path, L".bphcl.json") || EndsWithI(path, L".bphcl.zs.json"));
@@ -3016,7 +3069,14 @@ static void OpenCloth(const wchar_t *outFile) {
 }
 static void OpenPhive(const wchar_t *outFile) {
     wchar_t dump[PATHBUF];
-    if (!DumpPathFor(outFile, FALSE, NULL, L"3D view", dump)) return;
+    if (InVzArch(outFile)) {                       // (.405) inside data.trpfs (Pokémon Z-A .trcol): the viewer reads it from there
+        BOOL known; wchar_t arch[PATHBUF], in[PATHBUF];
+        int k = DumpOrigNoAsk(outFile, FALSE, arch, &known);
+        if (!k && !known) { AskDumpFolder(); k = DumpOrigNoAsk(outFile, FALSE, arch, &known); }
+        if (k != 3 || !ArchInnerOf(outFile, arch, in)) { MessageBoxW(g_wnd, known ? L"This file wasn't found in the game dump." : L"The game dump folder for this scan isn't known.", L"ns2dig", MB_ICONINFORMATION); return; }
+        swprintf(dump, PATHBUF, L"%ls\\%ls", arch, in);
+        for (wchar_t *q = dump; *q; q++) if (*q == L'/') *q = L'\\';
+    } else if (!DumpPathFor(outFile, FALSE, NULL, L"3D view", dump)) return;
     wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
     size_t l = wcslen(title); if (l > 5 && !_wcsicmp(title + l - 5, L".json")) title[l - 5] = 0;
     SetStatus(L"Opening the 3D view...");
@@ -3056,8 +3116,19 @@ static BOOL IsIconDatOut(const wchar_t *path) {
     return !_wcsnicmp(f, L"icon_", 5) && EndsWithI(f, L".dat.json");
 }
 // BNTX textures in the output (X.bntx.json, often timg\__Combined.bntx inside a layout archive)
+static BOOL InVzArch(const wchar_t *p);
+// (.403) a JSON whose _binary_format starts with the given text (only its first bytes are read)
+static BOOL JsonFormatStarts(const wchar_t *path, const char *fmt) {
+    if (!EndsWithI(path, L".json")) return FALSE;
+    FILE *f = _wfopen(path, L"rb"); if (!f) return FALSE;
+    char b[600]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0;
+    char *p = strstr(b, "\"_binary_format\": \""); if (!p) return FALSE;
+    return !strncmp(p + 19, fmt, strlen(fmt));
+}
 static BOOL IsTexOut(const wchar_t *path, BOOL isDir) {
-    return !isDir && path && path[0] && (EndsWithI(path, L".bntx.json") || EndsWithI(path, L".bntx.zs.json") ||
+    return !isDir && path && path[0] && (EndsWithI(path, L".bntx.json") || EndsWithI(path, L".dds.json") ||
+                                          (InVzArch(path) && JsonFormatStarts(path, "TRTX")) ||   // (.403) Pokémon Z-A textures
+ EndsWithI(path, L".bntx.zs.json") ||
                                           EndsWithI(path, L".genvres.json") ||     // environment textures (a BFRES holding a BNTX)
                                           EndsWithI(path, L"arrow.raw.json") ||    // agl's mouse pointer image (raw 32x32 RGBA)
                                           EndsWithI(path, L".xtx.json") ||          // plain NVN texture (sead debug font)
@@ -3172,6 +3243,8 @@ static BOOL ArchInnerOf(const wchar_t *outFile, const wchar_t *dump, wchar_t *in
 }
 // (.391) Star Fox's headerless mesh buffers: the scan's JSON says "Mesh buffer (no header)" near its start
 static BOOL IsRawMeshOut(const wchar_t *path, BOOL isDir) {
+    if (!isDir && path && StrStrIW(path, L".trpfs\\") && (EndsWithI(path, L".trmsh.json") || EndsWithI(path, L".trmdl.json") ||
+                                                           EndsWithI(path, L".trmbf.json"))) return TRUE;   // (.411) Pokémon Z-A models
     if (isDir || !path || !EndsWithI(path, L".json") || !wcsstr(path, L".zip\\")) return FALSE;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return FALSE;
@@ -3185,10 +3258,11 @@ static void OpenRawMesh(const wchar_t *outFile) {
     if (k != 3) { MessageBoxW(g_wnd, known ? L"This file wasn't found in the game dump." : L"The game dump folder for this scan isn't known.", L"ns2dig", MB_ICONINFORMATION); return; }
     wchar_t in[PATHBUF], geom[PATHBUF];
     if (!ArchInnerOf(outFile, dump, in)) { MessageBoxW(g_wnd, L"Couldn't work out where this file is inside its archive.", L"ns2dig", MB_ICONINFORMATION); return; }
-    swprintf(geom, PATHBUF, L"vzmesh:%ls", in);
+    swprintf(geom, PATHBUF, StrStrIW(dump, L".trpfs") ? L"trmesh:%ls" : L"vzmesh:%ls", in);   // (.411) Trinity models
     wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
     size_t l = wcslen(title); if (l > 5 && !_wcsicmp(title + l - 5, L".json")) title[l - 5] = 0;
     SetStatus(L"Opening the 3D view...");
+    if (StrStrIW(dump, L".trpfs")) { wchar_t od[PATHBUF]; swprintf(od, PATHBUF, L"%ls", outFile); wchar_t *bs = wcsrchr(od, L'\\'); if (bs) *bs = 0; Vox3DSetTrOut(od); }   // (.415)
     Vox3DOpen(g_wnd, dump, geom, title, g_font, g_dpi);
 }
 static void OpenTex(const wchar_t *outFile) {
@@ -3247,11 +3321,13 @@ static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen) {
 }
 
 // a sound file in the output? (*.bwav.json, *.bars.json, and their .zs versions)
+// (.401) inside an archive the viewers read files from: VZIP (.zip), Trinity (.trpfs), Wwise (.pck)
+static BOOL InVzArch(const wchar_t *p) { return StrStrIW(p, L".zip\\") || StrStrIW(p, L".trpfs\\") || StrStrIW(p, L".pck\\"); }
 /* (.385) Wwise sounds and banks (Star Fox): by name (.wem / .bnk) or, for files that only have a hashed name, by what
    their JSON says they are (the first few hundred bytes are read; the last answer is kept) */
 static BOOL IsWwiseOut(const wchar_t *path) {
     if (EndsWithI(path, L".wem.json") || EndsWithI(path, L".bnk.json")) return TRUE;
-    if (!EndsWithI(path, L".json") || !StrStrIW(path, L".zip\\")) return FALSE;
+    if (!EndsWithI(path, L".json") || !InVzArch(path)) return FALSE;
     static wchar_t last[PATHBUF]; static BOOL lastR;
     if (!_wcsicmp(last, path)) return lastR;
     swprintf(last, PATHBUF, L"%ls", path); lastR = FALSE;
@@ -3312,7 +3388,7 @@ static void OpenSound(const wchar_t *outFile) {
         swprintf(tsv, PATHBUF, L"%ls\\_wwise_streams.tsv", g_root); ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
         SndSetStreamIndex(GetFileAttributesW(tsv) != INVALID_FILE_ATTRIBUTES ? tsv : L"", src); }
     wchar_t f[PATHBUF];
-    if (IsWwiseOut(outFile) && StrStrIW(outFile, L".zip\\")) {   // (.385) inside a VZIP archive: the player reads it from there
+    if (IsWwiseOut(outFile) && InVzArch(outFile)) {   // (.385) inside a VZIP archive (.401: or data.trpfs / a Wwise .pck): the player reads it from there
         BOOL known; wchar_t arch[PATHBUF];
         if (DumpOrigNoAsk(outFile, FALSE, arch, &known) == 3) {
             const wchar_t *rel = outFile + wcslen(g_root) + 1; wchar_t scan[PATHBUF], src[PATHBUF]; ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);

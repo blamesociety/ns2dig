@@ -25,7 +25,9 @@ static int VzRead(const wchar_t *path, uint64_t off, void *buf, size_t len) {
         if (!NupReadAt(path, off, buf, k, NULL)) return 0; off += k; buf = (char *)buf + k; len -= k; }
     return 1;
 }
-static int VzIsVzip(const wchar_t *path) { unsigned char h[4]; return NupReadAt(path, 0, h, 4, NULL) && !memcmp(h, "VZIP", 4); }
+// (.401) also Pokémon Z-A's data.trpfs (ONEPACK): files inside it are read the same way (trpfs_core.h)
+static int VzIsVzip(const wchar_t *path) { unsigned char h[8]; return NupReadAt(path, 0, h, 8, NULL) && (!memcmp(h, "VZIP", 4) || !memcmp(h, "ONEPACK", 8) || !memcmp(h, "AKPK", 4)); }
+#include "trpfs_core.h"
 static int VzCmp(const void *a, const void *b) { uint64_t x = ((const VzEnt *)a)->hash, y = ((const VzEnt *)b)->hash; return x < y ? -1 : x > y; }
 
 typedef struct { uint64_t lo; char name[17]; } VzLh;
@@ -137,6 +139,8 @@ static long VzLz4(const unsigned char *s, size_t n, unsigned char *out, size_t c
 /* inner: the path below the archive as the scan shows it - its real path (data/eclipse/...) or its 16-digit name.
    Returns the file, unpacked (malloc'd), or NULL with err set. */
 static unsigned char *VzReadMember(const wchar_t *arch, const char *inner, size_t *outN, char *err, size_t errN) {
+    if (TrIsOnepack(arch)) return TrReadMember(arch, inner, outN, err, errN);
+    if (AkIsPck(arch)) return AkReadMember(arch, inner, outN, err, errN);         // (.401) Wwise .pck
     if (!VzOpen(arch)) { snprintf(err, errN, "The VZIP archive couldn't be read."); return NULL; }
     char p[1200]; snprintf(p, sizeof p, "%s", inner); for (char *q = p; *q; q++) if (*q == '\\') *q = '/';
     uint64_t h; size_t pl = strlen(p);
@@ -168,14 +172,15 @@ static unsigned char *VzReadMember(const wchar_t *arch, const char *inner, size_
 static __attribute__((unused)) int VzSplit(const wchar_t *path, wchar_t *arch, size_t archN, char *inner, size_t innerN) {
     wchar_t t[2100]; swprintf(t, 2100, L"%ls", path);
     for (size_t i = 0; t[i]; i++) {
-        if (t[i] != L'.' || _wcsnicmp(t + i, L".zip\\", 5)) continue;
-        t[i + 4] = 0;
+        int el = !_wcsnicmp(t + i, L".zip\\", 5) ? 4 : !_wcsnicmp(t + i, L".trpfs\\", 7) ? 6 : !_wcsnicmp(t + i, L".pck\\", 5) ? 4 : 0;   // (.401) .trpfs, .pck
+        if (t[i] != L'.' || !el) continue;
+        t[i + el] = 0;
         DWORD at = GetFileAttributesW(t);
         int hit = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY) && VzIsVzip(t);
-        t[i + 4] = L'\\';
+        t[i + el] = L'\\';
         if (hit) {
-            swprintf(arch, archN, L"%.*ls", (int)(i + 4), t);
-            WideCharToMultiByte(CP_UTF8, 0, t + i + 5, -1, inner, (int)innerN, NULL, NULL);
+            swprintf(arch, archN, L"%.*ls", (int)(i + el), t);
+            WideCharToMultiByte(CP_UTF8, 0, t + i + el + 1, -1, inner, (int)innerN, NULL, NULL);
             return 1;
         }
     }

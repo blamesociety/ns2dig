@@ -377,6 +377,136 @@ OTHER FORMATS
   .bpvsts  Phive volume stats: the grid header (corner, block counts); the packed body isn't decoded.
   .skybin  Headerless sky data in 4 KB GPU-style pages - described, not decoded.
 
+  (.401, Pokémon Legends Z-A, Switch 2 Edition - Game Freak's Trinity engine. All OUR readings, checked
+   against the game's own files; the head and tail of the 3.3 GB data.trpfs and the other files sent)
+  data.trpfs  The game's pack file ("ONEPACK"): about 9,900 packs (.trpak, FlatBuffers) holding nearly all its
+           178,109 files, each Oodle-compressed (type 3) or stored (255). OPENED AS A FOLDER. Like .pak files it
+           needs Oodle: put oo2core_9_win64.dll (from Unreal Engine or a PC game) next to ns2dig.py and
+           ns2dig.exe - without it only the pack list is shown. Files are known only by a 64-bit hash of their
+           path (FNV-1a with Trinity's own starting value, 0xCBF29CE484222645 - every pack name in data.trpfd
+           matches it). Names are found three ways:
+             - paths written inside the game's files and program (e.g. field/model/t1/t1_ev/...);
+             - pack names: each is the path of its main file with the slashes taken out
+               ('ik_effectdatabattleebeb006eb006_ballout.ptcl' = ik_effect/data/battle/eb/eb006/eb006_ballout.ptcl).
+               ns2dig puts the slashes back by trying splits - at folder names already found, at a word repeated
+               right after itself, and where pack names that start the same go different ways - until the hash
+               matches a file. This names about 7,700 of the 9,892 packs (about 2 minutes - once per
+               scan). (.402) Only certain folder names are used to start from (folders of files already named),
+               which took it from 893 packs in .401 to about 7,700;
+             - file names written inside a pack's files (pm0770_11_00.trmtr, a texture's own name) tried in the
+               folders of that pack's files already named, and the folders above them.
+           Named files appear at their paths; the rest under _unnamed\<pack>\<hash>. On the head of the
+           file sent, 1,026 of 1,113 files got their path. Files inside open in the viewers that read their
+           type (textures, sounds), read straight from data.trpfs (only that pack is read). (.402) Also when
+           the game is a .nup (data.trpfd is stored compressed there, and wasn't read before).
+  data.trpfd  Its table of contents: every file's path hash, which pack holds it, each pack's name, size and file
+           count.
+  data.trfmd(.bkup)  For every file (by the same hash) a Unix time - OUR reading: when it was built (May 2023 to
+           June 2025 in the copy sent).
+  .trowc   Engine config: the names of the memory heaps (appHeap, gfx2, vfx2, physics, ui2d, fs, lua, sound,
+           eventSystem, object) then binary settings, not decoded.
+  Trinity .tr* files (trmdl, trmsh, trmbf, trmtr, trskl, tranm, traef, trcol, trscn, trtml...) are FlatBuffers
+           with no header tag: known by their extension, the words they hold listed. Several meanings are OUR
+           guesses from the name - "File types" says which. Not decoded further yet.
+           (.403) FlatBuffers are now also read WITHOUT their schema: the JSON's "structure" shows each table's
+           fields by number (f0, f1...), each value guessed from its shape - text, a list of texts, a list of tables
+           (first three shown), a table, a number. Field meanings aren't known; it is OUR structural reading. Files
+           with no name found that are FlatBuffers (most of them) say so, with their words and structure, instead
+           of "unknown". New types: .trspn, .trmae, .truno, .trbsm, .trslt, .trpmcatalog (Pokémon resource table).
+           Other .bin files inside data.trpfs that are FlatBuffers (world\exl\shop\...) too.
+           (.403) Naming: paths written relative to some folder of the game rather than the file's own (the
+           resource table's pm0000/pm0000_00_00/pm0000_00_00.trmdl = ik_pokemon/data/pm0000/...) are tried below
+           every folder already known to hold that first name.
+  TRTX     (.403) Trinity textures: a short header (TRTX0010, TRTD) then an ordinary DDS file. The JSON gives
+           size and format (e.g. BC7 sRGB 64x64); they OPEN in the texture viewer (Textures). Loose .dds files
+           open too (BC1/3/4/5/6H/7, RGBA8, BGRA8).
+  .hkx     (.404) Plain Havok 2022 tagfiles (Pokémon's *_defence.hkx): read through their own Havok type
+           descriptions - objects by class (hknpCapsuleShape, hknpRagdollData, hkaSkeleton...) and the full
+           data. That they are the shapes attacks hit is OUR guess from the name.
+  Game Freak text (.404) {a|b} shows a choice of wording by the player's gender or a number (masculine|feminine,
+           one|many - OUR reading), [icon: name] an icon in the line. Text files without a name are recognised
+           by their exact layout. ik_message\grammar\*.dat of 2 bytes are empty grammar tables (count 0).
+  ik_message\grammar\<language>.dat  (.405) The articles put before names: each word form (the game's own
+           names from grammar_wordform.h: DEFART, INDART, DEFARTCAP, German NOM/ACC, French A_/DE_...) for each
+           class of word (e.g. English "a " / "an "; German der/die/das). Which class is which is OUR guess.
+  Game Freak text (.405) Lines Game Freak marks as empty (code BDFF holding the line's own number) show as
+           [no text]; a file of only those says it has no text in that language.
+  .trcol   (.405) Collision meshes: Havok tagfiles written with 4-byte fields (arrays are ITEM-table indexes,
+           not relative offsets; hkReferencedObject's member count carries a flag, 0x20000 = none). Read fully: the
+           hknpMeshShape is decoded to triangles - the JSON's "mesh" gives vertex / triangle / section counts and
+           bounds (e.g. the south station: 1,393 triangles, 87 m wide).
+           They OPEN IN THE 3D VIEW (right click > Open 3D view of this collision shape), read straight from
+           data.trpfs; one colour per surface tag.
+  (.406) Each sort set has three files: <list>_initial_to_sort.dat (letter ranges), <list>_initial_index.dat
+           (each entry's letter group) and <list>_sort_table.dat (the entries in alphabetical order) - the other two
+           are named from the first (their names checked against the game's hashes) and read.
+  Models   (.411) Trinity models (.trmsh + .trmbf) OPEN IN THE 3D VIEW, read straight from data.trpfs:
+           right click a .trmsh, .trmdl or .trmbf > Open 3D view of this mesh (a .trmdl / .trmbf opens the .trmsh of
+           the same name - the full-detail model; the _lod1-3 files are the simpler ones). Parts are coloured by
+           material name; (.412) textured: each material's colour baked from its .trmtr (the mesh's name without
+           _lodN) - BaseColor blended towards BaseColorLayer1-4 by the layer mask (_lym: R G B A), times the
+           albedo (_alb), in linear light; see-through where the albedo is (plants' leaf cards). OUR reading of
+           the shader's idea: lighting, normal maps, specular, rim and shadow colours are left out. (.413) The
+           texture coordinates' v counts from the bottom (in .412 textures were upside down: tulip cards hung
+           down). (.414) Each material's UVScaleOffset and its samplers' wrap modes are applied: many Pokemon
+           textures hold only half the body (u scale 2) and the other half is mirrored (in .413 one leg or
+           arm had the wrong colours: Mega Medicham's legs, Charmander's belly). OUR reading of the wrap
+           codes: 6 = mirror, 7 = clamp, others repeat. (.415) Models are lit (light and shade from the
+           vertex normals; .412-.414 drew them flat by mistake), and ambient occlusion is baked in where the
+           material's shader has EnableAOMap = True (OcclusionMap's red channel x OcclusionStrength - OUR
+           reading). Normal maps aren't applied yet. Plants' vertex colours are not colours: black at the
+           root, white at the top, with EnableVertexBaseColor = False and WindReceiverType = Simple - OUR
+           reading: how much the wind sways each vertex, so they are left out. (.415) Skeleton and
+           animations: a model with a .trskl beside it (its name without _lodN) gets its bones, and the
+           animation list holds the .tranm files in the model's folder of the scan; pick one, then Play or the
+           frame slider. OUR reading of the .trskl: bones [name, transform (scale, rotation as Euler x y z
+           radians with R = Rz Ry Rx, translation), parent, joint number], joints [inverse bind matrix]; each
+           vertex follows up to 4 joints (attribute 7, u8) by weights (attribute 8, unorm16). Checked: every
+           bone's world matrix x its joint's inverse bind matrix = identity to 2e-7 (Mega Medicham, Pikachu).
+           OUR reading of the .tranm: {loop, frames, frames per second}, tracks [bone name, scale, rotation,
+           translation], each one value, a value per frame, or keys at frames (u16 or u8); rotations 3 x u16
+           packed quaternions (2 bits: the left-out largest component, always positive; three 15-bit values
+           x (pi/2)/32767 - pi/4). Checked: bones with one-value tracks match the skeleton's rotation to 0.005
+           degrees. Straight-line steps between keys (OUR choice). "Keep in place" takes out the walk's
+           forward movement (the "waist" bone's, across the ground only). Not yet: the .tracm, .traef and
+           .trcrv files beside the animations (material / effect / curve tracks - eye blinks etc.). (.416) Small models
+           (under about 0.4 m across, e.g. Pikachu) start framed, not 100 m away.
+           (.417) Surface detail: each material's normal map (NormalMap at UVScaleOffsetNormal, with its
+           sampler's wrap) is baked into the mesh's texture space like the colours and drawn with a small
+           shader: the same light per pixel, the normal bent by the map (OUR reading: x along u, y along the
+           texture's up, as the eye's dome shows; turned round on mirrored halves). Needs OpenGL 2 shaders;
+           without them models are drawn as before. Eyes get their shine (HighlightMaskMap x
+           EmissionColorLayer5 at UVScaleOffset1). An animation's .tracm is read for UVScaleOffset1 - the eye
+           shine slides while the eyelids shut (eye01) - and the eye is re-baked as it moves; its shown /
+           hidden tracks are all "shown" in our samples and aren't used. Its .traef events (e.g. a voice
+           sound at frames 17-18) are listed in the info box, not played. .trcrv: a few keyed values with
+           no names - not used. The .trmsh JSON's "mesh" lists each
+           shape's parts (material, triangles) and vertex layout. OUR reading: positions 3 x float32 (or 4 x float16),
+           indices 8/16/32-bit by the shape's polygon type.
+  Naming   (.409) The pack-name step tries 4x more splits per pack: with many folder names known, the old
+           limit ran out before the right split (OUR test on the base game: 7,636 -> 7,805 packs).
+           (.408) Each data.trpfs gets _trinity_names_<its path>.txt in the output folder: every named file's
+           hash and path, so two scans can be compared.
+  Compiled Lua (.406) Lua 5.4 bytecode (\x1bLua, .blua): its source file name and the words in it are listed;
+           not decompiled.
+  Fonts    (.406) Nintendo obfuscated fonts without a name (inside a .bfcpx's pack) are recognised by their header.
+  Naming   (.406) A second pass for the packs whose names couldn't be turned back into paths, with folder names
+           from all paths written in the game's files and program (kept only where they appear in those pack names).
+  ik_message\sort\<language>\*.dat  (.403) Sort tables (.405: also recognised without a name, by layout): pairs of positions - OUR reading: for each first letter,
+           where its entries sit in the game's sorted list (moves etc.).
+  .dat (ik_message\dat\<language>\)  The game's text, in Game Freak's format: UTF-16 lines, each scrambled with a
+           key that changes every character - unscrambled. [VAR type(args)] marks a value filled in when shown.
+           (.402) A file whose lines are all ダミー ('dummy') is a placeholder - the JSON says so.
+  .tbl (AHTB)  Label tables: the names of the lines of the .dat of the same name (hash + label).
+  VFXB     (.ptcl) Nintendo's particle effects: version and the names inside listed; not decoded.
+  .pck     Wwise file package (AKPK): its banks and sounds by Wwise id and language - OPENED AS A FOLDER
+           (<language>\<id>.wem, banks by their name where a word of the game's files matches their id).
+           The big Stream.pck files (841 MB) are read entry by entry, not into memory. Each sound gets the banks
+           and events that use it: in this Wwise version (bank version 145) a sound's id in the package is its
+           Wwise source id. Sounds PLAY in the sound player, read straight from the package.
+  .bnk     (.401) Standalone banks (bank version 145) are read too, with their events - named where a word of
+           the game's files has the event's Wwise id.
+
   RIFF     Wwise audio (.wem): codec (e.g. PTADPCM, Vorbis, Opus - names per vgmstream), channels, rate,
            length where the codec allows.
            (.385) PLAYS in the sound player (Play sound), straight from inside data.zip - only that file is
@@ -506,7 +636,8 @@ SENDING A SAMPLE OF A HUGE FILE
            that's ticked: its colour texture becomes DonkeyKongTie_Alb.<tie number> (as the
            game does); tie 09 uses the body's own Tie_09 band, and ties 10 and 11 bring their
            own neck piece so the band is hidden.
-  (.bfres, .bars, .asb and .baev files up to 400 MB are read; other types up to 32 MB.)
+  (.bfres, .bars, .asb and .baev files up to 400 MB are read (.401: also .bfsha, .bnk, .trpfd, .trfmd and
+  .bkup); other types up to 32 MB.)
   .msbp    message project (Mals\<language>.Product.*.sarc.zs\project.msbp): the named text colours
            (MainHintAccent, CharacterName, EmeraldAccent...). In .msbt JSON a colour tag is [0:3 NN-00]
            (colour NN from this list; [0:3 FF-FF] ends it). The event viewer draws coloured words in

@@ -36,7 +36,11 @@ static unsigned char *VoxReadFile(const wchar_t *path, size_t *size) {
     else if (wcsncmp(path, L"\\\\", 2) == 0) swprintf(lp, 4200, L"\\\\?\\UNC\\%ls", path + 2);
     else swprintf(lp, 4200, L"\\\\?\\%ls", path);
     HANDLE h = CreateFileW(lp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (h == INVALID_HANDLE_VALUE) {                 // (.405) a file inside data.zip / data.trpfs / a Wwise .pck
+        wchar_t arch[2100]; char inner[2100], e[300] = "";
+        if (VzSplit(path, arch, 2100, inner, sizeof inner)) return VzReadMember(arch, inner, size, e, sizeof e);
+        return NULL;
+    }
     LARGE_INTEGER sz; GetFileSizeEx(h, &sz);
     if (sz.QuadPart < 0 || sz.QuadPart > 0x7FFFFFFFLL) { CloseHandle(h); return NULL; }
     unsigned char *b = (unsigned char *)malloc((size_t)sz.QuadPart + 1);
@@ -233,6 +237,10 @@ typedef struct {
     unsigned char fromPiece[VOX_MAXMAT];                     // terrain: entries with triangles from the merged ground pieces
     size_t capV, capT;                                       // terrain load: room in the part's vertex / triangle arrays (V3Reserve)
     HWND ldText, ldBar; volatile long ldProg, ldDone, ldN, ldBase, ldSpan; wchar_t ldStage[160]; DWORD busyT0; int busyOn, busyMarq;
+    int trAnim; wchar_t trOut[1024];
+    uint16_t trNrmOf[512]; int trMi, trNrmUse;
+    struct V3TrCm { char mat[64]; int nk[4]; float *fr[4], *val[4]; float last[4]; int baked; } trCm[8]; int nTrCm;   // (.417) the clip's .tracm: eye-shine moves (UVScaleOffset1) per material
+    char trEvt[700];                                         // (.417) the clip's .traef events, as text for the info box                         // (.417) colour texture slot -> its normal map's slot (0xFFFF none); the .trmtr's number                         // (.415) Pokémon Z-A model with a skeleton: its .tranm list (the scan's folder of this model)
 } V3;
 static void V3StReset(V3 *v); static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3); static void V3StBuild(V3 *v, VoxPart *p);
 static int V3ColKeys(V3 *v, const char *actor, const char *keys[8], char desc[8][400]);
@@ -337,7 +345,190 @@ static double V3TexBright(const unsigned char *px, int w, int h) {
     for (size_t k = 0; k < n; k += step, c++) { const unsigned char *q = px + k * 4; int m = q[0] > q[1] ? q[0] : q[1]; sum += m > q[2] ? m : q[2]; }
     return c ? sum / c : 0;
 }
+/* (.412) Pokémon Legends Z-A (Trinity) material colours, baked into one texture per material ("trmat:<n>@<material>",
+   n = the .trmtr in g_trMtr): the .trmtr (FlatBuffer: materials - name, textures [slot name, path], float4 params
+   [name, x y z w]) gives the material's BaseColorMap (albedo) and LayerMaskMap (lym); the colour is BaseColor, blended
+   towards BaseColorLayer1..4 by the layer mask's R, G, B, A, times the albedo (both in linear light), then to sRGB;
+   alpha = the albedo's (plants' leaf cards). OUR reading of the shader's idea - lighting, normal maps, specular, rim
+   and shadow colours are left out. ("trmat:<n>@<material>": '|' and '#' mean other things to the texture jobs) */
+static char g_trMtr[64][1024]; static int g_nTrMtr;
+static char g_trArch[2100];
+static unsigned char *V3TrReadBntx(const char *inner, int *w, int *h) {
+    wchar_t arch[2100]; MultiByteToWideChar(CP_UTF8, 0, g_trArch, -1, arch, 2100);
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(arch, inner, &n, e, sizeof e);
+    if (!b) return NULL;
+    TexFile tf; unsigned char *px = NULL;
+    if (TexOpen(&tf, b, n) && tf.n > 0) { px = TexDecode(b, n, &tf.t[0], tf.ounce, e, sizeof e); if (px) { *w = tf.t[0].w; *h = tf.t[0].h; } TexClose(&tf); }
+    free(b); return px;
+}
+static void V3TrJoin(const char *dirOf, const char *rel, char *out, size_t on) {   // dirOf's folder + rel, ".." resolved
+    char t[2048]; const char *sl = strrchr(dirOf, '/');
+    snprintf(t, sizeof t, "%.*s%s", sl ? (int)(sl + 1 - dirOf) : 0, dirOf, rel);
+    char *seg[128]; int ns = 0; char *ctx = NULL;
+    for (char *q = strtok_s(t, "/", &ctx); q && ns < 128; q = strtok_s(NULL, "/", &ctx)) {
+        if (!strcmp(q, "..")) { if (ns) ns--; } else if (strcmp(q, ".")) seg[ns++] = q; }
+    out[0] = 0; size_t L = 0;
+    for (int i = 0; i < ns; i++) L += snprintf(out + L, L < on ? on - L : 0, "%s%s", i ? "/" : "", seg[i]);
+}
+static float V3TzLin(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static unsigned char V3TzSrgb(float c) { c = c < 0 ? 0 : c > 1 ? 1 : c; float s = c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1 / 2.4f) - 0.055f; return (unsigned char)(s * 255 + 0.5f); }
+static const char *V3TrStr(const unsigned char *b, size_t n, size_t fld, char *out, size_t on);
+static float V3TrWrap(float x, int mode) {   // (.414) a sampler's wrap: 6 mirror, 7 clamp, others repeat (OUR reading)
+    if (mode == 7) return x < 0 ? 0 : x > 0.99999f ? 0.99999f : x;
+    if (mode == 6) { float m = x - 2 * floorf(x / 2); return m <= 1 ? m : 2 - m; }
+    return x - floorf(x);
+}
+/* (.417) mode 1: the material's normal map, baked the same way into the mesh's texture space (NormalMap at
+   UVScaleOffsetNormal - or UVScaleOffset where EnableUVScaleOffsetNormal isn't True - with its sampler's wrap).
+   Stored as x, y, z (0-255 = -1..1) along the mesh's +u, its texture-up (the map's green: OUR reading, from the eye's
+   dome - its slopes face left/right/up/down by red/green the OpenGL way) and out; on a mirrored half x is turned round.
+   The BC5 map holds x and y; z = sqrt(1 - x^2 - y^2). NormalHeight scales x and y.
+   so1: the eye shine's UVScaleOffset1 now (an animation's .tracm moves it), or NULL for the material's own. */
+static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, const float *so1In) {
+    int mi = atoi(spec); const char *bar = strchr(spec, '@');   // ('@': '|' and '#' mean other things to the texture jobs)
+    if (!bar || mi < 0 || mi >= g_nTrMtr) return NULL;
+    const char *mtr = g_trMtr[mi], *want = bar + 1;
+    wchar_t arch[2100]; MultiByteToWideChar(CP_UTF8, 0, g_trArch, -1, arch, 2100);
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(arch, mtr, &n, e, sizeof e);
+    if (!b) return NULL;
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t nm = 0; size_t mv = TrVec(b, n, TrFld(b, n, r, 1), &nm);
+    float base[3] = { 1, 1, 1 }, lay[4][3]; int hasL[4] = { 0, 0, 0, 0 }; char alb[1024] = "", lym[1024] = ""; int found = 0;
+    float so[4] = { 1, 1, 0, 0 }; int sA = 0, sM = 0, wA[2] = { 0, 0 }, wM[2] = { 0, 0 };
+    char aoP[1024] = ""; int sO = 0, wO[2] = { 0, 0 }, aoOn = 0; float aoStr = 1;
+    char nrP[1024] = "", hlP[1024] = ""; int sN = 0, wN[2] = { 0, 0 }, nOn = 1, nSo = 0, sH = 0, wH[2] = { 0, 0 }, hlOn = 0; float soN[4] = { 1, 1, 0, 0 }, nH = 1;   // (.417) normal map; eye shine
+    float so1[4] = { 1, 1, 0, 0 }, c1[2] = { 0.5f, 0.5f }, em5[3] = { 1, 1, 1 };   // (.415) ambient occlusion: OcclusionMap x OcclusionStrength, where the shader's EnableAOMap is True   // (.414) UVScaleOffset; samplers' wrap U, V
+    for (uint32_t m = 0; m < nm && !found; m++) {
+        size_t mt = mv + 4 * m; if (mt + 4 > n) break; mt += TrU32(b + mt);
+        char mn[256] = ""; size_t f0 = TrFld(b, n, mt, 0);
+        if (f0 && f0 + 4 <= n) { size_t s0 = f0 + TrU32(b + f0); if (s0 + 4 <= n) { uint32_t l = TrU32(b + s0); if (s0 + 4 + l <= n) snprintf(mn, sizeof mn, "%.*s", (int)l, (const char *)b + s0 + 4); } }
+        if (strcmp(mn, want)) continue;
+        found = 1;
+        uint32_t nt = 0; size_t tv = TrVec(b, n, TrFld(b, n, mt, 2), &nt);
+        for (uint32_t k = 0; k < nt; k++) {
+            size_t t = tv + 4 * k; if (t + 4 > n) break; t += TrU32(b + t);
+            char sn[64] = "", pth[1024] = ""; size_t a0 = TrFld(b, n, t, 0), a1 = TrFld(b, n, t, 1);
+            if (a0) { size_t q = a0 + TrU32(b + a0); if (q + 4 <= n) { uint32_t l = TrU32(b + q); if (q + 4 + l <= n) snprintf(sn, sizeof sn, "%.*s", (int)l, (const char *)b + q + 4); } }
+            if (a1) { size_t q = a1 + TrU32(b + a1); if (q + 4 <= n) { uint32_t l = TrU32(b + q); if (q + 4 + l <= n) snprintf(pth, sizeof pth, "%.*s", (int)l, (const char *)b + q + 4); } }
+            size_t a2 = TrFld(b, n, t, 2); int smp = a2 && a2 + 4 <= n ? (int)TrU32(b + a2) : 0;   // (.414) which sampler
+            if (!strcmp(sn, "BaseColorMap")) { V3TrJoin(mtr, pth, alb, sizeof alb); sA = smp; }
+            else if (!strcmp(sn, "LayerMaskMap")) { V3TrJoin(mtr, pth, lym, sizeof lym); sM = smp; }
+            else if (!strcmp(sn, "OcclusionMap")) { V3TrJoin(mtr, pth, aoP, sizeof aoP); sO = smp; }   // (.415)
+            else if (!strcmp(sn, "NormalMap")) { V3TrJoin(mtr, pth, nrP, sizeof nrP); sN = smp; }      // (.417)
+            else if (!strcmp(sn, "HighlightMaskMap")) { V3TrJoin(mtr, pth, hlP, sizeof hlP); sH = smp; }
+        }
+        uint32_t nv4 = 0; size_t v4 = TrVec(b, n, TrFld(b, n, mt, 7), &nv4);
+        for (uint32_t k = 0; k < nv4; k++) {
+            size_t t = v4 + 4 * k; if (t + 4 > n) break; t += TrU32(b + t);
+            char pn[64] = ""; size_t a0 = TrFld(b, n, t, 0), a1 = TrFld(b, n, t, 1);
+            if (a0) { size_t q = a0 + TrU32(b + a0); if (q + 4 <= n) { uint32_t l = TrU32(b + q); if (q + 4 + l <= n) snprintf(pn, sizeof pn, "%.*s", (int)l, (const char *)b + q + 4); } }
+            if (!a1 || a1 + 12 > n) continue;
+            float c[3]; memcpy(c, b + a1, 12);
+            if (!strcmp(pn, "UVScaleOffset") && a1 + 16 <= n) memcpy(so, b + a1, 16);
+            if (!strcmp(pn, "UVScaleOffsetNormal") && a1 + 16 <= n) memcpy(soN, b + a1, 16);   // (.417)
+            if (!strcmp(pn, "UVScaleOffset1") && a1 + 16 <= n) memcpy(so1, b + a1, 16);
+            if (!strcmp(pn, "UVCenter1")) memcpy(c1, b + a1, 8);
+            if (!strcmp(pn, "EmissionColorLayer5")) memcpy(em5, c, 12);
+            if (!strcmp(pn, "BaseColor")) memcpy(base, c, 12);
+            else if (!strncmp(pn, "BaseColorLayer", 14) && pn[14] >= '1' && pn[14] <= '4' && !pn[15]) { int L = pn[14] - '1'; memcpy(lay[L], c, 12); hasL[L] = 1; }
+        }
+        uint32_t nsh = 0; size_t shv = TrVec(b, n, TrFld(b, n, mt, 1), &nsh);   // (.415) shaders: [name, [option name, value]]
+        for (uint32_t k = 0; k < nsh; k++) {
+            size_t t = shv + 4 * k; if (t + 4 > n) break; t += TrU32(b + t);
+            uint32_t no = 0; size_t ov = TrVec(b, n, TrFld(b, n, t, 1), &no);
+            for (uint32_t q2 = 0; q2 < no; q2++) {
+                size_t o2 = ov + 4 * q2; if (o2 + 4 > n) break; o2 += TrU32(b + o2);
+                char on[64] = "", ovl[32] = ""; V3TrStr(b, n, TrFld(b, n, o2, 0), on, sizeof on); V3TrStr(b, n, TrFld(b, n, o2, 1), ovl, sizeof ovl);
+                if (!strcmp(on, "EnableAOMap")) aoOn = !strcmp(ovl, "True");
+                else if (!strcmp(on, "EnableNormalMap")) nOn = !strcmp(ovl, "True");                 // (.417)
+                else if (!strcmp(on, "EnableUVScaleOffsetNormal")) nSo = !strcmp(ovl, "True");
+                else if (!strcmp(on, "EnableHighlight")) hlOn = !strcmp(ovl, "True");
+            }
+        }
+        uint32_t nf1 = 0; size_t f1v = TrVec(b, n, TrFld(b, n, mt, 4), &nf1);   // (.415) float params: [name, value]
+        for (uint32_t k = 0; k < nf1; k++) {
+            size_t t = f1v + 4 * k; if (t + 4 > n) break; t += TrU32(b + t);
+            char pn[64] = ""; V3TrStr(b, n, TrFld(b, n, t, 0), pn, sizeof pn); size_t a1 = TrFld(b, n, t, 1);
+            if (!strcmp(pn, "OcclusionStrength")) { aoStr = 0; if (a1 && a1 + 4 <= n) memcpy(&aoStr, b + a1, 4); }
+            if (!strcmp(pn, "NormalHeight")) { nH = 0; if (a1 && a1 + 4 <= n) memcpy(&nH, b + a1, 4); }   // (.417)
+        }
+        uint32_t nsm = 0; size_t sv = TrVec(b, n, TrFld(b, n, mt, 3), &nsm);      // samplers: f9 wrap U, f10 wrap V
+        for (uint32_t k = 0; k < nsm; k++) {
+            size_t t = sv + 4 * k; if (t + 4 > n) break; t += TrU32(b + t);
+            size_t a9 = TrFld(b, n, t, 9), a10 = TrFld(b, n, t, 10);
+            int wu = a9 && a9 + 4 <= n ? (int)TrU32(b + a9) : 0, wv = a10 && a10 + 4 <= n ? (int)TrU32(b + a10) : 0;
+            if ((int)k == sA) { wA[0] = wu; wA[1] = wv; }
+            if ((int)k == sM) { wM[0] = wu; wM[1] = wv; }
+            if ((int)k == sO) { wO[0] = wu; wO[1] = wv; }
+            if ((int)k == sN) { wN[0] = wu; wN[1] = wv; }
+            if ((int)k == sH) { wH[0] = wu; wH[1] = wv; }
+        }
+    }
+    free(b);
+    if (!found) return NULL;
+    if (!(so[0] > 0.01f && so[0] < 16) || !(so[1] > 0.01f && so[1] < 16)) { so[0] = so[1] = 1; }
+    if (!(so[2] > -64 && so[2] < 64)) so[2] = 0;
+    if (!(so[3] > -64 && so[3] < 64)) so[3] = 0;
+    if (mode == 1) {                                     // (.417) the normal map
+        if (!nOn || !nrP[0]) return NULL;
+        float *q = nSo ? soN : so;
+        if (!(q[0] > 0.01f && q[0] < 16) || !(q[1] > 0.01f && q[1] < 16)) { q[0] = q[1] = 1; }
+        if (!(q[2] > -64 && q[2] < 64)) q[2] = 0;
+        if (!(q[3] > -64 && q[3] < 64)) q[3] = 0;
+        if (!(nH >= 0 && nH <= 8)) nH = 1;
+        int nw = 0, nh = 0; unsigned char *N = V3TrReadBntx(nrP, &nw, &nh); if (!N) return NULL;
+        int W = nw, H = nh; { int sw = (int)(W * q[0] + 0.5f), sh = (int)(H * q[1] + 0.5f); if (sw >= 4 && sw <= 4096) W = sw; if (sh >= 4 && sh <= 4096) H = sh; }
+        unsigned char *o = (unsigned char *)malloc((size_t)W * H * 4); if (!o) { free(N); return NULL; }
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            float mu = (x + 0.5f) / W, mt = (y + 0.5f) / H, tu = mu * q[0] + q[2], tt = 1 - ((1 - mt) * q[1] + q[3]);
+            int fu = wN[0] == 6 && ((int)floorf(tu) & 1), fv = wN[1] == 6 && ((int)floorf(tt) & 1);   // (mirrored copies: the slope turns round)
+            int ix = (int)(V3TrWrap(tu, wN[0]) * nw), iy = (int)(V3TrWrap(tt, wN[1]) * nh); if (ix >= nw) ix = nw - 1; if (iy >= nh) iy = nh - 1;
+            const unsigned char *t = N + ((size_t)iy * nw + ix) * 4;
+            float nx = (t[0] / 255.0f * 2 - 1) * nH, ny = (t[1] / 255.0f * 2 - 1) * nH; if (fu) nx = -nx; if (fv) ny = -ny;
+            float l2 = nx * nx + ny * ny; if (l2 > 1) { float l = sqrtf(l2); nx /= l; ny /= l; l2 = 1; }
+            float nz = sqrtf(1 - l2);
+            unsigned char *d = o + ((size_t)y * W + x) * 4;
+            d[0] = (unsigned char)((nx * 0.5f + 0.5f) * 255 + 0.5f); d[1] = (unsigned char)((ny * 0.5f + 0.5f) * 255 + 0.5f); d[2] = (unsigned char)((nz * 0.5f + 0.5f) * 255 + 0.5f); d[3] = 255;
+        }
+        free(N); *w = W; *h = H; return o;
+    }
+    if (so1In) memcpy(so1, so1In, 16);
+    int hw = 0, hh = 0; unsigned char *HL = hlOn && hlP[0] ? V3TrReadBntx(hlP, &hw, &hh) : NULL;    // (.417) eye shine: EmissionColorLayer5 where HighlightMaskMap is, at UVScaleOffset1 about UVCenter1
+    int aw = 0, ah = 0, lw = 0, lh = 0;
+    unsigned char *A = alb[0] ? V3TrReadBntx(alb, &aw, &ah) : NULL, *M = lym[0] ? V3TrReadBntx(lym, &lw, &lh) : NULL;
+    int ow = 0, oh = 0; unsigned char *O = aoOn && aoP[0] ? V3TrReadBntx(aoP, &ow, &oh) : NULL;
+    if (!(aoStr >= 0 && aoStr <= 4)) aoStr = 1;
+    int W = M ? lw : A ? aw : 4, H = M ? lh : A ? ah : 4;
+    if (A && M && aw * ah > lw * lh) { W = aw; H = ah; }
+    /* (.414) the baked image covers the mesh's own texture space [0,1); the textures are read at UVScaleOffset (scale
+       u v, offset u v: e.g. body textures are half the body, u scale 2) with each sampler's wrap mode - OUR reading:
+       6 = mirror (the other half of the body, mirrored), 7 = clamp, others repeat. Rows: the mesh's v is already
+       flipped (1 - v), and the wrap modes are symmetric, so the flip and the transform commute. */
+    { int sw = (int)(W * so[0] + 0.5f), sh = (int)(H * so[1] + 0.5f); if (sw >= 4 && sw <= 4096) W = sw; if (sh >= 4 && sh <= 4096) H = sh; }
+    unsigned char *o = (unsigned char *)malloc((size_t)W * H * 4);
+    if (!o) { free(A); free(M); free(O); free(HL); return NULL; }
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float c[3] = { base[0], base[1], base[2] }, al = 1;
+        float mu = (x + 0.5f) / W, mt = (y + 0.5f) / H, tu = mu * so[0] + so[2], tt = 1 - ((1 - mt) * so[1] + so[3]);
+        if (M) { int ix = (int)(V3TrWrap(tu, wM[0]) * lw), iy = (int)(V3TrWrap(tt, wM[1]) * lh); if (ix >= lw) ix = lw - 1; if (iy >= lh) iy = lh - 1;
+            const unsigned char *q = M + ((size_t)iy * lw + ix) * 4;
+            for (int L = 0; L < 4; L++) if (hasL[L]) { float t = q[L] / 255.0f; for (int k = 0; k < 3; k++) c[k] = c[k] * (1 - t) + lay[L][k] * t; } }
+        if (A) { int ix = (int)(V3TrWrap(tu, wA[0]) * aw), iy = (int)(V3TrWrap(tt, wA[1]) * ah); if (ix >= aw) ix = aw - 1; if (iy >= ah) iy = ah - 1;
+            const unsigned char *q = A + ((size_t)iy * aw + ix) * 4;
+            for (int k = 0; k < 3; k++) c[k] *= V3TzLin(q[k] / 255.0f); al = q[3] / 255.0f; }
+        if (O) { int ix = (int)(V3TrWrap(tu, wO[0]) * ow), iy = (int)(V3TrWrap(tt, wO[1]) * oh); if (ix >= ow) ix = ow - 1; if (iy >= oh) iy = oh - 1;
+            float ao = O[((size_t)iy * ow + ix) * 4] / 255.0f, f = 1 - aoStr * (1 - ao); if (f < 0) f = 0;   // (.415) OUR reading: red channel, linear
+            for (int k = 0; k < 3; k++) c[k] *= f; }
+        if (HL) { float hu = (mu - c1[0]) * so1[0] + c1[0] + so1[2], hv = 1 - (((1 - mt) - c1[1]) * so1[1] + c1[1] + so1[3]);
+            int ix = (int)(V3TrWrap(hu, wH[0]) * hw), iy = (int)(V3TrWrap(hv, wH[1]) * hh); if (ix >= hw) ix = hw - 1; if (iy >= hh) iy = hh - 1;
+            float t = HL[((size_t)iy * hw + ix) * 4] / 255.0f; for (int k = 0; k < 3; k++) c[k] = c[k] * (1 - t) + em5[k] * t; }
+        unsigned char *d = o + ((size_t)y * W + x) * 4; for (int k = 0; k < 3; k++) d[k] = V3TzSrgb(c[k]); d[3] = (unsigned char)(al * 255 + 0.5f);
+    }
+    free(A); free(M); free(O); free(HL); *w = W; *h = H; return o;
+}
+static unsigned char *V3TrBakeMat(const char *spec, int *w, int *h) { return V3TrBakeMatEx(spec, w, h, 0, NULL); }
 static unsigned char *V3ReadTex(const wchar_t *modelPath, const char *name, int *w, int *h) {
+    if (!strncmp(name, "trmat:", 6)) return V3TrBakeMat(name + 6, w, h);      // (.412) Pokémon Z-A materials
+    if (!strncmp(name, "trnrm:", 6)) return V3TrBakeMatEx(name + 6, w, h, 1, NULL);   // (.417) their normal maps
     const char *tl = strchr(name, '~');
     if (tl) {
         // "a1~a0" (a material's second colour texture, then its first): the second unless it's darker than the first
@@ -3198,7 +3389,7 @@ static void V3LoadModelTextures(V3 *v) {
     if (ht) { for (unsigned i = 0; i < hn; i++) ht[i] = -1;
               for (int t = 0; t < v->ntex; t++) { unsigned h = V3KEYHASH(v->tex[t].key) & (hn - 1); while (ht[h] >= 0) h = (h + 1) & (hn - 1); ht[h] = t; } }
     for (int i = 0; i < v->nmtex; i++) {
-        int sz = v->mtexBig && v->mtexBig[i] ? (v->mtexBig[i] == 2 ? 2048 : 256) : size;   // (DKB voxel materials: tiled over the ground, so bigger)
+        int sz = v->mtexBig && v->mtexBig[i] ? (v->mtexBig[i] >= 2 ? 2048 : 256) : size;   // (.415: 3 = big and lit - Pokémon Z-A materials)   // (DKB voxel materials: tiled over the ground, so bigger)
         char key[200]; snprintf(key, sizeof key, "mdl|%d|%s", sz, v->mtexName[i]);
         int k = -1;
         if (ht) { unsigned h = V3KEYHASH(key) & (hn - 1); while (ht[h] >= 0) { if (!strcmp(v->tex[ht[h]].key, key)) { k = ht[h]; break; } h = (h + 1) & (hn - 1); } }
@@ -6513,6 +6704,344 @@ static int VoxLoadRawMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW
     return 1;
 }
 
+// (.411) Pokémon Legends Z-A (Trinity) models inside data.trpfs (geom = L"trmesh:<path inside>"): the .trmsh (FlatBuffer:
+// mesh shapes - each with its vertex layout (attribute, format, offset; stride), its parts (index count, first index,
+// material name) and the name of its .trmbf) and the .trmbf next to it (per shape: index buffers, vertex buffers).
+// Positions: attribute 1, format 51 = 3 floats (or 43 = 4 half floats); indices: polygon type 0 / 1 / 2 = 8 / 16 / 32
+// bits. A .trmdl or .trmbf opens the .trmsh of the same name. OUR reading; parts are coloured by material name.
+static float V3Half(uint16_t h) {
+    uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023, f;
+    if (!e) { if (!m) f = s << 31; else { e = 127 - 14; while (!(m & 1024)) { m <<= 1; e--; } m &= 1023; f = (s << 31) | (e << 23) | (m << 13); } }
+    else if (e == 31) f = (s << 31) | 0x7F800000 | (m << 13);
+    else f = (s << 31) | ((e + 112) << 23) | (m << 13);
+    float r; memcpy(&r, &f, 4); return r;
+}
+static size_t V3TrTab(const unsigned char *b, size_t n, size_t vec, uint32_t k) { size_t q = vec + 4 * k; return q + 4 <= n ? q + TrU32(b + q) : n; }
+static const char *V3TrStr(const unsigned char *b, size_t n, size_t fld, char *out, size_t on) {
+    out[0] = 0; if (!fld || fld + 4 > n) return out;
+    size_t s = fld + TrU32(b + fld); if (s + 4 > n) return out;
+    uint32_t l = TrU32(b + s); if (s + 4 + l > n) return out;
+    snprintf(out, on, "%.*s", (int)l, (const char *)b + s + 4); return out;
+}
+/* (.415) a Trinity skeleton (.trskl, beside the mesh: its name without _lodN). OUR reading, checked on Mega Medicham and
+   Pikachu: root f1 = bones [f0 name, f1 transform {f0 scale, f1 rotation (Euler x y z, radians: R = Rz Ry Rx), f2
+   translation}, f4 parent, f5 joint number (-1 none)], f2 = joints [f0, f1 flags, f2 {f0..f3: the inverse bind matrix's
+   columns}]. Each bone's world matrix from these, times its joint's inverse bind matrix, is the identity to 2e-7. The
+   vertices' joint numbers (attribute 7) are joints; they become bones here. */
+static int V3TrLoadSkel(VoxPart *p, const wchar_t *arch, const char *meshInner) {
+    char in[2100]; snprintf(in, sizeof in, "%s", meshInner);
+    char *dot = strrchr(in, '.'); if (dot) *dot = 0;
+    size_t L = strlen(in);
+    if (L > 5 && !strncmp(in + L - 5, "_lod", 4) && in[L - 1] >= '0' && in[L - 1] <= '9') in[L - 5] = 0;
+    strncat(in, ".trskl", sizeof in - strlen(in) - 1);
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(arch, in, &n, e, sizeof e);
+    if (!b) return 0;
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t nb = 0, nj = 0;
+    size_t bv = TrVec(b, n, TrFld(b, n, r, 1), &nb), jv = TrVec(b, n, TrFld(b, n, r, 2), &nj);
+    if (!nb || nb > 4000) { free(b); return 0; }
+    p->skName = (char (*)[64])calloc(nb + 1, 64); p->skParent = (short *)calloc(nb + 1, sizeof(short));
+    p->skBind = (float (*)[10])calloc(nb + 1, sizeof(float[10])); p->skEuler = (unsigned char *)calloc(nb + 1, 1);
+    p->skBindW = (float *)calloc((size_t)nb * 12 + 12, sizeof(float));
+    int *j2b = (int *)malloc((nj + 1) * sizeof(int));
+    if (!p->skName || !p->skParent || !p->skBind || !p->skEuler || !p->skBindW || !j2b) { free(b); free(j2b); return 0; }
+    for (uint32_t k = 0; k <= nj; k++) j2b[k] = -1;
+    BfM *W = (BfM *)malloc((size_t)nb * sizeof(BfM)); if (!W) { free(b); free(j2b); return 0; }
+    for (uint32_t i = 0; i < nb; i++) {
+        size_t t = V3TrTab(b, n, bv, i);
+        V3TrStr(b, n, TrFld(b, n, t, 0), p->skName[i], 64);
+        size_t f4 = TrFld(b, n, t, 4), f5 = TrFld(b, n, t, 5), f1 = TrFld(b, n, t, 1);
+        int par = f4 && f4 + 4 <= n ? (int)TrU32(b + f4) : -1, rig = f5 && f5 + 4 <= n ? (int)TrU32(b + f5) : -1;
+        p->skParent[i] = (short)(par >= 0 && par < (int)i ? par : -1);
+        float *B = p->skBind[i]; B[0] = B[1] = B[2] = 1; B[6] = 1; p->skEuler[i] = 1;
+        if (f1 && f1 + 4 <= n) {
+            size_t x = f1 + TrU32(b + f1);
+            size_t s0 = TrFld(b, n, x, 0), s1 = TrFld(b, n, x, 1), s2 = TrFld(b, n, x, 2);
+            if (s0 && s0 + 12 <= n) memcpy(B, b + s0, 12);
+            if (s1 && s1 + 12 <= n) memcpy(B + 3, b + s1, 12);
+            if (s2 && s2 + 12 <= n) memcpy(B + 7, b + s2, 12);
+        }
+        BfM Lm = BfLocal(B, B + 3, B + 7, 1);
+        W[i] = p->skParent[i] >= 0 ? BfMul(&W[p->skParent[i]], &Lm) : Lm;
+        memcpy(p->skBindW + (size_t)i * 12, W[i].m, 48);
+        if (rig >= 0 && rig < (int)nj && j2b[rig] < 0) j2b[rig] = (int)i;
+    }
+    (void)jv;
+    free(W); free(b);
+    p->skN = (int)nb; p->nbones = (int)nb;
+    int miss = 0;
+    for (size_t v = 0; v < p->ntv; v++) for (int c = 0; c < 8; c++) {
+        uint16_t *q = p->vBone + v * 8 + c; if (*q == 0xFFFF) { p->vW[v * 8 + c] = 0; *q = 0; continue; }
+        int bo = *q < nj ? j2b[*q] : -1; if (bo < 0) { miss++; p->vW[v * 8 + c] = 0; *q = 0; } else *q = (uint16_t)bo;
+    }
+    free(j2b);
+    p->sections = miss;                                    // (shown as "joints not found" in the info box)
+    return 1;
+}
+static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW) {
+    memset(p, 0, sizeof(*p));
+    p->isTriMesh = 1; p->scale[0] = p->scale[1] = p->scale[2] = 1;
+    char inner[2048]; WideCharToMultiByte(CP_UTF8, 0, innerW, -1, inner, sizeof inner, NULL, NULL);
+    for (char *q = inner; *q; q++) if (*q == '\\') *q = '/';
+    size_t il = strlen(inner);
+    if (il > 6 && (!strcmp(inner + il - 6, ".trmdl") || !strcmp(inner + il - 6, ".trmbf"))) memcpy(inner + il - 6, ".trmsh", 6);
+    size_t n = 0, bn = 0; char e[300] = "";
+    unsigned char *b = VzReadMember(arch, inner, &n, e, sizeof e);
+    if (!b) { snprintf(p->err, sizeof p->err, "The mesh (%s) couldn't be read: %s", inner, e); return 0; }
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t nsh = 0;
+    size_t shv = TrVec(b, n, TrFld(b, n, r, 1), &nsh);
+    char bname[512]; V3TrStr(b, n, TrFld(b, n, r, 2), bname, sizeof bname);
+    if (!nsh || !bname[0]) { free(b); snprintf(p->err, sizeof p->err, "This .trmsh has no mesh shapes or buffer name (OUR reading of the format)."); return 0; }
+    char bpath[2600]; const char *sl = strrchr(inner, '/');
+    snprintf(bpath, sizeof bpath, "%.*s%s", sl ? (int)(sl + 1 - inner) : 0, inner, bname);
+    unsigned char *bb = VzReadMember(arch, bpath, &bn, e, sizeof e);
+    if (!bb) { free(b); snprintf(p->err, sizeof p->err, "Its buffers (%s) couldn't be read: %s", bpath, e); return 0; }
+    size_t br = bn >= 4 ? TrU32(bb) : bn; uint32_t nbuf = 0;
+    size_t bufv = TrVec(bb, bn, TrFld(bb, bn, br, 1), &nbuf);
+    size_t cv = 0, ct = 0; float *V = NULL, *UV = NULL; signed char *NR = NULL; uint16_t *VM = NULL; uint32_t *I = NULL; uint16_t *M = NULL; size_t nv = 0, nt = 0;
+    uint16_t *VB = NULL; float *VW = NULL; int anyW = 0;     // (.415) per vertex: 8 joints + 8 weights (joint numbers until the skeleton maps them to bones)
+    int bad = 0;
+    for (uint32_t s = 0; s < nsh && s < nbuf && !bad; s++) {
+        size_t st = V3TrTab(b, n, shv, s);
+        uint32_t pt = 1; size_t f2 = TrFld(b, n, st, 2); if (f2 && f2 + 4 <= n) pt = TrU32(b + f2);
+        int ib = pt == 0 ? 1 : pt == 2 ? 4 : 2;
+        // vertex layout: the first attribute set
+        uint32_t nva = 0; size_t vav = TrVec(b, n, TrFld(b, n, st, 3), &nva);
+        if (!nva) continue;
+        size_t va = V3TrTab(b, n, vav, 0); uint32_t nat = 0, nsz = 0;
+        size_t atv = TrVec(b, n, TrFld(b, n, va, 0), &nat), szv = TrVec(b, n, TrFld(b, n, va, 1), &nsz);
+        int pfmt = -1, poff = 0, stride = 0, ufmt = -1, uoff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0;
+        for (uint32_t k = 0; k < nat; k++) {
+            size_t at = V3TrTab(b, n, atv, k);
+            size_t a1 = TrFld(b, n, at, 1), a3 = TrFld(b, n, at, 3), a4 = TrFld(b, n, at, 4);
+            uint32_t att = a1 && a1 + 4 <= n ? TrU32(b + a1) : 0;
+            int fm = a3 && a3 + 4 <= n ? (int)TrU32(b + a3) : -1, of = a4 && a4 + 4 <= n ? (int)TrU32(b + a4) : 0;
+            if (att == 1) { pfmt = fm; poff = of; }
+            else if (att == 6 && ufmt < 0) { ufmt = fm; uoff = of; }          // (.412) the first texture coordinates
+            else if (att == 2) { nfmt = fm; noff = of; }                         // (.412) normals
+            else if (att == 7 && jfmt < 0) { jfmt = fm; joff = of; }            // (.415) joints: u8 x 4 (22)
+            else if (att == 8 && wfmt < 0) { wfmt = fm; woff = of; }            // (.415) weights: unorm16 x 4 (39), unorm8 x 4 (20)
+        }
+        if (nsz) { size_t z = V3TrTab(b, n, szv, 0); size_t z0 = TrFld(b, n, z, 0); stride = z0 && z0 + 4 <= n ? (int)TrU32(b + z0) : 0; }
+        if ((pfmt != 51 && pfmt != 43) || stride <= 0) continue;
+        // its buffers
+        size_t bt = V3TrTab(bb, bn, bufv, s); uint32_t nib = 0, nvb = 0;
+        size_t ibv = TrVec(bb, bn, TrFld(bb, bn, bt, 0), &nib), vbv = TrVec(bb, bn, TrFld(bb, bn, bt, 1), &nvb);
+        if (!nib || !nvb) continue;
+        uint32_t ilen = 0, vlen = 0;
+        size_t ix = V3TrTab(bb, bn, ibv, 0), vx = V3TrTab(bb, bn, vbv, 0);
+        size_t idat = TrVec(bb, bn, TrFld(bb, bn, ix, 0), &ilen), vdat = TrVec(bb, bn, TrFld(bb, bn, vx, 0), &vlen);
+        if (idat + ilen > bn || vdat + vlen > bn) { bad = 1; break; }
+        size_t snv = vlen / stride, v0 = nv;
+        if (nv + snv > cv) { cv = (nv + snv) * 2 + 1024; float *t = (float *)realloc(V, cv * 12); if (t) V = t;
+            float *t2 = (float *)realloc(UV, cv * 8); if (t2) UV = t2; signed char *t3 = (signed char *)realloc(NR, cv * 4); if (t3) NR = t3;
+            uint16_t *t4 = (uint16_t *)realloc(VM, cv * 2); if (t4) VM = t4;
+            uint16_t *t5 = (uint16_t *)realloc(VB, cv * 16); if (t5) VB = t5; float *t6 = (float *)realloc(VW, cv * 32); if (t6) VW = t6;
+            if (!t || !t2 || !t3 || !t4 || !t5 || !t6) { bad = 2; break; } }
+        for (size_t k = 0; k < snv; k++) {
+            const unsigned char *q = bb + vdat + k * stride + poff;
+            if (pfmt == 51) memcpy(V + 3 * (nv + k), q, 12);
+            else for (int c = 0; c < 3; c++) V[3 * (nv + k) + c] = V3Half((uint16_t)(q[2 * c] | (q[2 * c + 1] << 8)));
+            const unsigned char *u = bb + vdat + k * stride + uoff; float uu = 0, vv = 0;
+            if (ufmt == 48 && uoff + 8 <= stride) { memcpy(&uu, u, 4); memcpy(&vv, u + 4, 4); }
+            else if (ufmt == 43 && uoff + 4 <= stride) { uu = V3Half((uint16_t)(u[0] | (u[1] << 8))); vv = V3Half((uint16_t)(u[2] | (u[3] << 8))); }
+            // (.413) v counts up from the texture's bottom (1 - v here): checked on Mega Medicham's layer mask - its UV islands
+            // fit the painted regions exactly only this way - and on the flower cards (tulips were upside down in .412)
+            UV[2 * (nv + k)] = uu; UV[2 * (nv + k) + 1] = 1 - vv;
+            float nn[3] = { 0, 1, 0 }; const unsigned char *w = bb + vdat + k * stride + noff;
+            if (nfmt == 43 && noff + 6 <= stride) for (int c = 0; c < 3; c++) nn[c] = V3Half((uint16_t)(w[2 * c] | (w[2 * c + 1] << 8)));
+            else if (nfmt == 51 && noff + 12 <= stride) memcpy(nn, w, 12);
+            float L = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]); if (L < 1e-6f) { nn[0] = 0; nn[1] = 1; nn[2] = 0; L = 1; }
+            for (int c = 0; c < 3; c++) NR[4 * (nv + k) + c] = (signed char)(nn[c] / L * 127); NR[4 * (nv + k) + 3] = 0; VM[nv + k] = 0;
+            for (int c = 0; c < 8; c++) { VB[8 * (nv + k) + c] = 0xFFFF; VW[8 * (nv + k) + c] = 0; }
+            if (jfmt == 22 && joff + 4 <= stride && (wfmt == 39 ? woff + 8 : woff + 4) <= stride && (wfmt == 39 || wfmt == 20)) {   // (.415)
+                const unsigned char *jq = bb + vdat + k * stride + joff, *wq = bb + vdat + k * stride + woff;
+                for (int c = 0; c < 4; c++) { float wt = wfmt == 39 ? (wq[2 * c] | (wq[2 * c + 1] << 8)) / 65535.0f : wq[c] / 255.0f;
+                    if (wt > 0) { VB[8 * (nv + k) + c] = jq[c]; VW[8 * (nv + k) + c] = wt; anyW = 1; } }
+            }
+        }
+        nv += snv;
+        // parts: index count, first index, material
+        uint32_t nm = 0; size_t mv = TrVec(b, n, TrFld(b, n, st, 4), &nm);
+        uint32_t icount = ilen / ib;
+        for (uint32_t m = 0; m < (nm ? nm : 1); m++) {
+            uint32_t cnt = icount, first = 0; char mn[VOX_MATN] = "mesh";
+            if (nm) {
+                size_t mt = V3TrTab(b, n, mv, m); size_t m0 = TrFld(b, n, mt, 0), m1 = TrFld(b, n, mt, 1);
+                cnt = m0 && m0 + 4 <= n ? TrU32(b + m0) : 0; first = m1 && m1 + 4 <= n ? TrU32(b + m1) : 0;
+                V3TrStr(b, n, TrFld(b, n, mt, 3), mn, sizeof mn);
+                if (!mn[0]) snprintf(mn, sizeof mn, "material %u", m);
+            }
+            if ((uint64_t)first + cnt > icount) cnt = first < icount ? icount - first : 0;
+            int mat = PhMat(p, mn);
+            if (nt + cnt / 3 > ct) { ct = (nt + cnt / 3) * 2 + 1024; uint32_t *t = (uint32_t *)realloc(I, ct * 12); uint16_t *u = (uint16_t *)realloc(M, ct * 2); if (t) I = t; if (u) M = u; if (!t || !u) { bad = 2; break; } }
+            for (uint32_t k = 0; k + 2 < cnt; k += 3) {
+                uint32_t x[3];
+                for (int c = 0; c < 3; c++) {
+                    const unsigned char *q = bb + idat + (size_t)(first + k + c) * ib;
+                    x[c] = ib == 1 ? q[0] : ib == 2 ? (uint32_t)(q[0] | (q[1] << 8)) : TrU32(q);
+                }
+                if (x[0] >= snv || x[1] >= snv || x[2] >= snv) continue;
+                I[3 * nt] = (uint32_t)v0 + x[0]; I[3 * nt + 1] = (uint32_t)v0 + x[1]; I[3 * nt + 2] = (uint32_t)v0 + x[2]; M[nt] = (uint16_t)mat; p->matCount[mat]++; nt++;
+                VM[v0 + x[0]] = VM[v0 + x[1]] = VM[v0 + x[2]] = (uint16_t)mat;
+            }
+        }
+    }
+    free(b); free(bb);
+    if (bad == 2 || !nt) { free(V); free(I); free(M); free(UV); free(NR); free(VM); free(VB); free(VW); snprintf(p->err, sizeof p->err, bad == 2 ? "Out of memory." : bad ? "The buffers don't fit the mesh description." : "No triangles found (no positions in a format OUR reader knows)."); return 0; }
+    p->tv = V; p->ti = I; p->tmat = M; p->ntv = nv; p->nti = nt; p->solid = nt;
+    p->tuv = UV; p->tn = NR; p->tvm = VM; p->tShared = 1;          // (.412) shared vertices with normals and texture coordinates
+    snprintf(p->shapeType, sizeof p->shapeType, "Trinity model (Pokémon Legends Z-A): %u mesh shapes, %u triangles, %u vertices, %d materials - OUR reading",
+             (unsigned)nsh, (unsigned)nt, (unsigned)nv, p->nmat);
+    if (anyW && VB && VW) { p->vBone = VB; p->vW = VW; if (!V3TrLoadSkel(p, arch, inner)) { free(p->vBone); free(p->vW); p->vBone = NULL; p->vW = NULL; } }
+    else { free(VB); free(VW); }
+    return 1;
+}
+
+// (.412) a Trinity model's textures: its .trmtr (the mesh's name without _lodN), one baked texture per material
+static void V3TrTextures(V3 *v) {
+    VoxPart *p = &v->part;
+    char inner[2048]; WideCharToMultiByte(CP_UTF8, 0, v->geom + 7, -1, inner, sizeof inner, NULL, NULL);
+    for (char *q = inner; *q; q++) if (*q == '\\') *q = '/';
+    char *dot = strrchr(inner, '.'); if (dot) *dot = 0;
+    size_t L = strlen(inner);
+    if (L > 5 && !strncmp(inner + L - 5, "_lod", 4) && inner[L - 1] >= '0' && inner[L - 1] <= '9') inner[L - 5] = 0;
+    strncat(inner, ".trmtr", sizeof inner - strlen(inner) - 1);
+    WideCharToMultiByte(CP_UTF8, 0, v->dir, -1, g_trArch, sizeof g_trArch, NULL, NULL);
+    int mi = -1; for (int i = 0; i < g_nTrMtr; i++) if (!strcmp(g_trMtr[i], inner)) mi = i;
+    if (mi < 0) { mi = g_nTrMtr < 64 ? g_nTrMtr++ : 63; snprintf(g_trMtr[mi], sizeof g_trMtr[mi], "%s", inner); }
+    if (!p->ttex) p->ttex = (uint16_t *)malloc((p->nti + 1) * 2);
+    if (!p->ttex || !p->tuv) return;
+    uint16_t slot[VOX_MAXMAT]; for (int m = 0; m < VOX_MAXMAT; m++) slot[m] = 0xFFFF;
+    v->nmtex = 0; v->trMi = mi; v->trNrmUse = 1;
+    for (int i = 0; i < 512; i++) v->trNrmOf[i] = 0xFFFF;
+    for (int m = 0; m < p->nmat; m++) {
+        char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", mi, p->matName[m]);
+        slot[m] = V3TexSlotName(v, nm); if (slot[m] != 0xFFFF) v->mtexBig[slot[m]] = 3;   // (.415: 2 meant "sky: unlit" to the drawing - .412-.414 models were drawn flat)
+    }
+    for (int m = 0; m < p->nmat; m++) if (slot[m] != 0xFFFF && slot[m] < 512) {   // (.417) normal maps: their own slots, after the colours
+        char nm[128]; snprintf(nm, sizeof nm, "trnrm:%d@%.110s", mi, p->matName[m]);
+        uint16_t ns = V3TexSlotName(v, nm); if (ns != 0xFFFF) { v->mtexBig[ns] = 3; v->trNrmOf[slot[m]] = ns; }
+    }
+    for (size_t t = 0; t < p->nti; t++) p->ttex[t] = p->tmat[t] < VOX_MAXMAT ? slot[p->tmat[t]] : 0xFFFF;
+    V3LoadModelTextures(v);
+    int got = 0;
+    for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (p->ttex[t] >= v->nmtex || v->mtexTex[p->ttex[t]] < 0)) p->ttex[t] = 0xFFFF;   // (not found: plain colour)
+    int gotN = 0;
+    for (int i = 0; i < v->nmtex; i++) if (v->mtexTex[i] >= 0) { if (!strncmp(v->mtexName[i], "trnrm:", 6)) gotN++; else got++; }
+    for (int i = 0; i < 512; i++) if (v->trNrmOf[i] != 0xFFFF && (v->trNrmOf[i] >= v->nmtex || v->mtexTex[v->trNrmOf[i]] < 0)) v->trNrmOf[i] = 0xFFFF;
+    p->nmodels = gotN;                                     // (.417: normal maps found, for the info box)
+    size_t sl = strlen(p->shapeType);
+    snprintf(p->shapeType + sl, sizeof p->shapeType - sl, "; textures: %d of %d materials (from %s)", got, p->nmat, inner);
+}
+
+
+/* (.415) Trinity animations (.tranm) -> the viewer's clip form. OUR reading, checked on Pikachu (walk01_loop,
+   defaultwait01_loop): root f0 = {f0 loop, f1 frames, f2 frames per second}, f1 = {f0 tracks [f0 bone name, f1/f3/f5
+   scale / rotation / translation track type, f2/f4/f6 the track]}. Track types: 1 one value (f0), 2 a value per frame
+   (f0), 3 / 4 keys at frames (f0: u16 / u8 frame numbers, f1: values). Vectors are 3 floats; rotations are 3 x u16
+   packed quaternions: bits 0-1 which component is left out (it's the largest, always positive), bits 3-17, 18-32,
+   33-47 the other three (i x (pi/2) / 32767 - pi/4). The bones a clip doesn't move keep their bind pose. Bones with
+   one-value tracks match the skeleton's own rotation to 0.005 degrees. */
+static int V3TrAnimTrack(const unsigned char *b, size_t n, size_t t, int typ, int isRot, float *fr, float *val, int cap) {
+    if (!t) return 0;
+    int k0 = 0, cnt = 0; uint32_t nf = 0, nvv = 0; size_t fv = 0, vv;
+    if (typ == 1) { size_t f0 = TrFld(b, n, t, 0); if (!f0) return 0; vv = f0; nvv = 1;
+        if (isRot) { if (f0 + 6 > n) return 0; } else if (f0 + 12 > n) return 0; }
+    else if (typ == 2) { vv = TrVec(b, n, TrFld(b, n, t, 0), &nvv); }
+    else if (typ == 3 || typ == 4) { fv = TrVec(b, n, TrFld(b, n, t, 0), &nf); vv = TrVec(b, n, TrFld(b, n, t, 1), &nvv); if (nf < nvv) nvv = nf; }
+    else return 0;
+    if (!nvv) return 0;
+    for (uint32_t k = 0; k < nvv && cnt < cap; k++) {
+        const unsigned char *q = b + vv + (size_t)k * (isRot ? 6 : 12); if ((size_t)(q - b) + (isRot ? 6 : 12) > n) break;
+        float f = typ == 1 ? 0 : typ == 2 ? (float)k : typ == 4 ? (float)b[fv + k] : (float)(b[fv + 2 * k] | (b[fv + 2 * k + 1] << 8));
+        if (cnt && f <= fr[cnt - 1]) { if (f < fr[cnt - 1]) continue; cnt--; }    // (repeated first / last keys: keep the later)
+        fr[cnt] = f; float *o = val + (size_t)cnt * 4;
+        if (isRot) {
+            uint64_t pk = (uint64_t)(q[0] | (q[1] << 8)) | ((uint64_t)(q[2] | (q[3] << 8)) << 16) | ((uint64_t)(q[4] | (q[5] << 8)) << 32);
+            float c3[3]; for (int c = 0; c < 3; c++) c3[c] = (float)((pk >> (3 + 15 * c)) & 0x7FFF) * (1.5707963f / 32767.0f) - 0.78539816f;
+            float m = 1 - c3[0] * c3[0] - c3[1] * c3[1] - c3[2] * c3[2]; m = m > 0 ? sqrtf(m) : 0;
+            int miss = (int)(pk & 3), j = 0; for (int c = 0; c < 4; c++) o[c] = c == miss ? m : c3[j++];
+            if (cnt) { const float *pq = val + (size_t)(cnt - 1) * 4; if (pq[0] * o[0] + pq[1] * o[1] + pq[2] * o[2] + pq[3] * o[3] < 0) for (int c = 0; c < 4; c++) o[c] = -o[c]; }
+        } else { memcpy(o, q, 12); o[3] = 0; }
+        cnt++; (void)k0;
+    }
+    return cnt;
+}
+static int V3TrAnimLoad(const wchar_t *arch, const char *member, const VoxPart *p, BfSkelAnim *a, int *framesOut) {
+    memset(a, 0, sizeof *a);
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(arch, member, &n, e, sizeof e);
+    if (!b) return 0;
+    size_t r = n >= 4 ? TrU32(b) : n, inf = TrFld(b, n, r, 0), skf = TrFld(b, n, r, 1);
+    int loop = 0, frames = 1;
+    if (inf && inf + 4 <= n) { size_t it = inf + TrU32(b + inf), a0 = TrFld(b, n, it, 0), a1 = TrFld(b, n, it, 1);
+        if (a0 && a0 + 4 <= n) loop = (int)TrU32(b + a0); if (a1 && a1 + 4 <= n) frames = (int)TrU32(b + a1); }
+    if (frames < 1 || frames > 100000) frames = 1;
+    if (framesOut) *framesOut = frames;
+    if (!p || !skf || skf + 4 > n) { free(b); return p == NULL; }
+    size_t sk = skf + TrU32(b + skf); uint32_t nt = 0; size_t tv = TrVec(b, n, TrFld(b, n, sk, 0), &nt);
+    const char *sl = strrchr(member, '/'); snprintf(a->name, sizeof a->name, "%s", sl ? sl + 1 : member);
+    a->frames = frames; a->loop = loop != 0; a->euler = 0;
+    a->b = (BfBoneAnim *)calloc(nt + 1, sizeof(BfBoneAnim)); if (!a->b) { free(b); return 0; }
+    int cap = frames + 2; float *fr = (float *)malloc((size_t)cap * 4), *val = (float *)malloc((size_t)cap * 16);
+    if (!fr || !val) { free(fr); free(val); free(b); BfSkelAnimFree(a); return 0; }
+    for (uint32_t i = 0; i < nt; i++) {
+        size_t t = V3TrTab(b, n, tv, i); char bn[64]; V3TrStr(b, n, TrFld(b, n, t, 0), bn, sizeof bn);
+        int bone = BfBoneIndex(p, bn); if (bone < 0) continue;
+        BfBoneAnim *ab = &a->b[a->nb]; memset(ab, 0, sizeof *ab); ab->skBone = bone;
+        ab->c = (BfCurve *)calloc(10, sizeof(BfCurve)); if (!ab->c) continue;
+        for (int g = 0; g < 3; g++) {                                   // scale, rotation, translation
+            size_t ft = TrFld(b, n, t, 1 + 2 * g), fd = TrFld(b, n, t, 2 + 2 * g);
+            int typ = ft && ft < n ? b[ft] : 0; if (!typ || !fd || fd + 4 > n) continue;
+            int isRot = g == 1, nk = V3TrAnimTrack(b, n, fd + TrU32(b + fd), typ, isRot, fr, val, cap);
+            if (nk <= 0) continue;
+            int nc = isRot ? 4 : 3, baseAt = g == 0 ? 0 : g == 1 ? 3 : 7;
+            if (nk == 1) { for (int c = 0; c < nc; c++) ab->base[baseAt + c] = val[c]; ab->baseFlags |= g == 0 ? 8 : g == 1 ? 16 : 32; continue; }
+            for (int c = 0; c < nc; c++) {
+                BfCurve *C = &ab->c[ab->ncurve];
+                C->fr = (float *)malloc((size_t)nk * 4); C->key = (float *)malloc((size_t)nk * 8); if (!C->fr || !C->key) { free(C->fr); free(C->key); C->fr = C->key = NULL; continue; }
+                C->target = (g == 0 ? 0x04 : g == 1 ? 0x20 : 0x10) + 4 * c; C->ctype = 1; C->nkey = nk; C->scale = 1; C->offset = 0; C->epk = 2;
+                for (int k = 0; k < nk; k++) { C->fr[k] = fr[k]; float v0 = val[(size_t)k * 4 + c], v1 = k + 1 < nk ? val[(size_t)(k + 1) * 4 + c] : v0; C->key[2 * k] = v0; C->key[2 * k + 1] = v1 - v0; }
+                ab->ncurve++;
+            }
+        }
+        a->nb++;
+    }
+    free(fr); free(val); free(b);
+    return a->nb > 0;
+}
+// (.415) the model's animations: the .tranm files in the scan's folder of this model (their JSON outputs)
+static void V3TrFindAnims(V3 *v) {
+    if (!v->trOut[0]) return;
+    char dirIn[2048]; WideCharToMultiByte(CP_UTF8, 0, v->geom + 7, -1, dirIn, sizeof dirIn, NULL, NULL);
+    for (char *q = dirIn; *q; q++) if (*q == '\\') *q = '/';
+    char *sl = strrchr(dirIn, '/'); if (sl) sl[1] = 0; else dirIn[0] = 0;
+    wchar_t pat[1100]; swprintf(pat, 1100, L"%ls\\*.tranm.json", v->trOut);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) return;
+    int cap = 0; BfAnimFile *f = &v->anims; BfAnimFileFree(f);
+    do {
+        if (f->count == cap) { cap = cap ? cap * 2 : 64;
+            void *a1 = realloc(f->names, (size_t)cap * 96), *a2 = realloc(f->frames, (size_t)cap * sizeof(int));
+            if (a1) f->names = a1; if (a2) f->frames = a2; if (!a1 || !a2) break; }
+        char nm[300]; WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, sizeof nm, NULL, NULL);
+        size_t l = strlen(nm); if (l > 5) nm[l - 5] = 0;                   // (no .json)
+        if (strlen(nm) >= 96) continue;
+        snprintf(f->names[f->count], 96, "%s", nm);
+        char mem[2400]; snprintf(mem, sizeof mem, "%s%s", dirIn, nm); int fr = 0;
+        BfSkelAnim dummy; if (!V3TrAnimLoad(v->dir, mem, NULL, &dummy, &fr)) continue;   // (just the length)
+        f->frames[f->count++] = fr;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    // sorted by name (the game's numbers: 00000 wait, 00030 walk ...)
+    for (int i = 1; i < f->count; i++) for (int j = i; j > 0 && strcmp(f->names[j - 1], f->names[j]) > 0; j--) {
+        char t[96]; memcpy(t, f->names[j], 96); memcpy(f->names[j], f->names[j - 1], 96); memcpy(f->names[j - 1], t, 96);
+        int x = f->frames[j]; f->frames[j] = f->frames[j - 1]; f->frames[j - 1] = x; }
+    f->sk = (int *)malloc((f->count + 1) * sizeof(int)); f->sh = (int *)malloc((f->count + 1) * sizeof(int));
+    f->ma = (int *)malloc((f->count + 1) * sizeof(int)); f->vi = (int *)malloc((f->count + 1) * sizeof(int));
+    for (int i = 0; i < f->count; i++) { if (f->sk) f->sk[i] = i; if (f->sh) f->sh[i] = -1; if (f->ma) f->ma[i] = -1; if (f->vi) f->vi[i] = -1; }
+    f->nsk = f->nplay = f->count;
+    v->nAnimFiles = 1; v->animFileSel = 0; v->animFileCount[0] = f->count;
+    swprintf(v->animFiles[0], 1024, L"%ls\\(this model's .tranm files)", v->trOut);
+}
 static DWORD WINAPI V3Worker(LPVOID p) {
     V3Job *j = (V3Job *)p;
     V3 *v = j->v;
@@ -6521,7 +7050,11 @@ static DWORD WINAPI V3Worker(LPVOID p) {
         int ok = !wcscmp(v->geom, L"phive") ? VoxLoadPhive(&v->part, v->dir) : !wcscmp(v->geom, L"terrain") ? VoxLoadTerrain(&v->part, v->dir) : V3IsTerrainGrid(v) ? V3LoadTerrainGrid(v) : !wcscmp(v->geom, L"bfres") ? VoxLoadBfres(&v->part, v->dir)
                : !wcscmp(v->geom, L"cloth") ? V3LoadClothView(v) : V3IsDkbLayer(v) ? V3LoadDkbLayer(v)
                : !wcsncmp(v->geom, L"vzmesh:", 7) ? VoxLoadRawMesh(&v->part, v->dir, v->geom + 7)
+               : !wcsncmp(v->geom, L"trmesh:", 7) ? VoxLoadTrMesh(&v->part, v->dir, v->geom + 7)        // (.411)
                : v->geom[0] ? VoxLoadObject(&v->part, v->dir, v->geom) : VoxLoad(&v->part, v->dir);
+        if (ok && !wcsncmp(v->geom, L"trmesh:", 7)) V3TrTextures(v);      // (.412) Pokémon Z-A material colours
+        if (ok && !wcsncmp(v->geom, L"trmesh:", 7) && v->part.skN && v->part.vBone) {   // (.415) skeleton: its animations
+            v->hasSkeleton = 1; v->trAnim = 1; v->bodyN = v->part.skN; V3TrFindAnims(v); }
         if (ok && v->part.isModel) {
             v->bodyN = v->part.skN;
             if (v->part.skN && v->part.vBone) {
@@ -6773,6 +7306,18 @@ static void V3UpdateInfo(V3 *v) {
                      v->dkbErr[0] ? (v->dkbNF ? "\r\nMissing: " : "\r\nNote: ") : "", v->dkbErr, v->dkbBanW, v->dkbBan, v->dkbFos, v->dkbObj, v->dkbObjModels, v->dkbLinkedObj, nmTxt[0] ? L"; without a model file: " : L"", nmTxt, nmMore, sfTxt, v->dkbGameCol, v->dkbRainN, v->dkbRained, blendTxt, v->dkbNUntex, v->dkbNUntex ? " - " : "", v->dkbUntex, v->dkbNReplMiss ? "\r\nVoxel material for a part not found: " : "", v->dkbReplMiss, v->dkbFigTxt[0] ? "\r\nFigure parts drawn plain / fitted: " : "", v->dkbFigTxt, tv, tt, v->haveMesh ? c : L"-", v->status);
             V3SetInfo(v, t); return;
         }
+        if (!strncmp(p->shapeType, "Trinity model", 13)) {     // (.413) a model, not collision; its text is UTF-8 (Pokémon)
+            wchar_t st[600]; MultiByteToWideChar(CP_UTF8, 0, p->shapeType, -1, st, 600);
+            wchar_t sk[160] = L"";
+            if (p->skN) swprintf(sk, 160, L"\r\nBones: %d%ls   Animations: %d", p->skN, p->sections ? L" (some joints not found)" : L"", v->anims.count);   // (.415)
+            wchar_t ex[900] = L"";
+            if (v->trNrmUse) swprintf(ex, 900, L"\r\nSurface detail (normal maps): %d of %d materials", p->nmodels, p->nmat);   // (.417)
+            if (v->trAnim && v->animSel > 0) { size_t el = wcslen(ex);
+                swprintf(ex + el, 900 - el, L"\r\nThis animation's material tracks: %ls\r\nEvents: %hs", v->nTrCm ? L"eye shine moves" : L"none", v->trEvt[0] ? v->trEvt : "none"); }
+            swprintf(t, 1600, L"%ls\r\nSize: %.2f \x00D7 %.2f \x00D7 %.2f\r\nVertices: %ls   Triangles: %ls\r\nMaterials: %d%ls%ls\r\nTriangles shown: %ls\r\n%ls",
+                     st, p->ntv ? hi[0] - lo[0] : 0, p->ntv ? hi[1] - lo[1] : 0, p->ntv ? hi[2] - lo[2] : 0, tv, tt, p->nmat, sk, ex, v->haveMesh ? c : L"-", v->status);
+            V3SetInfo(v, t); return;
+        }
         swprintf(t, 1600, L"Collision mesh (Phive / Havok %hs)\r\nSize: %.1f \x00D7 %.1f \x00D7 %.1f   %ls: %d\r\n"
                           L"Vertices: %ls   Triangles: %ls\r\nCollision materials: %d\r\nTriangles shown: %ls\r\n%ls",
                  p->shapeType, p->ntv ? hi[0] - lo[0] : 0, p->ntv ? hi[1] - lo[1] : 0, p->ntv ? hi[2] - lo[2] : 0, strstr(p->shapeType, "Compound") ? L"Shapes placed" : L"Sections", p->sections,
@@ -6875,7 +7420,7 @@ static float V3OrbitFar(const V3 *v) {
 static float V3OrbitSize(const V3 *v) { float a = fabsf(v->dist), fl = v->radius * 0.002f; if (v->zoomHint > 0 && v->zoomHint < a) a = v->zoomHint; if (fl < 0.01f) fl = 0.01f; return a > fl ? a : fl; }   // (zoom steps, pan, dot sizes)
 static void V3ResetView(V3 *v) {
     v->yaw = 35.f; v->pitch = 30.f; v->panx = v->pany = 0; v->zoomHint = 0;
-    v->dist = v->radius * 2.4f; if (v->dist < 1) v->dist = 100;
+    v->dist = v->radius * 2.4f; if (!(v->dist > 0.001f)) v->dist = 100;   // (.416: was < 1 -> 100: a model under ~0.4 m across - Pikachu - started 100 m away)
     if (V3IsDkbLayer(v) && V3DkbFrameFloor(v)) return;     // (DKB: the sublayer chosen in the box - its map box)
     if (V3IsDkbLayer(v) && v->part.tv) {
         /* DKB without a map box (DK Island): fit what's shown, leaving out the sky, areas and the sand plains round the
@@ -6977,6 +7522,7 @@ static void V3Upload(V3 *v, VoxMesh *m) {
 }
 
 // poses the model at the current animation frame and re-sends the vertices (positions and normals change)
+static void V3TrCmApply(V3 *v, float f, int rest);
 static void V3ApplyPose(V3 *v) {
     VoxPart *p = &v->part;
     if (!v->haveMesh || !v->meshSrc || !v->animBuf || !p->skN || !v->rc) return;
@@ -7007,9 +7553,10 @@ static void V3ApplyPose(V3 *v) {
     // cutscene clips move the whole character far from where it stands: optionally take the Root bone's movement out
     float keep[3] = { 0, 0, 0 };
     if (v->worldM && v->keepCb && SendMessageW(v->keepCb, BM_GETCHECK, 0, 0) == BST_CHECKED && v->animSel > 0) {
-        int r = BfBoneIndex(p, "Root"); if (r < 0) r = 0;
+        int r = BfBoneIndex(p, v->trAnim ? "waist" : "Root"); if (r < 0) r = 0;
         const float *Wp = v->worldM + (size_t)r * 12, *Wb = p->skBindW + (size_t)r * 12;
         keep[0] = Wp[3] - Wb[3]; keep[1] = Wp[7] - Wb[7]; keep[2] = Wp[11] - Wb[11];
+        if (v->trAnim) keep[1] = 0;                            // (.415) Pokémon Z-A: the walk moves "waist" forward; its bob stays
         if (!isfinite(keep[0]) || !isfinite(keep[1]) || !isfinite(keep[2])) keep[0] = keep[1] = keep[2] = 0;
     }
     memcpy(v->keepOff, keep, 12);
@@ -7068,6 +7615,11 @@ static void V3ApplyPose(V3 *v) {
         v->glBufferData_(GL_ARRAY_BUFFER_, (GLsizeiptr_)(v->meshNv * st), v->animBuf, GL_STATIC_DRAW_);
         v->glBindBuffer_(GL_ARRAY_BUFFER_, 0);
     } else if (v->cpuVert) memcpy(v->cpuVert, v->animBuf, v->meshNv * st);
+    if (v->trAnim && v->nTrCm && v->animSel > 0) {           // (.417) the clip's eye-shine moves
+        float f = v->animFrame, last = v->anim.frames > 1 ? (float)(v->anim.frames - 1) : 0;
+        if (f > last) f = v->anim.loop && last > 0 ? fmodf(f, last) : last;
+        V3TrCmApply(v, f, 0);
+    }
 }
 static void V3UpdateFrameLabel(V3 *v) {
     if (!v->play) return;
@@ -7093,14 +7645,123 @@ static void V3LoadEyeOpen(V3 *v) {
     v->eyeAnim.nb = k;
     if (!k) BfSkelAnimFree(&v->eyeAnim); else snprintf(v->eyeFor, sizeof v->eyeFor, "%s", v->part.modelName);
 }
+
+/* (.417) a clip's .tracm (material tracks) - OUR reading, Pikachu's eye01 / defaultidle01 / defaultwait01: root f0 =
+   {loop, frames, fps}, f1 = mesh shapes [f0 name, f4 {f2 materials [f0 name, f2 params [f0 name, f1 {f0..f3: one per
+   value, f0 keys [f0 frame (float), f1 value (float)]}]]}, f5 {f2 shown / hidden}]. Pikachu's only material track is
+   UVScaleOffset1 (the eye shine: it slides 0.22 down while the eyelids shut); every part stays shown. Only
+   UVScaleOffset1 is used here (its eye shine is re-baked as it moves). */
+static void V3TrCmFree(V3 *v) {
+    for (int i = 0; i < v->nTrCm; i++) for (int c = 0; c < 4; c++) { free(v->trCm[i].fr[c]); free(v->trCm[i].val[c]); }
+    memset(v->trCm, 0, sizeof v->trCm); v->nTrCm = 0;
+}
+static void V3TrCmLoad(V3 *v, const char *member) {
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(v->dir, member, &n, e, sizeof e); if (!b) return;
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t ns = 0; size_t sv = TrVec(b, n, TrFld(b, n, r, 1), &ns);
+    for (uint32_t i = 0; i < ns && v->nTrCm < 8; i++) {
+        size_t sh = V3TrTab(b, n, sv, i), f4 = TrFld(b, n, sh, 4); if (!f4 || f4 + 4 > n) continue;
+        size_t mt = f4 + TrU32(b + f4); uint32_t nm = 0; size_t mv = TrVec(b, n, TrFld(b, n, mt, 2), &nm);
+        for (uint32_t m = 0; m < nm && v->nTrCm < 8; m++) {
+            size_t ma = V3TrTab(b, n, mv, m); char mn[64]; V3TrStr(b, n, TrFld(b, n, ma, 0), mn, sizeof mn);
+            uint32_t np = 0; size_t pv = TrVec(b, n, TrFld(b, n, ma, 2), &np);
+            for (uint32_t q = 0; q < np && v->nTrCm < 8; q++) {
+                size_t pa = V3TrTab(b, n, pv, q); char pn[64]; V3TrStr(b, n, TrFld(b, n, pa, 0), pn, sizeof pn);
+                size_t f1 = TrFld(b, n, pa, 1); if (strcmp(pn, "UVScaleOffset1") || !f1 || f1 + 4 > n) continue;
+                int dup = 0; for (int k = 0; k < v->nTrCm; k++) if (!strcmp(v->trCm[k].mat, mn)) dup = 1; if (dup) continue;
+                struct V3TrCm *C = &v->trCm[v->nTrCm]; memset(C, 0, sizeof *C); snprintf(C->mat, sizeof C->mat, "%s", mn);
+                size_t ch = f1 + TrU32(b + f1); int any = 0;
+                for (int c = 0; c < 4; c++) {
+                    size_t fc = TrFld(b, n, ch, c); if (!fc || fc + 4 > n) continue;
+                    size_t kt = fc + TrU32(b + fc); uint32_t nk = 0; size_t kv = TrVec(b, n, TrFld(b, n, kt, 0), &nk);
+                    if (!nk || nk > 100000) continue;
+                    C->fr[c] = (float *)malloc(nk * 4); C->val[c] = (float *)malloc(nk * 4); if (!C->fr[c] || !C->val[c]) continue;
+                    for (uint32_t k = 0; k < nk; k++) { size_t ky = V3TrTab(b, n, kv, k), a0 = TrFld(b, n, ky, 0), a1 = TrFld(b, n, ky, 1);
+                        float fr = 0, vl = 0; if (a0 && a0 + 4 <= n) memcpy(&fr, b + a0, 4); if (a1 && a1 + 4 <= n) memcpy(&vl, b + a1, 4);
+                        C->fr[c][k] = fr; C->val[c][k] = vl; }
+                    C->nk[c] = (int)nk; any = 1;
+                }
+                for (int c = 0; c < 4; c++) C->last[c] = NAN;
+                if (any) v->nTrCm++; else for (int c = 0; c < 4; c++) { free(C->fr[c]); free(C->val[c]); }
+            }
+        }
+    }
+    free(b);
+}
+static float V3TrCmAt(const struct V3TrCm *C, int c, float f) {
+    int nk = C->nk[c]; const float *F = C->fr[c], *V = C->val[c];
+    if (!nk) return c < 2 ? 1.0f : 0.0f;
+    if (f <= F[0]) return V[0];
+    for (int k = 1; k < nk; k++) if (f <= F[k]) { float d = F[k] - F[k - 1]; return d > 0 ? V[k - 1] + (V[k] - V[k - 1]) * (f - F[k - 1]) / d : V[k]; }
+    return V[nk - 1];
+}
+// (.417) the eye shine at this frame: re-bake the materials whose UVScaleOffset1 moved (rest: their own), into their texture
+static void V3TrCmApply(V3 *v, float f, int rest) {
+    for (int i = 0; i < v->nTrCm; i++) {
+        struct V3TrCm *C = &v->trCm[i]; float so1[4]; int ch = 0;
+        for (int c = 0; c < 4; c++) { so1[c] = V3TrCmAt(C, c, f); if (!(fabsf(so1[c] - C->last[c]) < 1e-4f)) ch = 1; }
+        if (rest) { if (!C->baked) continue; } else if (!ch) continue;
+        char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", v->trMi, C->mat);
+        int sl = -1; for (int k = 0; k < v->nmtex; k++) if (!strcmp(v->mtexName[k], nm)) { sl = k; break; }
+        int tk = sl >= 0 ? v->mtexTex[sl] : -1; if (tk < 0 || !v->tex[tk].id) continue;
+        int w = 0, h = 0; unsigned char *px = V3TrBakeMatEx(nm + 6, &w, &h, 0, rest ? NULL : so1); if (!px) continue;
+        wglMakeCurrent(v->dc, v->rc);
+        glBindTexture(GL_TEXTURE_2D, v->tex[tk].id); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); glBindTexture(GL_TEXTURE_2D, 0);
+        free(px);
+        if (rest) { C->baked = 0; for (int c = 0; c < 4; c++) C->last[c] = NAN; } else { C->baked = 1; memcpy(C->last, so1, 16); }
+    }
+}
+/* (.417) a clip's .traef (events) - OUR reading, Pikachu's defaultidle01: root f0 = events [f1 kind ("Audio/PokeVoiceEvent"),
+   f2 first frame, f3 last frame, f4 settings [f0 name, f1 type (1 number, 3 yes/no, 4 text), f2 {f0 value}]]. Listed in
+   the info box; the sounds and effects themselves aren't played. */
+static void V3TrEvtLoad(V3 *v, const char *member) {
+    v->trEvt[0] = 0;
+    size_t n = 0; char e[300]; unsigned char *b = VzReadMember(v->dir, member, &n, e, sizeof e); if (!b) return;
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t ne = 0; size_t ev = TrVec(b, n, TrFld(b, n, r, 0), &ne);
+    size_t o = 0;
+    for (uint32_t i = 0; i < ne && o < sizeof v->trEvt - 80; i++) {
+        size_t et = V3TrTab(b, n, ev, i); char kind[96]; V3TrStr(b, n, TrFld(b, n, et, 1), kind, sizeof kind);
+        size_t a2 = TrFld(b, n, et, 2), a3 = TrFld(b, n, et, 3);
+        int f0 = a2 && a2 + 4 <= n ? (int)TrU32(b + a2) : 0, f1 = a3 && a3 + 4 <= n ? (int)TrU32(b + a3) : f0;
+        char det[300] = ""; size_t dl = 0; uint32_t np = 0; size_t pv = TrVec(b, n, TrFld(b, n, et, 4), &np);
+        for (uint32_t q = 0; q < np && dl < sizeof det - 60; q++) {
+            size_t pa = V3TrTab(b, n, pv, q); char pn[64]; V3TrStr(b, n, TrFld(b, n, pa, 0), pn, sizeof pn);
+            size_t t1 = TrFld(b, n, pa, 1), t2 = TrFld(b, n, pa, 2); int ty = t1 && t1 < n ? b[t1] : 0;
+            if (ty != 4 || !t2 || t2 + 4 > n) continue;                // (texts: the event's names - sound, bone)
+            size_t vt = t2 + TrU32(b + t2); char val[96]; V3TrStr(b, n, TrFld(b, n, vt, 0), val, sizeof val);
+            if (val[0]) dl += snprintf(det + dl, sizeof det - dl, "%s%s %s", dl ? ", " : "", pn, val);
+        }
+        char fr[40]; if (f1 > f0) snprintf(fr, sizeof fr, "frames %d-%d", f0, f1); else snprintf(fr, sizeof fr, "frame %d", f0);
+        o += snprintf(v->trEvt + o, sizeof v->trEvt - o, "%s%s at %s%s%s%s", o ? "; " : "", kind[0] ? kind : "event", fr, det[0] ? " (" : "", det, det[0] ? ")" : "");
+    }
+    free(b);
+}
+static void V3UpdateInfo(V3 *v);
+static int V3TrSelLoad(V3 *v, int i) {     // (.415) a Pokémon Z-A clip from the model's folder
+    if (i < 0 || i >= v->anims.count) return 0;
+    char dirIn[2048]; WideCharToMultiByte(CP_UTF8, 0, v->geom + 7, -1, dirIn, sizeof dirIn, NULL, NULL);
+    for (char *q = dirIn; *q; q++) if (*q == '\\') *q = '/';
+    char *sl = strrchr(dirIn, '/'); if (sl) sl[1] = 0; else dirIn[0] = 0;
+    char mem[2400]; snprintf(mem, sizeof mem, "%s%s", dirIn, v->anims.names[i]);
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = V3TrAnimLoad(v->dir, mem, &v->part, &v->anim, NULL);
+    if (ok) {                                                    // (.417) its .tracm and .traef, where it has them
+        size_t L = strlen(mem); if (L > 6 && !strcmp(mem + L - 6, ".tranm")) {
+            mem[L - 6] = 0; char m2[2400];
+            snprintf(m2, sizeof m2, "%s.tracm", mem); V3TrCmLoad(v, m2);
+            snprintf(m2, sizeof m2, "%s.traef", mem); V3TrEvtLoad(v, m2); }
+    }
+    SetCursor(old); return ok;
+}
 static void V3SelectAnim(V3 *v, int sel) {
+    if (v->trAnim) { V3TrCmApply(v, 0, 1); V3TrCmFree(v); v->trEvt[0] = 0; }   // (.417) the eye shine back where it was; the old clip's events gone
     BfSkelAnimFree(&v->anim); BfShapeAnimFree(&v->shAnim); BfVisAnimFree(&v->visAnim); BfMatAnimFree(&v->matAnim);
     v->animSel = sel; v->animFrame = 0; v->playing = 0;
     for (int a = 0; a < v->nAtt; a++) { BfSkelAnimFree(&v->att[a].anim); BfShapeAnimFree(&v->att[a].sh); BfVisAnimFree(&v->att[a].vis); BfMatAnimFree(&v->att[a].mat); }
     unsigned char oldCtl[VOX_MAXMAT]; memcpy(oldCtl, v->visCtl, sizeof oldCtl);
-    if (sel > 0 && BfSkelAnimLoadRange(&v->anims, sel - 1, &v->part, &v->anim, 0, v->bodyN ? v->bodyN : v->part.skN)) {
+    if (sel > 0 && (v->trAnim ? V3TrSelLoad(v, sel - 1) : BfSkelAnimLoadRange(&v->anims, sel - 1, &v->part, &v->anim, 0, v->bodyN ? v->bodyN : v->part.skN))) {
         // the model's own face (key shape) clip of this name, if the file has one
-        {   int pHi = v->nAtt ? v->att[0].partLo : v->part.nmat, bHi = v->bodyN ? v->bodyN : v->part.skN;
+        if (!v->trAnim) {   int pHi = v->nAtt ? v->att[0].partLo : v->part.nmat, bHi = v->bodyN ? v->bodyN : v->part.skN;
             BfShapeAnimLoad(&v->anims, sel - 1, &v->part, 0, pHi, &v->shAnim);
             BfVisAnimLoad(&v->anims, sel - 1, &v->part, 0, bHi, &v->visAnim);        // eyelids etc. shown / hidden
             BfMatAnimLoad(&v->anims, sel - 1, &v->part, 0, pHi, &v->matAnim); }    // eyes looking around (texture moves)
@@ -7134,6 +7795,7 @@ static void V3SelectAnim(V3 *v, int sel) {
     }
     if (memcmp(oldCtl, v->visCtl, sizeof oldCtl)) V3RequestBuild(v);
     V3ApplyPose(v); V3UpdateFrameLabel(v);
+    if (v->trAnim) V3UpdateInfo(v);                          // (.417) this clip's material tracks and events
     InvalidateRect(v->gl, NULL, FALSE);
 }
 
@@ -7164,6 +7826,7 @@ static void V3SelectAnim(V3 *v, int sel);
 static void V3UpdateInfo(V3 *v);
 // switch to animation file i (or, past the end of the list, ask for one)
 static void V3PickAnimFile(V3 *v, int i) {
+    if (v->trAnim) { V3FillAnimFiles(v); return; }            // (.415) Pokémon Z-A: one list, from the model's folder
     if (!v->nAnimFiles && i == 0) return;                      // the "(none found)" line
     if (i >= v->nAnimFiles) {
         wchar_t path[1024] = L"", dir[1024]; swprintf(dir, 1024, L"%ls", v->dir);
@@ -7373,6 +8036,67 @@ static int V3WaterType(const char *n) {
     return 4;
 }
 // start drawing water of type wt with the shader (1) - or 0: not available, draw the old way. base / st: the vertex data
+
+/* (.417) Pokémon Z-A models' surface detail: the same light as the rest of the view (light 0, the model's colour x
+   its texture), worked out per pixel with the normal bent by the material's normal map (baked into the mesh's texture
+   space beside its colours: x along +u, y along the texture's up, z out). The surface's directions along u and up come
+   from how the position and texture coordinates change across the screen (no tangents needed). */
+typedef void (APIENTRY *PFNActiveTex)(GLenum);
+typedef struct { HGLRC rc; int state; unsigned int prog; PFNUseProgram use; PFNUniform1i u1i; PFNActiveTex act; GLint uTex, uNrm; } V3Nsh;
+static V3Nsh g_nshAll[16], g_nsh;
+static const char *const kNrmVS =
+    "#version 120\n"
+    "varying vec3 ep, en; varying vec4 vc;\n"
+    "void main() { vec4 e = gl_ModelViewMatrix * gl_Vertex; ep = e.xyz; en = gl_NormalMatrix * gl_Normal; vc = gl_Color;\n"
+    "  gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0; gl_ClipVertex = e; gl_Position = gl_ProjectionMatrix * e; }\n";
+static const char *const kNrmFS =
+    "#version 120\n"
+    "uniform sampler2D tex, nrm; varying vec3 ep, en; varying vec4 vc;\n"
+    "void main() { vec2 uv = gl_TexCoord[0].xy;\n"
+    "  vec3 N = normalize(en); if (!gl_FrontFacing) N = -N;\n"
+    "  vec3 dp1 = dFdx(ep), dp2 = dFdy(ep); vec2 d1 = dFdx(uv), d2 = dFdy(uv);\n"
+    "  vec3 p2 = cross(dp2, N), p1 = cross(N, dp1);\n"
+    "  vec3 T = p2 * d1.x + p1 * d2.x, B = p2 * d1.y + p1 * d2.y;\n"
+    "  float s = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-24));\n"
+    "  vec3 m = texture2D(nrm, uv).xyz * 2.0 - 1.0;\n"
+    "  vec3 Nb = T * (s * m.x) - B * (s * m.y) + N * m.z; if (dot(Nb, Nb) > 1e-12) N = normalize(Nb);\n"
+    "  vec3 L = normalize(gl_LightSource[0].position.xyz);\n"
+    "  vec3 col = vc.rgb * (gl_LightModel.ambient.rgb + gl_LightSource[0].ambient.rgb + gl_LightSource[0].diffuse.rgb * max(dot(N, L), 0.0));\n"
+    "  vec4 t = texture2D(tex, uv); gl_FragColor = vec4(min(col, vec3(1.0)) * t.rgb, vc.a * t.a); }\n";
+static int V3NrmShaderReady(void) {          // the current context's shader (made once per context), 0 if not available
+    HGLRC rc = wglGetCurrentContext(); if (!rc) return 0;
+    if (g_nsh.rc == rc) return g_nsh.state == 1;
+    for (int i = 0; i < 16; i++) if (g_nshAll[i].rc == rc) { g_nsh = g_nshAll[i]; return g_nsh.state == 1; }
+    memset(&g_nsh, 0, sizeof g_nsh); g_nsh.rc = rc; g_nsh.state = -1;
+    PFNCreateShader cs = (PFNCreateShader)(void *)wglGetProcAddress("glCreateShader"); PFNShaderSource ss = (PFNShaderSource)(void *)wglGetProcAddress("glShaderSource");
+    PFNCompileShader cm = (PFNCompileShader)(void *)wglGetProcAddress("glCompileShader"); PFNGetShaderiv gs = (PFNGetShaderiv)(void *)wglGetProcAddress("glGetShaderiv");
+    PFNCreateProgram cp = (PFNCreateProgram)(void *)wglGetProcAddress("glCreateProgram"); PFNAttachShader as = (PFNAttachShader)(void *)wglGetProcAddress("glAttachShader");
+    PFNLinkProgram lk = (PFNLinkProgram)(void *)wglGetProcAddress("glLinkProgram"); PFNGetProgramiv gp = (PFNGetProgramiv)(void *)wglGetProcAddress("glGetProgramiv");
+    PFNGetUniformLocation gu = (PFNGetUniformLocation)(void *)wglGetProcAddress("glGetUniformLocation");
+    g_nsh.use = (PFNUseProgram)(void *)wglGetProcAddress("glUseProgram"); g_nsh.u1i = (PFNUniform1i)(void *)wglGetProcAddress("glUniform1i");
+    g_nsh.act = (PFNActiveTex)(void *)wglGetProcAddress("glActiveTexture");
+    int ok2 = cs && ss && cm && gs && cp && as && lk && gp && gu && g_nsh.use && g_nsh.u1i && g_nsh.act;
+    if (ok2) {
+        unsigned int vs = cs(0x8B31), fs = cs(0x8B30); GLint ok = 0;
+        if (vs && fs) { ss(vs, 1, &kNrmVS, NULL); cm(vs); gs(vs, 0x8B81, &ok);
+            if (ok) { ss(fs, 1, &kNrmFS, NULL); cm(fs); gs(fs, 0x8B81, &ok); }
+            if (ok) { unsigned int pr = cp(); if (pr) { as(pr, vs); as(pr, fs); lk(pr); gp(pr, 0x8B82, &ok);
+                if (ok) { g_nsh.prog = pr; g_nsh.uTex = gu(pr, "tex"); g_nsh.uNrm = gu(pr, "nrm"); g_nsh.state = 1; } } } }
+    }
+    while (glGetError() != GL_NO_ERROR) {}
+    for (int i = 0; i < 16; i++) if (!g_nshAll[i].rc || g_nshAll[i].rc == rc) { g_nshAll[i] = g_nsh; break; }
+    return g_nsh.state == 1;
+}
+// draw these triangles with the normal-map shader if the slot has a normal map (1), or 0: draw them the usual way
+static int V3NrmBegin(V3 *v, int sl) {
+    if (!v->trNrmUse || sl < 0 || sl >= 512 || v->trNrmOf[sl] == 0xFFFF) return 0;
+    int k = v->trNrmOf[sl] < v->nmtex ? v->mtexTex[v->trNrmOf[sl]] : -1; GLuint nid = k >= 0 ? v->tex[k].id : 0;
+    if (!nid || !V3NrmShaderReady()) return 0;
+    g_nsh.act(0x84C1 /*TEXTURE1*/); glBindTexture(GL_TEXTURE_2D, nid); g_nsh.act(0x84C0 /*TEXTURE0*/);
+    g_nsh.use(g_nsh.prog); g_nsh.u1i(g_nsh.uTex, 0); g_nsh.u1i(g_nsh.uNrm, 1);
+    return 1;
+}
+static void V3NrmEnd(void) { g_nsh.use(0); g_nsh.act(0x84C1); glBindTexture(GL_TEXTURE_2D, 0); g_nsh.act(0x84C0); }
 static int V3WaterBegin(V3 *v, int wt, const char *base, int st) {
     { HGLRC rc = wglGetCurrentContext(); int known = 0; for (int i = 0; i < 16; i++) if (g_wshAll[i].rc == rc && rc) known = 1;
       V3WaterShaderInit(); if (!known && g_wsh.rc) V3WaterShaderKeep(); }
@@ -8495,8 +9219,10 @@ static void V3Render(V3 *v) {
                        other surfaces (MeltLevelModel04's GizaGiza1__Mt_Scratch - the white zigzag trim and logos of
                        MeltLevelCommonLogoSet00 - on its red paint), and in the same plane they flickered (user .376) */
                     int decal = id && sl < v->nmtex && strchr(v->mtexName[sl], '#');
+                    int nrmOn = id && !glow && !sky ? V3NrmBegin(v, sl) : 0;      // (.417) Pokémon Z-A surface detail
                     if (decal) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -4.0f); }
                     glDrawElements(GL_TRIANGLES, v->runs[r].count, GL_UNSIGNED_INT, v->useVbo ? (const void *)((size_t)v->runs[r].first * 4) : (const void *)(ip2 + v->runs[r].first));
+                    if (nrmOn) V3NrmEnd();
                     if (decal) { glPolygonOffset(0, 0); glDisable(GL_POLYGON_OFFSET_FILL); }
                     if (sky) glDisable(GL_CULL_FACE);
                     if (glow || sky) glEnable(GL_LIGHTING);
@@ -11924,7 +12650,7 @@ static void V3Layout(V3 *v) {
         MoveWindow(v->cslbl, m, y + V3S(v, 3), pw, rh - V3S(v, 3), TRUE); y += rh;
         MoveWindow(v->csl, m, y, pw, rh + V3S(v, 4), TRUE); y += rh + V3S(v, 4) + gap;
     }
-    if (v->part.isModel && v->hasSkeleton) {                 // models: animation file and list, Play and the frame slider instead of the cut
+    if ((v->part.isModel || v->trAnim) && v->hasSkeleton) {   // models: animation file and list, Play and the frame slider instead of the cut
         if (v->nAtt) { MoveWindow(v->attachCb, m, y, pw, rh, TRUE); y += rh + gap; }
         MoveWindow(v->keepCb, m, y, pw, rh, TRUE); y += rh + gap;
 
@@ -12562,6 +13288,11 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 V3Layout(v);
             }
+        } else if (v->trAnim && v->hasSkeleton) {             // (.415) Pokémon Z-A model with a skeleton: its animations
+            ShowWindow(v->cut, SW_HIDE); ShowWindow(v->cutlbl, SW_HIDE);
+            ShowWindow(v->animFileCb, SW_SHOW); ShowWindow(v->animCb, SW_SHOW); ShowWindow(v->play, SW_SHOW); ShowWindow(v->frame, SW_SHOW); ShowWindow(v->speedCb, SW_SHOW); ShowWindow(v->keepCb, SW_SHOW);
+            V3FillAnimFiles(v); V3FillAnims(v);
+            V3Layout(v);
         }
         if (v->part.err[0]) swprintf(v->status, 256, L"Warning: %hs", v->part.err);
         v->wLoadBuild = 1; V3RequestBuild(v); v->wLoadBuild = 0;
@@ -12953,6 +13684,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // partDir: the part folder in the game dump (with Info.bin, vhead.bin, vbody.bin)
 // geomJson: NULL for a terrain part; for a voxel object partDir is its .alsarc.zs in the dump and geomJson the
 // extracted <name>.al__gen__VoxelGeometry.bgyml.json (grid size)
+static wchar_t g_trOutNext[1024];
+void Vox3DSetTrOut(const wchar_t *dir) { swprintf(g_trOutNext, 1024, L"%ls", dir ? dir : L""); }   // (.415) the next Trinity model's scan folder (its .tranm list)
 void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, const wchar_t *title, HFONT font, int dpi) {
     static int registered = 0;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -12975,6 +13708,7 @@ void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, cons
     v->font = font; v->dpi = dpi > 0 ? dpi : 96;
     swprintf(v->dir, 2048, L"%ls", partDir);
     swprintf(v->geom, 2048, L"%ls", geomJson ? geomJson : L"");
+    swprintf(v->trOut, 1024, L"%ls", g_trOutNext); g_trOutNext[0] = 0;     // (.415)
     v->lodSel = 2;                                  // "Low resolution" starts ticked: quicker to open
     v->restoreTxt = V3ReadSavedView(v);             // a saved view: put back once loaded (resolution and ground layer now)
     if (v->restoreTxt) {

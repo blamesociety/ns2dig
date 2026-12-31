@@ -158,6 +158,586 @@ def read_locmeta(b):
     return out
 
 
+# --- (.401) Pokémon Legends Z-A (Game Freak's Trinity engine): data.trpfd (file descriptor), data.trpfs (ONEPACK: packs
+# of files), data.trfmd (file dates), *.trowc (memory config). OUR reading, checked against the game's own files: every
+# pack name in data.trpfd hashes (FNV-1a 64 with Trinity's starting value 0xCBF29CE484222645) to a pack in data.trpfs,
+# and file paths hash the same way. Pack contents are FlatBuffers; files are Oodle-compressed (type 3) or stored (255).
+NS2DIG_PY_BUILD = "2026-11-25.417"   # (.410) printed at the start of every scan: check it matches ns2dig.exe
+TRINITY_FNV_BASIS = 0xCBF29CE484222645
+
+
+def trinity_hash(s):
+    if isinstance(s, str): s = s.encode("utf-8")
+    h = TRINITY_FNV_BASIS
+    for c in s: h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def _fb_table(b, o):
+    """FlatBuffers: a table at o -> list of field offsets (0 = absent), relative to o"""
+    vt = o - struct.unpack_from("<i", b, o)[0]
+    vl = struct.unpack_from("<H", b, vt)[0]
+    return [struct.unpack_from("<H", b, vt + 4 + 2 * i)[0] for i in range((vl - 4) // 2)]
+
+
+def _fb_ref(b, o):
+    return o + struct.unpack_from("<I", b, o)[0]
+
+
+def _fb_vec(b, t, f, i):
+    """the vector in field i of table t (fields f) -> (start of elements, count) or (0, 0)"""
+    if i >= len(f) or not f[i]: return 0, 0
+    v = _fb_ref(b, t + f[i]); return v + 4, struct.unpack_from("<I", b, v)[0]
+
+
+def _fb_str(b, o):
+    s = _fb_ref(b, o); n = struct.unpack_from("<I", b, s)[0]
+    return b[s + 4:s + 4 + n].decode("utf-8", "replace")
+
+
+def read_trpfd(b):
+    """data.trpfd -> dict(hashes=[file hashes], packs=[pack names], file_pack=[pack index per file], pack_info=[(size, files)])"""
+    r = struct.unpack_from("<I", b, 0)[0]; f = _fb_table(b, r)
+    hv, hn = _fb_vec(b, r, f, 0); pv, pn = _fb_vec(b, r, f, 1); iv, inn = _fb_vec(b, r, f, 2); kv, kn = _fb_vec(b, r, f, 3)
+    hashes = list(struct.unpack_from("<%dQ" % hn, b, hv)) if hn else []
+    packs = [_fb_str(b, pv + 4 * k) for k in range(pn)]
+    fp = []
+    for k in range(inn):
+        t = _fb_ref(b, iv + 4 * k); ft = _fb_table(b, t)
+        fp.append(struct.unpack_from("<Q", b, t + ft[0])[0] if ft and ft[0] else 0)
+    pi = []
+    for k in range(kn):
+        t = _fb_ref(b, kv + 4 * k); ft = _fb_table(b, t)
+        g = lambda i: struct.unpack_from("<Q", b, t + ft[i])[0] if i < len(ft) and ft[i] else 0
+        pi.append((g(0), g(1)))
+    return {"hashes": hashes, "packs": packs, "file_pack": fp, "pack_info": pi}
+
+
+def read_trpfd_json(b):
+    d = read_trpfd(b)
+    return {"_binary_format": "Trinity file descriptor (data.trpfd)",
+            "_note": "Pokémon Legends Z-A's table of contents for data.trpfs: every file of the game by the hash of its path "
+                     "(FNV-1a 64, Trinity's starting value), which pack (.trpak) holds it, and each pack's size and file "
+                     "count. The pack names are written out; file names are only hashes - ns2dig names them from paths "
+                     "found in the game's files when it opens data.trpfs. OUR reading.",
+            "files": len(d["hashes"]), "packs": len(d["packs"]),
+            "pack_names_first_200": d["packs"][:200],
+            "pack_folders": dict(collections.Counter(p.split("/")[1].split("_")[0] if "/" in p else p for p in d["packs"]).most_common(60))}
+
+
+def read_trfmd(b):
+    """data.trfmd(.bkup): FlatBuffers - file hashes and a u32 per file (Unix time: when each file was made)"""
+    import datetime
+    r = struct.unpack_from("<I", b, 0)[0]; f = _fb_table(b, r)
+    hv, hn = _fb_vec(b, r, f, 0); tv, tn = _fb_vec(b, r, f, 1)
+    times = []
+    for k in range(min(tn, 400000)):
+        t = _fb_ref(b, tv + 4 * k); ft = _fb_table(b, t)
+        times.append(struct.unpack_from("<I", b, t + ft[0])[0] if ft and ft[0] else 0)
+    ts = [x for x in times if x]
+    fmt = lambda x: datetime.datetime.fromtimestamp(x, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out = {"_binary_format": "Trinity file dates (data.trfmd)",
+           "_note": "For every file of the game (by the same path hash as data.trpfd), a time - OUR reading: a Unix time, "
+                    "when the file was last built. This is the .bkup copy kept next to data.trpfd.",
+           "files": hn, "times": tn}
+    if ts:
+        out.update({"oldest": fmt(min(ts)), "newest": fmt(max(ts)),
+                    "files_by_month": dict(sorted(collections.Counter(fmt(x)[:7] for x in ts).items()))})
+    return out
+
+
+def read_trowc(b):
+    """trinity_config.trowc: Trinity memory setup - the names of the memory heaps, then numbers"""
+    i = 0; names = []
+    while i < len(b) and 32 < b[i] < 127 and len(names) < 64:
+        j = b.index(b"\0", i)
+        if not all(32 < c < 127 for c in b[i:j]): break
+        names.append(b[i:j].decode("latin1")); i = j + 1
+    rest = b[i:]
+    return {"_binary_format": "Trinity engine config (.trowc)",
+            "_note": "Trinity's memory setup (OUR reading): the names of its memory heaps (app, graphics, effects, physics, "
+                     "UI, files, Lua scripts, sound, events, objects), then binary settings - probably each heap's size; "
+                     "not decoded further.",
+            "heaps": names, "settings_bytes": len(rest), "settings_first_bytes": rest[:64].hex(" ")}
+
+
+def trpak_files(pk):
+    """a .trpak (FlatBuffers) -> [(path hash, compression, unpacked size, data)]; compression 3 = Oodle, 255 = stored"""
+    r = struct.unpack_from("<I", pk, 0)[0]; f = _fb_table(pk, r)
+    hv, hn = _fb_vec(pk, r, f, 0); fv, fn = _fb_vec(pk, r, f, 1)
+    hs = struct.unpack_from("<%dQ" % hn, pk, hv) if hn else ()
+    out = []
+    for k in range(fn):
+        t = _fb_ref(pk, fv + 4 * k); ft = _fb_table(pk, t)
+        comp = pk[t + ft[1]] if len(ft) > 1 and ft[1] else 255
+        size = struct.unpack_from("<Q", pk, t + ft[3])[0] if len(ft) > 3 and ft[3] else None
+        dv, dn = _fb_vec(pk, t, ft, 4)
+        out.append((hs[k] if k < len(hs) else 0, comp, size if size is not None else dn, pk[dv:dv + dn]))
+    return out
+
+
+def trinity_split_names(packs, known, vocab, say=None, members=None, budgets=(1600, 12000)):
+    """(.401) Trinity pack names are the path of the file they hold with the slashes taken out
+    ('ik_effectdatabattleebeb006eb006_ballout.ptcl' = ik_effect/data/battle/eb/eb006/eb006_ballout.ptcl). The slashes
+    are put back by trying splits - at words already known as folder names, at a word that is repeated right after
+    itself, and where pack names that start the same go different ways - until the path's hash is a file of the game.
+    Each folder name found helps with the next packs. -> {pack name: path}. OUR method.
+    (.408) members: {pack name: hashes of the files in that pack} - a split counts only if it names a file of THAT
+    pack (a different file of the game with the same letters is not this pack's file).
+    (.409) budgets: tries per pack. With many folder names there are many more places to try a slash, and the old
+    budget (400 / 3000) ran out before the right split - more names found per pack but fewer packs named. 4x more
+    (tested on the base game's data.trpfd: 7,636 -> 7,805 packs; 16x gave 7,812 for nearly twice the time)."""
+    P, M = 0x100000001B3, 0xFFFFFFFFFFFFFFFF
+    ch = {}
+    for p in packs:
+        for i in range(2, len(p) - 1): ch.setdefault(p[:i], set()).add(p[i])
+    out = {}; vocab = set(vocab); t0 = time.time()
+
+    def try_pack(p, use_branch, maxd, budget):
+        dot = p.rfind(".")
+        if dot < 0: dot = len(p)
+        s = p.encode("utf-8", "replace")
+        if len(s) != len(p): return None
+        kn = members.get(p) if members and members.get(p) else known
+        cand = set()
+        if use_branch: cand.update(i for i in range(2, dot) if len(ch.get(p[:i], ())) > 1)
+        for i in range(dot):
+            for j in range(i + 1, dot):
+                w = p[i:j]
+                if w in vocab: cand.add(j)
+                elif j - i >= 2 and p.startswith(w, j): cand.add(j)
+        cand = sorted(cand)
+        res = None; cnt = 0
+
+        def rec(i, h, left, segs):
+            nonlocal res, cnt
+            cnt += 1
+            if cnt > budget: return
+            hh = h
+            for c in s[i:]: hh = ((hh ^ c) * P) & M
+            if segs and hh in kn: res = "/".join(segs + [p[i:]]); return
+            if not left: return
+            hh = h; k = i
+            for j in cand:
+                if j <= i: continue
+                for c in s[k:j]: hh = ((hh ^ c) * P) & M
+                k = j
+                rec(j, ((hh ^ 47) * P) & M, left - 1, segs + [p[i:j]])
+                if res or cnt > budget: return
+        for d in range(1, maxd + 1):
+            cnt = 0; rec(0, TRINITY_FNV_BASIS, d, [])
+            if res: return res
+        return None
+    for phase in range(6):
+        use_branch = phase % 2 == 1
+        before = len(out)
+        for p in packs:
+            if p in out: continue
+            if trinity_hash(p) in ((members.get(p) if members and members.get(p) else known)): out[p] = p; continue
+            r = try_pack(p, use_branch, 6 if use_branch else 8, budgets[1] if use_branch else budgets[0])
+            if r: out[p] = r; vocab.update(r.split("/")[:-1])
+        if say: say("    pack names: %d of %d turned back into paths (%.0f s)" % (len(out), len(packs), time.time() - t0))
+        if phase >= 2 and len(out) - before < 100: break
+    return out
+
+
+def read_ahtb(b):
+    """(.401) AHTB: Game Freak's label table - for each entry a 64-bit hash and the label it is the hash of"""
+    n = struct.unpack_from("<I", b, 4)[0]; o = 8; out = []
+    for _ in range(n):
+        h, ln = struct.unpack_from("<QH", b, o); o += 10
+        out.append(b[o:o + ln].split(b"\0", 1)[0].decode("utf-8", "replace")); o += ln
+    return {"_binary_format": "AHTB label table",
+            "_note": "Game Freak's table of labels, each with a 64-bit hash of it. Next to a text file (.dat) of the same "
+                     "name these are the names of its lines, in the same order (OUR reading).",
+            "count": n, "labels": out}
+
+
+GF_TEXT_CODES = {0xE07F: "\u202f", 0xE08D: "\u2026", 0xE08E: "\u2642", 0xE08F: "\u2640"}
+
+
+def read_gftext(b):
+    """(.401) Game Freak text (.dat in ik_message): lines of UTF-16, each scrambled with a key that turns 3 bits per
+    character (the format of the 3DS and Switch Pokémon games). Variables are shown as [VAR type(args)]."""
+    ns, nl, tot, key0, so = struct.unpack_from("<HHIII", b, 0)
+    if not (1 <= ns <= 4 and so >= 16 and so + 4 + 8 * nl <= len(b)): raise ValueError("not Game Freak text")
+    lines = []
+    for i in range(nl):
+        off, ln, _ = struct.unpack_from("<IHH", b, so + 4 + 8 * i)
+        if so + off + 2 * ln > len(b): raise ValueError("line %d outside the file" % i)
+        key = (0x7C89 + 0x2983 * i) & 0xFFFF; cs = []
+        for k in range(ln):
+            cs.append(struct.unpack_from("<H", b, so + off + 2 * k)[0] ^ key); key = ((key << 3) | (key >> 13)) & 0xFFFF
+        t = []; k = 0
+        while k < len(cs):
+            c = cs[k]; k += 1
+            if c == 0: break
+            if c == 0x10 and k < len(cs):
+                cnt = cs[k]; k += 1
+                typ = cs[k] if k < len(cs) else 0; args = cs[k + 1:k + cnt]; k += cnt
+                if typ in (0x1100, 0x1101) and args and 0 < (args[-1] & 0xFF) + (args[-1] >> 8) <= len(cs) - k:
+                    # (.404) grammar choice: the next two runs of text are the forms (masculine | feminine,
+                    # singular | plural); the last number packs their lengths. OUR reading.
+                    n1, n2 = args[-1] & 0xFF, args[-1] >> 8
+                    a1 = "".join(chr(c) for c in cs[k:k + n1]); a2 = "".join(chr(c) for c in cs[k + n1:k + n1 + n2]); k += n1 + n2
+                    t.append("{%s|%s}" % (a1, a2))
+                    continue
+                if typ == 0xBDFF and len(args) == 1:      # (.405) an empty line: no text in this language
+                    t.append("[no text]")
+                    continue
+                if typ == 0xBD0A and len(args) == 1 and 0 < args[0] <= len(cs) - k:   # (.404) [icon: its name]
+                    t.append("[icon: %s]" % "".join(chr(c) for c in cs[k:k + args[0]])); k += args[0]
+                    continue
+                t.append("[VAR %04X%s]" % (typ, "(" + ",".join(str(x) for x in args) + ")" if args else ""))
+            elif c in GF_TEXT_CODES: t.append(GF_TEXT_CODES[c])
+            elif 0xD800 <= c < 0xE000: t.append("[%04X]" % c)
+            else: t.append(chr(c))
+        lines.append("".join(t))
+    return {"_binary_format": "Game Freak text (.dat)",
+            "_note": "The game's text for one language: each line is UTF-16, scrambled with a key that changes for every "
+                     "character (the text format of Game Freak's 3DS and Switch games, unscrambled here). [VAR ...] marks a "
+                     "value put in when the game shows the line (a name, a number). The line names are in the .tbl file of "
+                     "the same name, in the same order. OUR reading.",
+            "line_count": nl, "lines": lines,
+            **({"_empty_note": "Every line is [no text]: this file has no text in this language - Game Freak marks "
+                               "each empty line with a code holding its own line number (BDFF). OUR reading."}
+               if lines and all(x == "[no text]" for x in lines) else {}),
+            **({"_placeholder_note": "Every line of this file is the same (%r - Japanese for 'dummy'): a placeholder "
+                                     "file, not real text. Other files in the same folder hold the real text." % lines[0]}
+               if nl > 1 and len(set(lines)) == 1 else {})}
+
+
+TRINITY_TYPES = {
+    "trmdl": "model - lists the files of its meshes, skeleton and materials", "trmsh": "mesh - its parts and levels of detail",
+    "trmbf": "mesh buffers - the vertex and index data", "trmtr": "materials - shaders, textures and settings",
+    "trmmt": "material variations", "trskl": "skeleton - the bones", "tranm": "animation",
+    "trcol": "collision", "trlgt": "lighting", "trnm": "navigation mesh", "trscn": "scene - what is placed in an area",
+    "trsot": "scene object template", "trtml": "timeline (an event or effect sequence)", "trpokecfg": "Pokémon settings",
+    "traef": "animation events: sounds / effects started at frames of the animation of the same name (Pikachu's: a voice event, PLAY_PV_0025, on root_jaw; OUR reading)",
+    "tracm": "material tracks played with the animation of the same name (per mesh shape: material values over time, e.g. the eye shine's UVScaleOffset1, and shown / hidden; OUR reading)",
+    "trcrv": "a few keyed values played with the animation of the same name (no names inside; what they drive is unknown)",
+    "trslp": "OUR guess: per-Pokémon settings (folder of each form)", "trmdt": "OUR guess: model data (per-Pokémon form)",
+    "tracs": "animation settings (OUR guess from the name)", "tracr": "animation settings (OUR guess from the name)",
+    "tracp": "animation settings (OUR guess from the name)", "tracl": "animation settings (OUR guess from the name)",
+    "tralk": "animation settings (OUR guess from the name)", "trssp": "OUR guess from the name: settings",
+    "trmmt2": "material variations", "trcam": "camera", "trefm": "effect model", "trinfo": "information",
+    "imap": "AI influence map (from its folder, ai_influence)", "bfbs": "FlatBuffers binary schema or data",
+    "trins": "OUR guess from its folder (unity_output): objects placed in an area (instances)",
+    "tracn": "animation settings (OUR guess from the name)", "trcma": "camera animation (OUR guess from its folder, ik_demo)",
+    "truiv": "UI view (OUR guess from its folder, ui/data)", "trbik": "OUR guess from the name: IK (inverse kinematics) settings for a skeleton",
+    "trvat": "OUR guess from the name: vertex animation", "trhcl": "collision layers (from its folder, CollisionLayer)",
+    "ccdata": "OUR guess: character data (folders ik_chara/sav_uq - per character)",
+    "ccdatam": "OUR guess: character data (folders ik_chara/savm_uq - per character)",
+    "trspn": "OUR guess from the name: spawn settings for a Pokémon form", "trmae": "OUR guess from the name: model animation events",
+    "truno": "type not known (one per Pokémon form, ik_pokemon/data)", "trpmcatalog": "Pokémon resource catalogue (from its name, poke_resource_table)",
+    "trbsm": "type not known (one per Pokémon form, ik_pokemon/data)", "trslt": "type not known (one per Pokémon form, ik_pokemon/data)",
+    "trsha": "shader (one material or system shader: its programs and settings - from its folder, gfx2/shader)",
+    "trtch": "shader technique list (from its name and folder)",
+    "trowc": "engine config", "trmdd": "OUR guess from the name: motion detector settings for a model", "trlod": "levels of detail", "trpkd": "Pokémon data", "trmmd": "model data",
+}
+
+
+def _fbx_u32(b,o): return struct.unpack_from("<I",b,o)[0]
+# --- (.403) FlatBuffers without their schema: OUR structural reading. Each table's fields by number (f0, f1...),
+# each value guessed from its shape: text, a list of texts, a list of tables (first three shown), a table, a
+# number. Used for Trinity files, which are FlatBuffers with no header tag.
+def fbx_valid(b):
+    if len(b) < 12: return False
+    r = _fbx_u32(b,0)
+    if r < 4 or r + 4 > len(b) or r % 4: return False
+    so = struct.unpack_from("<i",b,r)[0]; vt = r - so
+    if vt < 4 or vt + 4 > len(b) or vt % 2: return False
+    vl, tl = struct.unpack_from("<HH",b,vt)
+    if vl < 4 or vl % 2 or vt + vl > len(b) or tl < 4 or r + tl > len(b): return False
+    for i in range((vl-4)//2):
+        f = struct.unpack_from("<H",b,vt+4+2*i)[0]
+        if f and (f < 4 or f >= tl): return False
+    return True
+def _fbx_str(b,o):
+    if o + 4 > len(b): return None
+    n = _fbx_u32(b,o)
+    if n > 4096 or o + 4 + n >= len(b) or b[o+4+n] != 0: return None
+    s = b[o+4:o+4+n]
+    if all(32 <= c < 127 for c in s): return s.decode()
+    try:
+        t = s.decode("utf-8")
+        return t if t.isprintable() else None
+    except UnicodeDecodeError: return None
+def _fbx_table_ok(b,t):
+    if t < 4 or t + 4 > len(b) or t % 4: return False
+    so = struct.unpack_from("<i",b,t)[0]; vt = t - so
+    if vt < 0 or vt + 4 > len(b) or vt % 2: return False
+    vl, tl = struct.unpack_from("<HH",b,vt)
+    return 4 <= vl <= 512 and vl % 2 == 0 and vt + vl <= len(b) and 4 <= tl <= 4096 and t + tl <= len(b)
+def _fbx_guess_ref(b, o, depth, budget):
+    """a 4-byte field at o that may be an offset: -> description or None"""
+    tgt = o + _fbx_u32(b,o)
+    if tgt <= o or tgt + 4 > len(b): return None
+    s = _fbx_str(b,tgt)
+    if s is not None and len(s) >= 2: return s
+    n = _fbx_u32(b,tgt)
+    # vector: of strings / tables / scalars
+    if 0 < n < 1000000 and tgt + 4 + 4 * n <= len(b):
+        el = tgt + 4
+        first = el + _fbx_u32(b,el)
+        if n and first > el and first < len(b):
+            s0 = _fbx_str(b,first)
+            if s0 is not None:
+                out = []
+                for k in range(min(n,200)):
+                    q = el + 4*k; ss = _fbx_str(b, q + _fbx_u32(b,q))
+                    if ss is None: break
+                    out.append(ss)
+                if len(out) == min(n,200): return {"strings": n, "items": out}
+            if _fbx_table_ok(b, first) and depth < 4:
+                items = []
+                for k in range(min(n, 3)):
+                    q = el + 4*k; t = q + _fbx_u32(b,q)
+                    if not _fbx_table_ok(b,t): items = None; break
+                    items.append(fbx_table(b, t, depth+1, budget))
+                if items is not None:
+                    return {"tables": n, "first": items}
+    if s is not None: return s
+    if n == 0 and tgt + 4 <= len(b):
+        return {"empty_vector_or_zero": True}
+    if _fbx_table_ok(b,tgt) and depth < 4:
+        return fbx_table(b,tgt,depth+1,budget)
+    if 0 < n < 1000000 and tgt + 4 + n <= len(b):
+        return {"vector": n}
+    return None
+def fbx_table(b, t, depth=0, budget=None):
+    if budget is None: budget = [3000]
+    budget[0] -= 1
+    if budget[0] < 0: return "..."
+    so = struct.unpack_from("<i",b,t)[0]; vt = t - so
+    vl, tl = struct.unpack_from("<HH",b,vt)
+    offs = [struct.unpack_from("<H",b,vt+4+2*i)[0] for i in range((vl-4)//2)]
+    pres = sorted(set(x for x in offs if x))
+    out = {}
+    for i, f in enumerate(offs):
+        if not f: continue
+        nxt = [x for x in pres if x > f]; size = (nxt[0] if nxt else tl) - f
+        o = t + f; key = "f%d" % i
+        if size >= 4 and o % 4 == 0:
+            g = _fbx_guess_ref(b, o, depth, budget)
+            if g is not None: out[key] = g; continue
+        if size in (12, 16) and o + size <= len(b) and o % 4 == 0:
+            fl = struct.unpack_from("<%df" % (size//4), b, o)
+            if all(x == 0 or 1e-6 < abs(x) < 1e6 for x in fl):
+                out[key] = [round(x, 4) for x in fl]; continue
+        if size == 1: out[key] = b[o]
+        elif size == 2: out[key] = struct.unpack_from("<H",b,o)[0]
+        elif size >= 4 and o + 4 <= len(b):
+            v = _fbx_u32(b,o); fv = struct.unpack_from("<f",b,o)[0]
+            out[key] = round(fv,4) if (v >> 23) & 0xFF not in (0, 255) and 1e-6 < abs(fv) < 1e7 and v > 0xFFFFF else v
+            if size >= 8 and o + 8 <= len(b) and size == 8:
+                out[key] = struct.unpack_from("<Q",b,o)[0] if not isinstance(out[key], float) else out[key]
+    return out
+def fbx_dump(b):
+    r = _fbx_u32(b,0)
+    ident = b[4:8].decode() if all(65 <= c <= 90 or 48 <= c <= 57 for c in b[4:8]) else None
+    return ident, fbx_table(b, r)
+
+
+TR_VTX_ATTR = {1: "position", 2: "normal", 3: "tangent", 4: "binormal", 5: "colour", 6: "texture coordinates",
+               7: "bone indices", 8: "bone weights"}                    # (.411) OUR reading of the numbers
+TR_VTX_FMT = {51: "3 x float32", 48: "2 x float32", 43: "4 x float16", 39: "4 x unorm16?", 22: "4 x uint8", 20: "4 x unorm8"}
+
+
+def read_trmsh_summary(b):
+    """(.411) .trmsh: its mesh shapes - parts (material, triangles), vertex layout, the .trmbf holding the data"""
+    def tabs(t, f, i):
+        v, c = _fb_vec(b, t, f, i); return [_fb_ref(b, v + 4 * k) for k in range(c)]
+    def u32(t, f, i): return struct.unpack_from("<I", b, t + f[i])[0] if i < len(f) and f[i] else 0
+    def st(t, f, i): return _fb_str(b, t + f[i]) if i < len(f) and f[i] else ""
+    r = struct.unpack_from("<I", b, 0)[0]; f = _fb_table(b, r)
+    shapes = []; tris = 0
+    for sh in tabs(r, f, 1):
+        sf = _fb_table(b, sh); ib = {0: 1, 2: 4}.get(u32(sh, sf, 2), 2)
+        layout = []; stride = 0
+        for va in tabs(sh, sf, 3)[:1]:
+            vf = _fb_table(b, va)
+            for at in tabs(va, vf, 0):
+                af = _fb_table(b, at)
+                layout.append("%s: %s at %d" % (TR_VTX_ATTR.get(u32(at, af, 1), "attribute %d" % u32(at, af, 1)),
+                                                TR_VTX_FMT.get(u32(at, af, 3), "format %d" % u32(at, af, 3)), u32(at, af, 4)))
+            for z in tabs(va, vf, 1)[:1]: stride = u32(z, _fb_table(b, z), 0)
+        parts = []
+        for m in tabs(sh, sf, 4):
+            mf = _fb_table(b, m); n3 = u32(m, mf, 0) // 3; tris += n3
+            parts.append({"material": st(m, mf, 3), "triangles": n3})
+        shapes.append({"name": st(sh, sf, 0), "index_bits": ib * 8, "vertex_stride": stride, "vertex_layout": layout, "parts": parts})
+    return {"buffer_file": st(r, f, 2), "triangles": tris, "mesh_shapes": shapes}
+
+
+def read_trinity_flatbuffer(b, ext):
+    """(.401) Trinity files with no header tag are FlatBuffers; named by their extension, with the words they hold"""
+    words = []; seen = set()
+    for m in re.finditer(rb"[\x20-\x7e]{4,}", b):
+        w = m.group().decode("latin1")
+        if w not in seen and re.search(r"[A-Za-z]{3}", w):
+            seen.add(w); words.append(w)
+            if len(words) >= 300: break
+    return {"_binary_format": "Trinity .%s (FlatBuffers)" % ext,
+            "_note": "A Pokémon Legends Z-A (Trinity engine) file: %s. Stored as a FlatBuffer (Google's table format, "
+                     "with no header tag), so it is known by its extension; not decoded further - the words it holds are "
+                     "listed, and (for a FlatBuffer) its structure. OUR reading." % TRINITY_TYPES.get(ext, "type not known"),
+            "words": words, **_fbx_structure(b), **_trmsh_extra(b, ext)}
+
+
+def _trmsh_extra(b, ext):
+    if ext != "trmsh": return {}
+    try:
+        d = read_trmsh_summary(b)
+    except (struct.error, IndexError, UnicodeDecodeError):
+        return {}
+    return {"mesh": d, "mesh_note": "OUR reading of the mesh: each shape's parts (material and triangle count), its vertex "
+                                    "layout and the .trmbf file with the data. Opens in the 3D view (as do the .trmdl and "
+                                    ".trmbf of the same name)."}
+
+
+def _fbx_structure(b):
+    if not fbx_valid(b): return {}
+    try:
+        ident, d = fbx_dump(b)
+    except (struct.error, IndexError, RecursionError):
+        return {}
+    out = {"structure_note": "OUR reading without the schema: the FlatBuffer's tables by field number (f0, f1...), each "
+                             "value guessed from its shape (text, list, table, number - floats where the bits look like "
+                             "one). Field meanings aren't known.", "structure": d}
+    if ident: out["file_identifier"] = ident
+    return out
+
+
+def read_trtx(b):
+    """(.403) TRTX: Trinity texture - a header ("TRTX0010", TRTD) then a whole DDS file"""
+    o = struct.unpack_from("<I", b, 8)[0]
+    out = {"_binary_format": "TRTX texture (Trinity)",
+           "_note": "A Pokémon Legends Z-A texture: a short Trinity header (TRTX0010, then TRTD with size and format) "
+                    "followed by an ordinary DDS file. Opens in the texture viewer. OUR reading.",
+           "dds_offset": o}
+    d = b[o:]
+    if d[:4] == b"DDS " and len(d) >= 128:
+        h, w = struct.unpack_from("<II", d, 12); mips = struct.unpack_from("<I", d, 28)[0]
+        out.update({"width": w, "height": h, "mip_levels": mips})
+        if d[84:88] == b"DX10" and len(d) >= 148:
+            f = struct.unpack_from("<I", d, 128)[0]
+            out["dxgi_format"] = f
+            out["format"] = {71: "BC1", 72: "BC1 sRGB", 77: "BC3", 78: "BC3 sRGB", 80: "BC4", 83: "BC5", 95: "BC6H", 98: "BC7",
+                             99: "BC7 sRGB", 28: "RGBA8", 29: "RGBA8 sRGB", 87: "BGRA8"}.get(f, "DXGI %d" % f)
+        else:
+            out["format"] = d[84:88].decode("latin1")
+    return out
+
+
+TRINITY_DIR_RE = re.compile(rb"(?<![A-Za-z0-9_])[a-z0-9_]{2,}(?:/[a-z0-9_]{2,})+/")   # (.406) "script/lua/bin/release/"
+TRINITY_SIBLINGS = [("_initial_to_sort.dat", ("_initial_index.dat", "_sort_table.dat"))]   # (.406)
+
+
+def read_gf_sort_index(b, kind):
+    """(.406) the other two sort tables: u16 per entry - OUR reading, from their names (Game Freak's own)"""
+    v = [struct.unpack_from("<H", b, 2 * k)[0] for k in range(len(b) // 2)]
+    if kind == "initial_index":
+        return {"_binary_format": "Game Freak sort table: first letter of each entry (.dat)",
+                "_note": "For each entry (move, item, Pokémon, ability - by its number), which letter group it is in: "
+                         "the number of the range in <list>_initial_to_sort.dat. 65535 = none (entry 0 is unused). "
+                         "OUR reading.", "entries": len(v), "letter_group": v}
+    return {"_binary_format": "Game Freak sort table: alphabetical order (.dat)",
+            "_note": "The entries' numbers in alphabetical order for this language - the game's sorted list (moves, "
+                     "items, Pokémon, abilities). OUR reading.", "entries": len(v), "order": v}
+
+
+def read_lua_bytecode(b):
+    """(.406) compiled Lua: '\x1bLua', version byte (0x54 = 5.4), format, checks, then the main function, whose first
+    field is the source file name"""
+    ver = b[4]
+    out = {"_binary_format": "Compiled Lua %d.%d script" % (ver >> 4, ver & 15),
+           "_note": "A Lua script compiled to Lua's own bytecode (the game's scripting language). Not decompiled: its "
+                    "source file name and the words it holds (function and variable names, text) are listed. OUR reading."}
+    try:
+        if ver == 0x54 and len(b) > 40:
+            o = 4 + 1 + 1 + 6 + 3 + 8 + 8 + 1          # header, then the count of upvalues
+            x = 0
+            while True:
+                c = b[o]; o += 1; x = (x << 7) | (c & 0x7F)
+                if c & 0x80: break
+            if x:
+                out["source"] = b[o:o + x - 1].decode("utf-8", "replace")
+    except IndexError:
+        pass
+    words = []; seen = set()
+    for m in re.finditer(rb"[\x20-\x7e]{4,}", b[:8 * 1024 * 1024]):
+        w = m.group().decode("latin1")
+        if w not in seen and re.search(r"[A-Za-z]{3}", w):
+            seen.add(w); words.append(w)
+            if len(words) >= 500: break
+    out["words"] = words
+    return out
+
+
+def _gf_sort_shape(b):
+    """(.405) the sort table's own layout: pairs (first, last) starting at 0, each first = the last before + 1"""
+    p = [struct.unpack_from("<HH", b, 4 * k) for k in range(len(b) // 4)]
+    if p[0][0] != 0 or len(p) < 3: return False
+    return all(p[k][1] + 1 >= p[k][0] and (k == 0 or p[k][0] == p[k - 1][1] + 1) for k in range(len(p)))
+
+
+GF_GRAMMAR_FORMS = {    # the names of the word forms, from the game's own ik_message/grammar/grammar_wordform.h
+    "english": ["DEFART", "DEFARTCAP", "INDART", "INDARTCAP"],
+    "french": ["DEFART", "DEFARTCAP", "INDART", "INDARTCAP", "A_DEFART", "A_DEFARTCAP", "DE_DEFART", "DE_DEFARTCAP",
+               "DE", "DECAP", "QUE", "QUECAP"],
+    "italian": ["DEFART", "DEFARTCAP", "INDART", "INDARTCAP", "DI_DEFART", "DI_DEFARTCAP", "SU_DEFART", "SU_DEFARTCAP",
+                "A_DEFART", "A_DEFARTCAP", "IN_DEFART", "IN_DEFARTCAP", "ED", "EDCAP", "AD", "ADCAP"],
+    "german": ["DEFARTNOM", "DEFARTNOMCAP", "INDARTNOM", "INDARTNOMCAP", "DEFARTACC", "DEFARTACCCAP", "INDARTACC", "INDARTACCCAP"],
+    "spanish": ["DEFART", "DEFARTCAP", "INDART", "INDARTCAP", "DE_DEFART", "DE_DEFARTCAP", "A_DEFART", "A_DEFARTCAP",
+                "DEFART_TRTYPEANDNAME", "DEFARTCAP_TRTYPEANDNAME", "A_DEFART_TRTYPEANDNAME", "DE_DEFART_TRTYPEANDNAME",
+                "Y/E", "Y/E (2)", "O/U", "O/U (2)"],
+}
+
+
+def read_gf_grammar(b, lang):
+    """(.405) ik_message/grammar/<language>.dat: u8 word forms, u8 word classes, u16 offset of each form's texts, then
+    for each form a byte per word class (where in the form's texts its word starts), then the texts (UTF-16, 0-ended).
+    OUR reading; the form names are the game's own (grammar_wordform.h)."""
+    nf, nc = b[0], b[1]
+    offs = struct.unpack_from("<%dH" % nf, b, 2)
+    tb = 2 + 2 * nf
+    names = GF_GRAMMAR_FORMS.get(lang.lower(), [])
+    forms = []
+    for i in range(nf):
+        row = b[tb + nc * i:tb + nc * (i + 1)]
+        words = []
+        for c in row:
+            o = offs[i] + c; e = o
+            while e + 1 < len(b) and b[e:e + 2] != b"\0\0": e += 2
+            words.append(b[o:e].decode("utf-16-le", "replace"))
+        forms.append({"form": names[i] if i < len(names) else "form %d" % i, "by_word_class": words})
+    return {"_binary_format": "Game Freak grammar table",
+            "_note": "The small words the text puts before a name, chosen by the word's class: %d forms (their names - "
+                     "DEFART = definite article, INDART = indefinite, CAP = capitalised, NOM/ACC = German cases, "
+                     "A_/DE_ = with 'a'/'de' - are the game's own, from grammar_wordform.h in the same folder) x %d word "
+                     "classes. OUR reading: the classes are the kinds of word a name can be (gender, number, starting "
+                     "with a vowel...) - which is which isn't known." % (nf, nc),
+            "language": lang, "word_classes": nc, "forms": forms}
+
+
+def read_gf_sort(b):
+    """(.403) ik_message/sort/<language>/*_initial_to_sort.dat: u16 pairs - OUR reading: for each first letter, the
+    range of positions it takes in the sorted list"""
+    n = len(b) // 4
+    pairs = [struct.unpack_from("<HH", b, 4 * k) for k in range(n)]
+    return {"_binary_format": "Game Freak sort table (.dat)",
+            "_note": "OUR reading: %d pairs of numbers, each a first and last position - for each starting letter "
+                     "(in the language's alphabet order), where its entries sit in the game's sorted list (e.g. of "
+                     "moves, for the alphabetical index). Pair %d is probably the letter after the last named one, or "
+                     "other characters." % (n, n),
+            "ranges": [{"first": a, "last": c} for a, c in pairs]}
+
+
+TRINITY_BARE_RE = re.compile(rb"(?<![A-Za-z0-9_/.\-])[A-Za-z0-9_\-]{2,}\.(?:tr[a-z0-9]{2,6}|bntx|bfres|ptcl|bfbs|bin|tbl|dat|bflyt|bflan|bfcpx|bffnt|bnk|wem|lua|luac|gfbanm|gfpak|bseq|bfsha|bnsh)(?![A-Za-z0-9])")
+TRINITY_PATH_RE = re.compile(rb"[A-Za-z0-9_\-]+(?:/[A-Za-z0-9_.\-]+)+\.[A-Za-z0-9]{2,10}")
+
+
 def read_mp4(b, size=None):
     """ISO base media (MP4) header: duration, tracks, codecs, picture size. b: at least the 'moov' box."""
     out = {"_binary_format": "MP4 video", "_note": "A standard MP4 video file: plays in any video player.", "tracks": []}
@@ -596,6 +1176,43 @@ def read_raw_mesh(b):
             out["blocks"].append({"offset": vo + 8 * V, "bytes_each_total": stride - 8,
                                   "reading": "the other attributes (colour, normal, texture coordinates...) - not split up yet"})
     return out
+
+
+def read_akpk_index(f, size):
+    """(.401) Wwise File Packager .pck (AKPK): -> (languages {id: name}, [(kind 'bnk'/'wem', id, language id, offset, size)])"""
+    f.seek(0); h = f.read(28)
+    if h[:4] != b"AKPK": raise ValueError("not an AKPK file")
+    hsz, ver, lmap, blut, slut = struct.unpack_from("<5I", h, 4)
+    ext = struct.unpack_from("<I", h, 24)[0]
+    if 20 + lmap + blut + slut + ext != hsz:                  # older packages: no table of external sounds
+        ext = 0
+        if 16 + lmap + blut + slut != hsz: raise ValueError("AKPK header sizes don't add up")
+    f.seek(8); hd = f.read(hsz)
+    o = 20 if 20 + lmap + blut + slut + ext == hsz else 16
+    lm = hd[o:o + lmap]; o += lmap
+    langs = {}
+    if len(lm) >= 4:
+        n = struct.unpack_from("<I", lm, 0)[0]
+        for k in range(min(n, 64)):
+            so, lid = struct.unpack_from("<II", lm, 4 + 8 * k)
+            raw = lm[so:]
+            if len(raw) > 1 and raw[1] == 0:                          # UTF-16
+                e = raw.find(b"\0\0"); e += e & 1; nm = raw[:e].decode("utf-16-le", "replace")
+            else: nm = raw.split(b"\0", 1)[0].decode("latin1")
+            langs[lid] = nm
+    ents = []
+    for kind, sz in (("bnk", blut), ("wem", slut), ("wem", ext)):
+        t = hd[o:o + sz]; o += sz
+        if len(t) < 4: continue
+        n = struct.unpack_from("<I", t, 0)[0]
+        if not n: continue
+        es = (len(t) - 4) // n
+        for k in range(n):
+            q = 4 + es * k
+            if es == 24: i, bs, fs, sb, lid = struct.unpack_from("<QIIII", t, q)
+            else: i, bs, fs, sb, lid = struct.unpack_from("<IIIII", t, q)
+            ents.append((kind, i, lid, sb * (bs or 1), fs))
+    return langs, ents
 
 
 def wwise_bank_sources(d):
@@ -1474,6 +2091,7 @@ def read_npdm(b):
 #   e (edges):  9 bytes per voxel  - probably surface crossings on the voxel's 3 edges + their normals
 SPECIAL_EXTS = ("vgeob", "hgeob", "bphsh", "bflan", "bflyt", "bntx", "npdm", "bars", "bwav", "bnvib", "bfttf", "bfotf", "bfcpx", "bffnt", "bfres", "asb", "baev", "bfevfl", "bnsh", "sharcb", "bfsha", "gsh", "pck", "bphcl", "bphsc", "baglcube", "baglfila", "msbp", "bphhb", "baatn", "baroc", "baudc", "baacl", "bprojgfxbase", "bssprojgfxbase", "baglblm", "bagldof", "baglccr", "baglenv", "baglenvset", "baglsky", "baglshpp", "bgenv", "listing", "rsizetable", "bgapkginfo", "bgapkglist", "bgmsconf", "bptclconf", "bagst", "belnk", "bslnk", "bgsdw", "baglvolm", "baglmf", "bofx", "bushvt", "bin", "raw", "glsl", "hght", "norm", "mate", "extm", "tscb", "ainb", "ghost", "bcul", "bbox", "bgrd", "dapg", "pccg", "dalp", "dlpl", "dlpa", "dlpg", "dlpr", "bkls", "dcgm", "xtx", "sharc", "baatarc")
 SPECIAL_EXTS = set(SPECIAL_EXTS) | {"locres", "locmeta", "res", "icu", "brk", "dict", "nrm", "cfu", "spp", "ttf", "otf", "ufont"}   # (.384, Unreal)
+SPECIAL_EXTS = set(SPECIAL_EXTS) | {"bnk", "trpfd", "trfmd", "bkup", "trowc"}   # (.401) Pokémon Z-A
 SPECIAL_EXTS = set(SPECIAL_EXTS) | {"mc", "flnt", "wbr", "buil", "buif", "bphhf", "bpheb", "bphnm", "bpvsts", "bklight", "skybin", "dat"}   # (.384, Ocarina of Time)
 SPECIAL_EXTS = set(SPECIAL_EXTS) | {"png", "jpg", "jpeg", "gif", "nacp", "cnmt"} | {"dat", "gswg", "bwr", "bkprmb", "bkprb", "bkprcb", "otf", "win", "tree3", "rs", "csv", "txt2"}   # (NSSR)
 VOXEL_FILES = ("info.bin", "vhead.bin", "vbody.bin", "ehead.bin", "ebody.bin", "materialtable.bin")
@@ -2076,6 +2694,19 @@ class HavokTagfile:
         for _ in range(1, n):
             nm = tst[r.vi()]; params = [(tst[r.vi()], r.vi()) for _ in range(r.vi())]
             T.append({"name": nm, "params": params})
+        self.T = T; self.partial = None
+        try:
+            self._tbdy(b, S, T, fst)
+        except (IndexError, ValueError, struct.error) as e:      # (.405) a layout list OUR reader can't follow yet
+            self.partial = "the type layouts (TBDY) couldn't be followed: %s" % e
+        self.items = []
+        if "ITEM" in S:
+            a, e = S["ITEM"]
+            for o in range(a, e - 11, 12):
+                f, off, cnt = struct.unpack_from("<III", b, o)
+                self.items.append((f & 0xFFFFFF, off, cnt))
+
+    def _tbdy(self, b, S, T, fst):
         r = _HkR(b, *S["TBDY"])
         while r.o < r.e:
             ti = r.vi()
@@ -2088,20 +2719,16 @@ class HavokTagfile:
             if fl & 0x10: t["flags"] = r.vi()
             if fl & 0x20:
                 ms = []
-                for _ in range(r.vi()):
+                nmem = r.vi()
+                # (.405) the count's high bits are flags: Pokémon Z-A's .trcol give hkReferencedObject 0x20000 = no
+                # members (its fields left out, size 1)
+                for _ in range(nmem & 0xFFFF):
                     mn, mf = fst[r.vi()], r.vi()
                     if mf & 0x80: r.vi()                 # an attribute index comes before the offset
                     ms.append((mn, mf, r.vi(), r.vi()))
                 t["members"] = ms
             if fl & 0x40: t["ifaces"] = [(r.vi(), r.vi()) for _ in range(r.vi())]
             if fl & 0x80: t["attr"] = r.vi()
-        self.T = T
-        self.items = []
-        if "ITEM" in S:
-            a, e = S["ITEM"]
-            for o in range(a, e - 11, 12):
-                f, off, cnt = struct.unpack_from("<III", b, o)
-                self.items.append((f & 0xFFFFFF, off, cnt))
 
     def body(self, ti):                          # follow typedef-like entries to the type with the layout
         t = self.T[ti]
@@ -2213,25 +2840,38 @@ def _member(hk, ti, name):
     raise KeyError(name)
 
 
+def _hk_arr(hk, b, addr, t):
+    """(.405) an array field -> (address of its first element, count). Relative arrays (hkRelArray / View: i32
+    offset from the field, u32 count); in tagfiles written with 4-byte fields (Pokémon Z-A .trcol) the field is
+    an index into the ITEM table instead, which gives the address and count."""
+    if hk.size(t) == 4:
+        idx = struct.unpack_from("<I", b, addr)[0]
+        if 0 < idx < len(hk.items):
+            _, off, cnt = hk.items[idx]; return hk.d0 + off, cnt
+        return addr, 0
+    off, cnt = struct.unpack_from("<iI", b, addr)
+    return addr + off, cnt
+
+
 def _phive_mesh_at(hk, b, ti, base):
     """decode the hknpMeshShape at address base -> (verts [(x,y,z)], tris [(a,b,c,localtag)], sections)"""
     o_vcu, t_vcu = _member(hk, ti, "vertexConversionUtil")
     o_inv, _ = _member(hk, hk.body(t_vcu) and hk.T.index(hk.body(t_vcu)), "bitScale16Inv")
     inv = struct.unpack_from("<f", b, base + o_vcu + o_inv)[0]
-    o_tags, _ = _member(hk, ti, "shapeTagTable")
+    o_tags, t_tags = _member(hk, ti, "shapeTagTable")
     o_gs, t_gs = _member(hk, ti, "geometrySections")
-    toff, tcnt = struct.unpack_from("<iI", b, base + o_tags)
-    tags = [struct.unpack_from("<IH", b, base + o_tags + toff + i * 8) for i in range(tcnt)]   # (key, tag)
-    goff, gcnt = struct.unpack_from("<iI", b, base + o_gs)
+    ta, tcnt = _hk_arr(hk, b, base + o_tags, t_tags)
+    tags = [struct.unpack_from("<IH", b, ta + i * 8) for i in range(tcnt)]   # (key, tag)
+    gaddr, gcnt = _hk_arr(hk, b, base + o_gs, t_gs)
     gsub = hk.body(t_gs)["subtype"]; gsz = hk.size(gsub)
-    o_pr, _ = _member(hk, gsub, "primitives"); o_vb, _ = _member(hk, gsub, "vertexBuffer"); o_so, _ = _member(hk, gsub, "sectionOffset")
+    o_pr, t_pr = _member(hk, gsub, "primitives"); o_vb, t_vb = _member(hk, gsub, "vertexBuffer"); o_so, _ = _member(hk, gsub, "sectionOffset")
     verts, tris = [], []
     ti_ = 0
     for s in range(gcnt):
-        ga = base + o_gs + goff + s * gsz
+        ga = gaddr + s * gsz
         so = struct.unpack_from("<3i", b, ga + o_so)
-        poff, pcnt = struct.unpack_from("<iI", b, ga + o_pr); vo, vcnt = struct.unpack_from("<iI", b, ga + o_vb)
-        va = ga + o_vb + vo; v0 = len(verts)
+        pa, pcnt = _hk_arr(hk, b, ga + o_pr, t_pr); va, vcnt = _hk_arr(hk, b, ga + o_vb, t_vb)
+        v0 = len(verts)
         if so[0] == 0x7FFFFFFF:                       # full-precision section: float x, y, z
             for i in range(vcnt // 12): verts.append(struct.unpack_from("<3f", b, va + i * 12))
         else:                                         # 16-bit: (value + section offset) * bitScale16Inv
@@ -2239,7 +2879,7 @@ def _phive_mesh_at(hk, b, ti, base):
                 q = struct.unpack_from("<3H", b, va + i * 6)
                 verts.append(((q[0] + so[0]) * inv, (q[1] + so[1]) * inv, (q[2] + so[2]) * inv))
         for p in range(pcnt):
-            a_, b_, c_, d_ = b[ga + o_pr + poff + p * 4:ga + o_pr + poff + p * 4 + 4]
+            a_, b_, c_, d_ = b[pa + p * 4:pa + p * 4 + 4]
             key = (s << 9) | (p << 1)                  # shape key; the tag table gives each key range a material
             while ti_ + 1 < len(tags) and tags[ti_ + 1][0] <= key: ti_ += 1
             mat = tags[ti_][1] if tags and tags[ti_][0] <= key else 0xFFFF
@@ -2709,6 +3349,59 @@ def _hk_clean(v):
         return out
     if isinstance(v, list): return [_hk_clean(x) for x in v]
     return v
+
+
+def read_hkx_tagfile(b):
+    """(.404) a plain Havok 2022 tagfile (.hkx; Pokémon Legends Z-A's *_defence.hkx): read through its own type
+    descriptions - the objects it holds and their full contents"""
+    hk = HavokTagfile(b, 0)
+    cls = collections.Counter(hk.T[ti]["name"] for ti, off, cnt in hk.items if ti and cnt == 1 and ti < len(hk.T))
+    out = {"_binary_format": "Havok tagfile (.hkx, Havok %s)" % hk.sdk,
+           "_note": "Havok's own file format (version %s), read through the type descriptions stored in it. 'objects' "
+                    "counts the objects by Havok class; 'full_data' is the first (root) object with everything it "
+                    "points to. hknp classes are Havok Physics: e.g. hknpPhysicsSceneData = rigid bodies and their "
+                    "shapes, hknpRagdollData = a ragdoll (bodies joined by constraints, following a skeleton). In "
+                    "Pokémon Legends Z-A the _defence.hkx next to each Pokémon form is OUR guess: the shapes that "
+                    "attacks hit." % hk.sdk,
+           "havok_sdk": hk.sdk, "objects": dict(cls.most_common(40))}
+    if hk.partial:
+        out["_warning"] = ("Only the object list could be read - " + hk.partial + ". The class names are certain; the "
+                           "objects' contents aren't shown.")
+        fst = [x.decode("latin1") for x in b[hk.S["FST1"][0]:hk.S["FST1"][1]].split(b"\0") if x] if "FST1" in hk.S else []
+        out["field_names"] = fst[:200]
+        if "hknpMeshShape" in cls or any(hk.T[i]["name"] == "hknpMeshShape" for i in range(1, len(hk.T))):
+            out["_note"] += (" This one holds a Havok Physics mesh shape (hknpMeshShape) - in Pokémon Legends Z-A the "
+                             ".trcol files are a model's collision: the surfaces characters stand on and bump into.")
+        return out
+    # (.405) a collision mesh (hknpMeshShape - Pokémon Z-A's .trcol): decoded to triangles
+    for ti, off, cnt in hk.items:
+        if ti and cnt == 1 and ti < len(hk.T) and hk.is_a(ti, "hknpMeshShape"):
+            try:
+                v, tr, g = _phive_mesh_at(hk, b, ti, hk.d0 + off)
+            except Exception as e:
+                out["mesh_error"] = str(e); break
+            if v:
+                ax = list(zip(*v))
+                out["mesh"] = {"vertices": len(v), "triangles": len(tr), "sections": g,
+                               "bounds_min": [round(min(a), 3) for a in ax], "bounds_max": [round(max(a), 3) for a in ax],
+                               "surface_tags": sorted(set(t[3] for t in tr))[:64]}
+                out["_note"] += (" This one is a collision mesh (hknpMeshShape), decoded: %d triangles in %d sections, "
+                                 "bounds in metres (OUR reading of the units). In Pokémon Legends Z-A the .trcol files "
+                                 "are a model's collision - the surfaces characters stand on and bump into; "
+                                 "'surface_tags' are the shape tags (kinds of surface), meanings not known." % (len(tr), g))
+            break
+    if len(hk.items) > 1:
+        t, o, c = hk.items[1]
+        try:
+            v = _hk_clean(_hk_value(hk, t, hk.d0 + o, 48))
+            out["root_class"] = hk.T[t]["name"]
+            js = json.dumps(v, ensure_ascii=False, default=str)
+            out["full_data"] = v if len(js) < 2000000 else "(too large to list: %d characters)" % len(js)
+            names = sorted(set(re.findall(r'"name": "([^"]{1,80})"', js)))
+            if names: out["names_inside"] = names[:300]
+        except Exception as e:
+            out["full_data_error"] = str(e)
+    return out
 
 
 def read_bphcl(b):
@@ -6519,6 +7212,92 @@ def identify_special(label, blob, head):
                          "triangles finer (Unreal Engine 5's Nanite tessellation). It comes with the engine, not the "
                          "game - the same in every game on this engine version. Identified by its name and folder; "
                          "the contents aren't decoded."}
+    if blob is not None and blob[:4] == b"VFXB":                              # (.401) Nintendo effects
+        words = []
+        for m in re.finditer(rb"[\x20-\x7e]{4,}", blob[:4 * 1024 * 1024]):
+            w = m.group().decode("latin1")
+            if re.search(r"[A-Za-z]{3}", w) and w not in words: words.append(w)
+            if len(words) >= 200: break
+        return {"_binary_format": "VFXB effects",
+                "_note": "Nintendo's particle-effect format (the effects library used by many Switch games): emitters, "
+                         "their textures and shaders. Not decoded - the names it holds are listed (the emitter set names "
+                         "come first). OUR reading.",
+                "version": struct.unpack_from("<H", blob, 0x0A)[0] if len(blob) > 12 else None, "names": words}
+    if blob is not None and blob[:4] == b"\x1bLua" and len(blob) > 12:       # (.406) compiled Lua
+        return read_lua_bytecode(blob)
+    if blob is not None and ext == "dat" and "/ik_message/sort/" in label.lower() and len(blob) % 2 == 0:
+        bn = os.path.basename(label).lower()
+        if bn.endswith("_initial_index.dat"): return read_gf_sort_index(blob, "initial_index")
+        if bn.endswith("_sort_table.dat"): return read_gf_sort_index(blob, "sort_table")
+    if blob is not None and "data.trpfs/_unnamed/" in label.replace("\\", "/") and len(blob) > 16:   # (.406) unnamed fonts
+        f = read_nintendo_font(blob, "bfotf")
+        if "key" in f:
+            if f.get("font_type") == "TrueType": f["_binary_format"] = "Nintendo obfuscated TrueType font (no name)"
+            else: f["_binary_format"] = "Nintendo obfuscated OpenType font (no name)"
+            return f
+    if blob is not None and len(blob) > 16 and blob[4:8] == b"TAG0":          # (.404) plain Havok tagfile (.hkx)
+        try: return read_hkx_tagfile(blob)
+        except Exception as e: return {"_binary_format": "Havok tagfile (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and len(blob) > 4 and ext == "dat" and "/ik_message/grammar/" in label.lower() \
+            and 2 + 2 * blob[0] + blob[0] * blob[1] <= len(blob):
+        try: return read_gf_grammar(blob, os.path.basename(label).rsplit(".", 1)[0])
+        except (struct.error, IndexError): pass
+    if blob is not None and len(blob) == 2 and blob == b"\0\0" and "/ik_message/grammar/" in label.lower():
+        return {"_binary_format": "Game Freak grammar table (empty)",
+                "_note": "Grammar rules for a language's text (articles, plurals, gender - OUR reading of the folder name). "
+                         "This one is just a count of 0: the language needs none (e.g. Chinese, Japanese, Korean)."}
+    if blob is not None and blob[:8] == b"TRTX0010" and len(blob) > 16:      # (.403) Pokémon Z-A textures
+        try: return read_trtx(blob)
+        except struct.error: pass
+    if blob is not None and len(blob) % 4 == 0 and 8 <= len(blob) <= 4096 and (
+            (ext == "dat" and "/ik_message/sort/" in label.lower() and label.lower().endswith("_initial_to_sort.dat"))
+            or ("_unnamed/" in label.replace("\\", "/") and _gf_sort_shape(blob))):
+        return read_gf_sort(blob)
+    if blob is not None and "data.trpfs/_unnamed/" in label.replace("\\", "/") and fbx_valid(blob):
+        info = {"_binary_format": "FlatBuffers data (no name, type not known)",
+                "_note": "A Pokémon Legends Z-A file without a name found yet. It is a FlatBuffer (the format of most "
+                         "Trinity files); its pack's name says what it belongs to. The words and the structure it holds "
+                         "are listed. OUR reading."}
+        info.update(read_trinity_flatbuffer(blob, "?"))
+        info["_binary_format"] = "FlatBuffers data (no name, type not known)"
+        info["_note"] = ("A Pokémon Legends Z-A file without a name found yet. It is a FlatBuffer (the format of most "
+                         "Trinity files); its pack's name says what it belongs to. The words and the structure it holds "
+                         "are listed. OUR reading.")
+        return info
+    if blob is not None and blob[:4] == b"AHTB":                              # (.401) Pokémon Z-A
+        try: return read_ahtb(blob)
+        except Exception as e: return {"_binary_format": "AHTB label table (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and len(blob) >= 16 and ((ext == "dat" and "message" in label.lower()) or (
+            struct.unpack_from("<I", blob, 12)[0] == 16 and 1 <= struct.unpack_from("<H", blob, 0)[0] <= 4
+            and 16 + struct.unpack_from("<I", blob, 4)[0] == len(blob))):   # (.404) also unnamed: its layout is exact
+        try:
+            r = read_gftext(blob)
+            if ext != "dat": r["_note"] += " (Known by its layout - the file has no name yet; its pack says which text.)"
+            return r
+        except Exception: pass
+    if blob is not None and ext in TRINITY_TYPES and ext not in ("trowc",) and len(blob) >= 8:
+        info = read_trinity_flatbuffer(blob, ext)
+        if not (4 <= struct.unpack_from("<I", blob, 0)[0] < len(blob)):       # (.402) not every one is a FlatBuffer
+            info["_binary_format"] = "Trinity .%s" % ext
+            info["_note"] = info["_note"].replace("Stored as a FlatBuffer (Google's table format, with no header tag), so it",
+                                                  "It has no header tag and isn't a FlatBuffer, so it")
+            info["_first_bytes"] = head[:16].hex(" ")
+        return info
+    if blob is not None and ext == "bin" and ("/flatbuffers/" in label.lower() or
+                                              ("data.trpfs/" in label.replace("\\", "/") and fbx_valid(blob))) and len(blob) >= 8:
+        info = read_trinity_flatbuffer(blob, "bin"); info["_binary_format"] = "FlatBuffers data (.bin)"
+        info["_note"] = ("Game data stored as a FlatBuffer (where its folder says flatbuffers, the schema may be the .bfbs "
+                         "of the same name). Not decoded - the words and structure it holds are listed. OUR reading.")
+        return info
+    if blob is not None and ext == "trpfd":                                   # (.401) Trinity
+        try: return read_trpfd_json(blob)
+        except Exception as e: return {"_binary_format": "Trinity file descriptor (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and (ext == "trfmd" or name.endswith(".trfmd.bkup")):
+        try: return read_trfmd(blob)
+        except Exception as e: return {"_binary_format": "Trinity file dates (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
+    if blob is not None and ext == "trowc":
+        try: return read_trowc(blob)
+        except Exception as e: return {"_binary_format": "Trinity engine config (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
     if blob is not None and blob[:4] == b"BKHD":
         try:
             r = read_wwise_bank(blob); r.pop("_embedded", None); return r
@@ -6840,6 +7619,7 @@ class Dumper:
         self.restbls = []       # (label, blob) to name at the end
         self.wem_streams = []   # (.393) (link, archive label, file name) of every Wwise sound file stored on its own
         self.wem_info = {}      # (.392) label of a VZIP sound file -> its bank(s) and Wwise source id
+        self.ww_words = set()   # (.401) words from the game's files that may be Wwise event / bank names (Pokémon Z-A)
         self.same_as = {}       # (.391) label of an unnamed VZIP file -> the named file it's a copy of
         self.unnamed_kinds = {} # (.390) type -> how many VZIP files of that type have no name
         self.unknown_files = [] # (.389) (label, size, first bytes) of every file with no recognised header
@@ -7058,6 +7838,32 @@ class Dumper:
         return True
 
     # --- formats recognised by name and contents, and plain text ---
+    def bank_events_json(self, info, blob):
+        """(.401) a Wwise bank's JSON: the events it holds, named where a word of the game's files matches"""
+        try:
+            evids = []
+            o, c = 0, {}
+            while o + 8 <= len(blob):
+                n = struct.unpack_from("<I", blob, o + 4)[0]; c[blob[o:o + 4]] = (o + 8, n); o += 8 + n
+            if b"HIRC" in c:
+                o, n = c[b"HIRC"]; cnt = struct.unpack_from("<I", blob, o)[0]; p = o + 4
+                for _ in range(cnt):
+                    if p + 9 > o + n: break
+                    t = blob[p]; sz = struct.unpack_from("<I", blob, p + 1)[0]
+                    if t == 4: evids.append(struct.unpack_from("<I", blob, p + 5)[0])
+                    p += 5 + sz
+            if not evids: return info
+            names = self.wwise_word_ids()
+            nm = sorted(names[e] for e in evids if e in names)
+            info = dict(info)
+            info["events"] = nm + ["#%d" % e for e in evids if e not in names][:3000 - len(nm)]
+            info["events_note"] = ("The bank's %d events; a name was found for %d (Wwise ids are FNV-1 hashes of names, "
+                                   "matched against the words in the game's files; the rest show as #id). OUR finding."
+                                   % (len(evids), len(nm)))
+        except (struct.error, IndexError):
+            pass
+        return info
+
     def handle_special(self, label, blob, head, kind, size=None):
         if blob is not None and blob[:6] == b"RESTBL":
             try:
@@ -7076,6 +7882,9 @@ class Dumper:
         except Exception as e:      # (.384) one unreadable member no longer skips the whole archive around it
             info = {"_binary_format": "%s (couldn't be read: %s: %s)" % (_ext(label) or "file", type(e).__name__, e),
                     "_first_bytes": bytes(head[:16]).hex(" ")}
+        if info is not None and blob is not None and info.get("_binary_format", "").startswith("Wwise sound bank") \
+                and ".zip/" not in label.lower():                 # (.401) its events (Star Fox's get them from data.zip)
+            info = self.bank_events_json(info, blob)
         if info is not None:
             bf = info["_binary_format"]
             key = "fonts (Nintendo obfuscated)" if "obfuscated" in bf and "font" in bf else bf.split(" (")[0]
@@ -7497,6 +8306,333 @@ class Dumper:
             info["folders"] = {d: v for d, v in sorted(folders.items())}
         return info
 
+    def trinity_nso_paths(self):
+        """(.401) paths written in the game's program files, for naming Trinity files (once per scan)"""
+        if getattr(self, "_trin_nso", None) is not None: return self._trin_nso
+        out = set()
+        for p in getattr(self, "all_paths", []):
+            pp = p.replace(os.sep, "/").lower()
+            if "/exefs/" not in pp or pp.endswith((".npdm", ".json")): continue
+            try:
+                if os.path.getsize(p) > 512 * 1024 * 1024: continue
+                with open(p, "rb") as f: b = f.read()
+                if b[:4] != b"NSO0": continue
+                pl_ = nso_plain(b)
+                for m in TRINITY_PATH_RE.finditer(pl_): out.add(m.group().decode("latin1"))
+                for m in TRINITY_DIR_RE.finditer(pl_): out.add(m.group().decode("latin1"))   # (.406) folder paths
+            except Exception:
+                pass
+        self._trin_nso = out
+        return out
+
+    def handle_trpfs(self, path, label):
+        """(.401) Trinity data.trpfs (ONEPACK): opened as a folder. Its packs (.trpak) hold the game's files, Oodle-
+        compressed, under the hashes of their paths; names come from paths found in the game's own files."""
+        size = os.path.getsize(path)
+        fdp = os.path.join(os.path.dirname(path), "data.trpfd")
+        fd = None
+        try:
+            with open(fdp, "rb") as f: fd = read_trpfd(f.read())
+        except OSError:
+            pass
+        with open(path, "rb") as f:
+            h = f.read(16)
+            ioff = struct.unpack_from("<Q", h, 8)[0]
+            if not (16 <= ioff < size): raise ValueError("ONEPACK index offset outside the file")
+            f.seek(ioff); ib = f.read(size - ioff)
+            r = struct.unpack_from("<I", ib, 0)[0]; ff = _fb_table(ib, r)
+            hv, hn = _fb_vec(ib, r, ff, 0); ov, on = _fb_vec(ib, r, ff, 1)
+            phash = struct.unpack_from("<%dQ" % hn, ib, hv); poff = struct.unpack_from("<%dQ" % on, ib, ov)
+            pname = {trinity_hash(n): n for n in (fd["packs"] if fd else [])}
+            order = sorted(range(len(poff)), key=lambda k: poff[k])
+            ends = {}
+            for a, b2 in zip(order, order[1:]): ends[a] = poff[b2]
+            if order: ends[order[-1]] = ioff
+            oodle = oodle_find() is not None
+            known = set(fd["hashes"]) if fd else set()
+            names = getattr(self, "_trin_names", None)
+            if names is None: names = self._trin_names = {}
+
+            def packs():
+                for k in order:
+                    f.seek(poff[k]); yield k, f.read(ends[k] - poff[k])
+
+            def unpack(comp, n, data):
+                if comp == 255 or n == len(data) and comp not in (3,): return data
+                if comp == 3: return oodle_decompress(data, n)
+                raise ValueError("compression type %d not known" % comp)
+
+            # --- first pass: every path written in the game's files (and its program files)
+            t0 = time.time(); cands = set(self.trinity_nso_paths()); rel = []; packmem = {}
+            if oodle:
+                print("  %s: looking for file names in its %d packs ..." % (label, len(order)), flush=True)
+                for i, (k, pk) in enumerate(packs()):
+                    try: fl = trpak_files(pk)
+                    except Exception: continue
+                    members = [x[0] for x in fl]; refs = set()
+                    pn_ = pname.get(phash[k], "")
+                    pn_ = pn_[4:] if pn_.startswith("arc/") else pn_
+                    packmem[pn_[:-6] if pn_.endswith(".trpak") else pn_] = set(members)   # (.408)
+                    for hsh, comp, n, data in fl:
+                        try: d = unpack(comp, n, data)
+                        except Exception: continue
+                        for m in TRINITY_PATH_RE.finditer(d):
+                            q = m.group().decode("latin1"); cands.add(q); refs.add(q)
+                        for m in TRINITY_BARE_RE.finditer(d):         # bare file names: pm0770_11_00.trmtr
+                            refs.add(m.group().decode("latin1"))
+                        if len(self.ww_words) < 3000000 and (b"Audio" in d or b"PLAY_" in d or b"play_" in d or b"STOP_" in d):
+                            for m in WW_TOKEN_RE.finditer(d): self.ww_words.add(m.group().decode("latin1"))   # Wwise event names?
+                        if d[:4] == b"BNTX":                           # a texture's own name: <name>.bntx
+                            try:
+                                so = struct.unpack_from("<I", d, 0x18)[0] if False else d.find(b"_STR")
+                                if so > 0:
+                                    nl = struct.unpack_from("<H", d, so + 0x14)[0]
+                                    tn = d[so + 0x16:so + 0x16 + nl]
+                                    if tn and all(32 < c < 127 for c in tn): refs.add(tn.decode() + ".bntx")
+                            except struct.error:
+                                pass
+                    if refs and len(rel) < 2000000: rel.append((members, sorted(refs)))
+                    if i and i % 1000 == 0: print("    %d of %d packs (%.0f s)" % (i, len(order), time.time() - t0), flush=True)
+            # --- names: paths as written in the game's files
+            for q in cands:
+                for v in (q, q.lower(), q.lstrip("/")):
+                    hh = trinity_hash(v)
+                    if hh in known and hh not in names: names[hh] = v
+            # --- names from the pack names (the path of the pack's file with its slashes taken out). (.402) Only
+            # folder names that are certain help here - the folders of files already named, and first folders of
+            # paths that some pack name starts with: every word of the game's files made too many places to try
+            # (.401 named 893 packs; 7,700 with these)
+            if fd and known:
+                pl = [n[4:] if n.startswith("arc/") else n for n in fd["packs"]]
+                pl = [n[:-6] if n.endswith(".trpak") else n for n in pl]
+                starts = set()
+                for n in pl:
+                    for i in range(2, min(len(n), 40)): starts.add(n[:i])
+                vocab = set()
+                for q in cands:
+                    t = q.split("/")[0]
+                    if "/" in q and t in starts: vocab.add(t)
+                for v in names.values():
+                    for w in v.split("/")[:-1]:
+                        if len(w) >= 2: vocab.add(w)
+                del starts
+                if not hasattr(self, "_trin_split"): self._trin_split = {}
+                if fdp not in self._trin_split:
+                    print("  %s: turning pack names back into paths (%d folder names to start from) ..." % (label, len(vocab)), flush=True)
+                    self._trin_split[fdp] = trinity_split_names(pl, known, vocab, say=lambda m: print(m, flush=True), members=packmem)
+                for v in self._trin_split[fdp].values():
+                    hh = trinity_hash(v)
+                    if hh in known and hh not in names: names[hh] = v
+                # (.406) a last try for the packs left: folder names from the paths written in the game's files and
+                # program, kept only where they appear in one of those pack names
+                left = [n for n in pl if n not in self._trin_split[fdp] and trinity_hash(n) not in names]
+                if left and not getattr(self, "_trin_split2_" + str(len(pl)), False):
+                    setattr(self, "_trin_split2_" + str(len(pl)), True)
+                    subs = set()
+                    for n in left:
+                        for i in range(len(n)):
+                            for j in range(i + 2, min(len(n), i + 40) + 1): subs.add(n[i:j])
+                    v2 = set(vocab)
+                    for q in cands:
+                        for w in q.split("/"):
+                            if len(w) >= 2 and w in subs: v2.add(w)
+                    for v in names.values():
+                        for w in v.split("/")[:-1]:
+                            if w in subs: v2.add(w)
+                    del subs
+                    print("  %s: %d packs left - trying again with %d folder names ..." % (label, len(left), len(v2)), flush=True)
+                    more = trinity_split_names(left, known, v2, say=lambda m: print(m, flush=True), members=packmem)
+                    self._trin_split[fdp].update(more)
+                    for v in more.values():
+                        hh = trinity_hash(v)
+                        if hh in known and hh not in names: names[hh] = v
+            # files of one pack sit together: a name written in any of them is tried in the folders of the pack's
+            # files already named, and in the folders above those
+            for rnd in range(6):
+                before = len(names)
+                for members, refs in rel:
+                    dirs = set()
+                    for hsh in members:
+                        base = names.get(hsh)
+                        if not base: continue
+                        d = base.rsplit("/", 1)[0] if "/" in base else ""
+                        for _ in range(4):
+                            dirs.add(d)
+                            if not d: break
+                            d = d.rsplit("/", 1)[0] if "/" in d else ""
+                    if not dirs or all(h in names for h in members): continue
+                    for d in dirs:
+                        for q in refs:
+                            v = (d + "/" + q) if d else q
+                            hh = trinity_hash(v)
+                            if hh in known and hh not in names: names[hh] = v
+                if len(names) == before: break
+            # (.403) paths written relative to some folder of the game, not the file's own (poke_resource_table's
+            # pm0000/pm0000_00_00/pm0000_00_00.trmdl = ik_pokemon/data/...): tried below every folder already known
+            # to hold a folder or file of the path's first name
+            relp = set(q for _, refs in rel for q in refs if "/" in q) | set(q for q in cands if "/" in q)
+            for rnd in range(3):
+                before = len(names); idx = {}
+                for v in names.values():
+                    sg = v.split("/")
+                    for i in range(1, len(sg)):
+                        idx.setdefault(sg[i], set()).add("/".join(sg[:i]))
+                for q in relp:
+                    # (.407) every folder, in a fixed order (was: any 64 - which 64 changed from run to run, so a
+                    # scan could name a few hundred fewer files than the one before)
+                    for d in sorted(idx.get(q.split("/", 1)[0], ()))[:2000]:
+                        v = d + "/" + q; hh = trinity_hash(v)
+                        if hh in known and hh not in names: names[hh] = v
+                del idx
+                if len(names) == before: break
+            # (.406) files that come in sets: the other members of a set named after one already named
+            # (Game Freak's sort tables: <list>_initial_to_sort.dat + _initial_index.dat + _sort_table.dat)
+            for v in list(names.values()):
+                for a, alts in TRINITY_SIBLINGS:
+                    if a in v:
+                        for alt in alts:
+                            q = v.replace(a, alt); hh = trinity_hash(q)
+                            if hh in known and hh not in names: names[hh] = q
+            del rel, relp
+            nf = sum(pi[1] for pi in fd["pack_info"]) if fd else 0
+            named_here = len([x for x in known if x in names])
+            print("  %s: %d of %d files named (%.0f s)" % (label, named_here, len(known), time.time() - t0), flush=True)
+            # (.408) the names found, and how each was found, so two scans (or builds) can be compared
+            try:
+                lp = os.path.join(self.out_root, "_trinity_names_%s.txt" % re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_"))
+                # (.410) its own name: 'f' is data.trpfs itself, still needed to read the files (.408/.409 closed it)
+                with open(long_path(lp), "w", encoding="utf-8") as nf_:
+                    nf_.write("Files of %s named by ns2dig: path hash, path (%d of %d).\n" % (label, named_here, len(known)))
+                    for hh, v in sorted(((h, names[h]) for h in known if h in names), key=lambda x: x[1]):
+                        nf_.write("%016x\t%s\n" % (hh, v))
+            except OSError:
+                pass
+            info = {"_binary_format": "Trinity pack file (ONEPACK, data.trpfs)",
+                    "_note": "Pokémon Legends Z-A's game files: %d packs (.trpak, FlatBuffers) holding the files, each "
+                             "Oodle-compressed or stored, under the hash of its path. Pack names come from data.trpfd; file "
+                             "names from paths found written in the game's own files (FNV-1a 64 with Trinity's starting "
+                             "value). Opened as a folder: named files at their paths, the rest under _unnamed\\<pack>. "
+                             "OUR reading." % len(order),
+                    "_size": size, "packs": len(order), "files_in_descriptor": len(known), "named_files": named_here,
+                    "packs_named": sum(1 for x in phash if x in pname)}
+            if not fd: info["_warning"] = "data.trpfd wasn't found next to it, so the packs have no names"
+            if not oodle:
+                info["_warning"] = ("the files are Oodle-compressed: put oo2core_9_win64.dll (from Unreal Engine or a PC game) "
+                                    "next to ns2dig.py to read them; only the pack list is shown")
+                print("  %s: Oodle-compressed - put oo2core_9_win64.dll next to ns2dig.py to read the files" % label, flush=True)
+            info["pack_list_first_300"] = [{"pack": pname.get(phash[k], "%016x" % phash[k]), "bytes": ends[k] - poff[k]} for k in order[:300]]
+            self.entry(label, info)
+            self.count("Trinity pack files (opened as folders)")
+            self.labels.append(label)
+            if not oodle: return
+            # --- second pass: every file
+            t1 = time.time(); n_files = 0
+            for i, (k, pk) in enumerate(packs()):
+                pn = pname.get(phash[k], "%016x" % phash[k])
+                pn = pn[4:] if pn.startswith("arc/") else pn
+                try: fl = trpak_files(pk)
+                except Exception as ex:
+                    self.problem(label + "/_unnamed/" + pn, "pack: %s" % ex); continue
+                for hsh, comp, n, data in fl:
+                    nm = names.get(hsh)
+                    lab = label + "/" + (nm if nm else "_unnamed/%s/%016x" % (pn, hsh))
+                    self._unnamed_cur = not nm
+                    try: d = unpack(comp, n, data)
+                    except Exception as ex:
+                        self.problem(lab, "unpacking: %s" % ex); continue
+                    n_files += 1
+                    try: self.handle_blob(lab, d)
+                    except Exception as ex: self.problem(lab, str(ex))
+                if i and i % 1000 == 0: print("    %d of %d packs read (%.0f s)" % (i, len(order), time.time() - t1), flush=True)
+            self._unnamed_cur = False
+            print("  %s: %d files read (%.0f s)" % (label, n_files, time.time() - t1), flush=True)
+
+    def wwise_word_ids(self):
+        """(.401) {Wwise id: name} for the words found in the game's files and program (event and bank names)"""
+        if getattr(self, "_ww_word_ids", None) is not None and getattr(self, "_ww_word_n", -1) == len(self.ww_words):
+            return self._ww_word_ids
+        words = set(self.ww_words)
+        if not getattr(self, "_ww_nso_done", False):
+            self._ww_nso_done = True; self._ww_nso = set()
+            for p in getattr(self, "all_paths", []):
+                pp = p.replace(os.sep, "/").lower()
+                if "/exefs/" not in pp: continue
+                try:
+                    if os.path.getsize(p) > 512 * 1024 * 1024: continue
+                    with open(p, "rb") as f: b = f.read()
+                    if b[:4] != b"NSO0": continue
+                    for m in WW_TOKEN_RE.finditer(nso_plain(b)): self._ww_nso.add(m.group().decode("latin1"))
+                except Exception:
+                    pass
+        words |= self._ww_nso
+        ids = {}
+        for w in words:
+            for v in (w, "play_" + w):
+                h = wwise_id(v)
+                if h not in ids: ids[h] = v
+        self._ww_word_ids = ids; self._ww_word_n = len(self.ww_words)
+        return ids
+
+    def wwise_bank_summary(self, d, name=None):
+        """(.401) one bank -> (bank id, {source id: [event ids]}, [event ids])"""
+        bid = struct.unpack_from("<I", d, 12)[0] if d[:4] == b"BKHD" and len(d) >= 16 else None
+        evs = wwise_bank_events(d); src = {}
+        for link, sid, st, oid in wwise_bank_sources(d):
+            src.setdefault(sid, set()).update(evs.get(oid, ()))
+        allev = sorted({e for v in evs.values() for e in v})
+        return bid, src, allev
+
+    def handle_akpk(self, path, label):
+        """(.401) Wwise File Packager .pck (AKPK): opened as a folder - its banks and sounds, by Wwise id and language"""
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            langs, ents = read_akpk_index(f, size)
+            info = {"_binary_format": "Wwise file package (.pck, AKPK)",
+                    "_note": "Audiokinetic Wwise's File Packager: sound banks and sounds (.wem) packed together, each by its "
+                             "Wwise id and language. Opened as a folder: <language>\\<id>.bnk / .wem. A sound's id is its "
+                             "Wwise source id, which the banks use. OUR reading of the layout.",
+                    "_size": size, "languages": sorted(set(langs.values())),
+                    "banks": sum(1 for e in ents if e[0] == "bnk"), "sounds": sum(1 for e in ents if e[0] == "wem")}
+            # the banks (next to the package, and inside it) say which events play each sound: a sound's id in the
+            # package is its Wwise source id
+            names = self.wwise_word_ids(); srcmap = {}; bankname = {}
+            def add_bank(d, nm):
+                try: bid, src, _ = self.wwise_bank_summary(d)
+                except Exception: return
+                if bid is None: return
+                bn = nm or names.get(bid) or "#%d" % bid; bankname[bid] = bn
+                for sid, ev in src.items():
+                    e = srcmap.setdefault(sid, [set(), set()]); e[0].add(bn); e[1].update(ev)
+            folder = os.path.dirname(path)
+            try:
+                for fn in sorted(os.listdir(folder)):
+                    if fn.lower().endswith(".bnk") and os.path.getsize(os.path.join(folder, fn)) < 400 * 1024 * 1024:
+                        with open(os.path.join(folder, fn), "rb") as bf: add_bank(bf.read(), fn[:-4])
+            except OSError:
+                pass
+            for kind, i, lid, off, n in ents:
+                if kind == "bnk" and off + n <= size and n < 400 * 1024 * 1024:
+                    f.seek(off); add_bank(f.read(n), None)
+            info["banks_checked"] = len(bankname)
+            self.entry(label, info)
+            self.count("Wwise file packages (opened as folders)")
+            self.labels.append(label)
+            for kind, i, lid, off, n in sorted(ents, key=lambda e: e[3]):
+                nm = (bankname.get(i) if kind == "bnk" and i <= 0xFFFFFFFF else None)
+                nm = nm if nm and not nm.startswith("#") and "/" not in nm else "%d" % i
+                lab = "%s/%s/%s.%s" % (label, langs.get(lid, "%d" % lid), nm, kind)
+                if kind == "wem" and i in srcmap:
+                    bks, ev = srcmap[i]; evn = sorted(names.get(x, "#%d" % x) for x in ev)
+                    self.wem_info[lab] = {"wwise_source_id": i, "in_banks": sorted(bks),
+                                          "played_by_events": evn[:60] + (["... %d more" % (len(evn) - 60)] if len(evn) > 60 else []),
+                                          "_link_note": "From the banks: a sound's id in the package is its Wwise source id, "
+                                                        "which the banks' sound objects use; event names are words from the "
+                                                        "game's files whose Wwise id matches. OUR finding."}
+                if off + n > size: self.problem(lab, "outside the file"); continue
+                f.seek(off); d = f.read(n)
+                try: self.handle_blob(lab, d)
+                except Exception as ex: self.problem(lab, str(ex))
+
     def handle_pak(self, path, label):
         """Unreal .pak: list every file; files stored uncompressed are read like loose files (as a folder)"""
         size = os.path.getsize(path)
@@ -7559,6 +8695,18 @@ class Dumper:
                         label, info.get("exported_symbol_count", 0), info.get("imported_symbol_count", 0), len(info.get("strings", []))))
             except Exception as e:
                 self.problem(label, "NSO: %s" % e, head)
+            return
+        if head[:8] == b"ONEPACK\0":                         # (.401) Trinity data.trpfs
+            try:
+                self.handle_trpfs(path, label)
+            except Exception as e:
+                self.problem(label, "ONEPACK: %s" % e, head)
+            return
+        if head[:4] == b"AKPK":                                 # (.401) Wwise .pck
+            try:
+                self.handle_akpk(path, label)
+            except Exception as e:
+                self.problem(label, "AKPK: %s" % e, head)
             return
         if head[:4] == b"VZIP":
             try:
@@ -7643,7 +8791,7 @@ class Dumper:
         else:
             blob = None
             # models/animations can be big (a character's full move set): allow them more room than other files
-            limit = 400 * 1024 * 1024 if _ext(label) in ("bfres", "asb", "baev", "bars", "bntx", "bfsha") else 32 * 1024 * 1024   # (.397) bfsha: OoT's biggest are 40 MB
+            limit = 400 * 1024 * 1024 if _ext(label) in ("bfres", "asb", "baev", "bars", "bntx", "bfsha", "bnk", "trpfd", "trfmd", "bkup") else 32 * 1024 * 1024   # (.397) bfsha: OoT's biggest are 40 MB
             vt = "/voicetext/" in "/" + label.lower()        # VoiceText speech data: any name (many have no extension)
             if (_ext(label) in SPECIAL_EXTS or vt or kind == "text" or head[:3] == b"\xef\xbb\xbf") and os.path.getsize(path) > limit:
                 self.note_binary(label, kind + " (too large to read here: %d MB)" % (os.path.getsize(path) >> 20), None, head, zstd)
@@ -7910,7 +9058,7 @@ def main():
         root_dir = os.path.dirname(os.path.abspath(src))
         paths = [src]
     paths.sort()
-    print("Scanning %d files..." % len(paths))
+    print("ns2dig.py %s - scanning %d files..." % (NS2DIG_PY_BUILD, len(paths)))   # (.410) which script ran
     os.makedirs(out_root, exist_ok=True)
 
     d = Dumper(out_root)
@@ -7955,7 +9103,7 @@ def main():
         except OSError as ex:
             print("  (the list of Wwise sound files couldn't be written: %s)" % ex)
     if d.unnamed_kinds:                                       # (.390)
-        print("\nVZIP files still without a name, by type (%d; another %d are exact copies of named files):"
+        print("\nArchive files still without a name (VZIP / Trinity), by type (%d; another %d are exact copies of named files):"
               % (sum(d.unnamed_kinds.values()), getattr(d, "unnamed_copies", 0)))
         for kind, n in sorted(d.unnamed_kinds.items(), key=lambda kv: -kv[1])[:40]:
             print("  %-46s %d" % (_printable(kind), n))

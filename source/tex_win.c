@@ -18,7 +18,8 @@ void UiSkinWindow(HWND top);
 #include <wincodec.h>
 #include "nupfs.h"     // (.341) game files can be read straight from a .nup archive
 #include "vzip_core.h" // (.388) and from inside a VZIP archive (Star Fox data.zip)
-#include "nvn2_core.h" // (.388) Star Fox's headerless Switch 2 textures (*.nvn_gen2.raw)
+#include "nvn2_core.h"
+#include "dds_core.h"   // (.403) DDS and Pokémon Z-A TRTX textures // (.388) Star Fox's headerless Switch 2 textures (*.nvn_gen2.raw)
 
 // JPEG / PNG / GIF (e.g. Mario Kart World control\icon_<language>.dat) -> "NSDIGIMG" + width + height + RGBA, using
 // Windows' own picture decoder (WIC). NULL if it can't be decoded.
@@ -160,6 +161,20 @@ static unsigned char *TvLoadBytes(const wchar_t *path, const char *inner, size_t
         free(b);
         if (!m) { snprintf(err, errn, "%s wasn't found inside the archive.", inner); return NULL; }
         b = m; n = mn;
+    }
+    if (n > 0x10 && (!memcmp(b, "TRTX", 4) || !memcmp(b, "DDS ", 4))) {     // (.403) DDS / TRTX -> NSDIGIMG RGBA
+        int w = 0, h = 0;
+        unsigned char *img = DdsToRGBA(b, n, &w, &h, tdesc, tdn, err, errn);
+        free(b);
+        if (!img) return NULL;
+        unsigned char *o = (unsigned char *)malloc(16 + (size_t)w * h * 4);
+        if (!o) { free(img); snprintf(err, errn, "Out of memory."); return NULL; }
+        memcpy(o, "NSDIGIMG", 8);
+        o[8] = (unsigned char)w; o[9] = (unsigned char)(w >> 8); o[10] = o[11] = 0;
+        o[12] = (unsigned char)h; o[13] = (unsigned char)(h >> 8); o[14] = o[15] = 0;
+        memcpy(o + 16, img, (size_t)w * h * 4); free(img);
+        *outN = 16 + (size_t)w * h * 4;
+        return o;
     }
     if (n > 0x14 && (!memcmp(b, "TARB", 4) || !memcmp(b, "DFvN", 4))) {   // terrain tile layer / plain NVN texture -> square RGBA
         int side = 0; char e2[200] = "";

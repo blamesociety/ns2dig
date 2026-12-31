@@ -610,7 +610,7 @@ static int HkOpen(HkFile *h, const unsigned char *b, size_t n, size_t start) {
         if (fl & 8) { t->size = (int)HkVi(&r); HkVi(&r); }
         if (fl & 0x10) HkVi(&r);
         if (fl & 0x20) {
-            int nm = (int)HkVi(&r);
+            int nm = (int)(HkVi(&r) & 0xFFFF);              // (.405) high bits are flags (Pokémon Z-A .trcol: 0x20000 = none)
             for (int k = 0; k < nm; k++) {
                 int a1 = (int)HkVi(&r); int mf = (int)HkVi(&r); if (mf & 0x80) HkVi(&r);   // (an attribute index first)
                 int a3 = (int)HkVi(&r); int a4 = (int)HkVi(&r);
@@ -2640,28 +2640,40 @@ static int PhNavMeshAt(const HkFile *h, int ti, size_t base, PhSoup *S) {
     }
     return S->nt ? 1 : 0;
 }
+// (.405) an array field at 'addr' of type t -> first element, count: a relative array (i32 offset from the field, u32
+// count), or - in tagfiles written with 4-byte fields (Pokémon Z-A .trcol) - an index into the ITEM table
+static int PhArr(const HkFile *h, size_t addr, int t, size_t *a, uint32_t *cnt) {
+    if (addr + 4 > h->n) return 0;
+    if (t > 0 && HkSize(h, t) == 4) {
+        int it, c; size_t ad; uint32_t idx = VoxRd32(h->b + addr);
+        if (!idx) { *a = addr; *cnt = 0; return 1; }
+        if (!HkItemAt(h, idx, &it, &ad, &c)) return 0;
+        *a = ad; *cnt = (uint32_t)c; return 1;
+    }
+    if (addr + 8 > h->n) return 0;
+    *a = addr + (int32_t)VoxRd32(h->b + addr); *cnt = VoxRd32(h->b + addr + 4); return 1;
+}
 // hknpMeshShape at 'base' -> soup. returns 1 ok, 0 bad data, -1 out of memory
 static int PhMeshAt(const HkFile *h, int rti, size_t base, const float *X, PhSoup *S) {
     const unsigned char *b = h->b; size_t n = h->n;
-    int oV, tV, oInv, oTag, oGs, tGs, oPr, oVb, oSo;
+    int oV, tV, oInv, oTag, tTag = 0, oGs, tGs, oPr, tPr = 0, oVb, tVb = 0, oSo;
     if (!(HkMember(h, rti, "vertexConversionUtil", &oV, &tV) && HkMember(h, HkBody(h, tV), "bitScale16Inv", &oInv, NULL) &&
-          HkMember(h, rti, "shapeTagTable", &oTag, NULL) && HkMember(h, rti, "geometrySections", &oGs, &tGs))) return 0;
+          HkMember(h, rti, "shapeTagTable", &oTag, &tTag) && HkMember(h, rti, "geometrySections", &oGs, &tGs))) return 0;
     int gsub = h->T[HkBody(h, tGs)].subtype, gsz = HkSize(h, gsub);
-    if (gsz <= 0 || !HkMember(h, gsub, "primitives", &oPr, NULL) || !HkMember(h, gsub, "vertexBuffer", &oVb, NULL) ||
-        !HkMember(h, gsub, "sectionOffset", &oSo, NULL) || base + 160 > n) return 0;
+    if (gsz <= 0 || !HkMember(h, gsub, "primitives", &oPr, &tPr) || !HkMember(h, gsub, "vertexBuffer", &oVb, &tVb) ||
+        !HkMember(h, gsub, "sectionOffset", &oSo, NULL) || base + oV + oInv + 4 > n) return 0;
     float inv; memcpy(&inv, b + base + oV + oInv, 4);
-    int32_t toff = (int32_t)VoxRd32(b + base + oTag); uint32_t tcnt = VoxRd32(b + base + oTag + 4);
-    int32_t goff = (int32_t)VoxRd32(b + base + oGs); uint32_t gcnt = VoxRd32(b + base + oGs + 4);
-    size_t ta = base + oTag + toff, ga0 = base + oGs + goff;
+    size_t ta, ga0; uint32_t tcnt, gcnt;
+    if (!PhArr(h, base + oTag, tTag, &ta, &tcnt) || !PhArr(h, base + oGs, tGs, &ga0, &gcnt)) return 0;
     if (ta + (size_t)tcnt * 8 > n || ga0 + (size_t)gcnt * gsz > n) return 0;
     uint32_t tag = 0;
     for (uint32_t s = 0; s < gcnt; s++) {
         size_t ga = ga0 + (size_t)s * gsz;
         int32_t so[3] = { (int32_t)VoxRd32(b + ga + oSo), (int32_t)VoxRd32(b + ga + oSo + 4), (int32_t)VoxRd32(b + ga + oSo + 8) };
-        int32_t po = (int32_t)VoxRd32(b + ga + oPr); uint32_t pc = VoxRd32(b + ga + oPr + 4);
-        int32_t vo = (int32_t)VoxRd32(b + ga + oVb); uint32_t vc = VoxRd32(b + ga + oVb + 4);
-        if (ga + oPr + po + (size_t)pc * 4 > n || ga + oVb + vo + (size_t)vc > n) return 0;
-        const unsigned char *vb = b + ga + oVb + vo;
+        size_t pa, va; uint32_t pc, vc;
+        if (!PhArr(h, ga + oPr, tPr, &pa, &pc) || !PhArr(h, ga + oVb, tVb, &va, &vc)) return 0;
+        if (pa + (size_t)pc * 4 > n || va + (size_t)vc > n) return 0;
+        const unsigned char *vb = b + va;
         size_t sv = so[0] == 0x7FFFFFFF ? vc / 12 : vc / 6;
         if (!PhGrow(S, sv, (size_t)pc * 2)) return -1;
         size_t v0 = S->nv;
@@ -2673,7 +2685,7 @@ static int PhMeshAt(const HkFile *h, int rti, size_t base, const float *X, PhSou
         }
         size_t ve = S->nv;
         for (uint32_t k = 0; k < pc; k++) {
-            const unsigned char *q = b + ga + oPr + po + k * 4;
+            const unsigned char *q = b + pa + k * 4;
             uint32_t key = (s << 9) | (k << 1);
             while (tag + 1 < tcnt && VoxRd32(b + ta + (tag + 1) * 8) <= key) tag++;
             uint16_t m = 0xFFFF;
@@ -2740,9 +2752,10 @@ static int VoxLoadPhive(VoxPart *p, const VOXCHAR *path) {
     size_t n; unsigned char *b = VoxUnzstd(z, zn, &n);
     if (!b && zn >= 8 && ZSTD_getDictID_fromFrame(z, zn)) { free(z); snprintf(p->err, sizeof p->err, "This file needs the game's zstd dictionary (romfs\\Pack\\ZsDic.pack.zs), which wasn't found."); return 0; }
     free(z);
-    if (!b || n < 0x40 || memcmp(b, "Phive\0", 6)) { free(b); snprintf(p->err, sizeof p->err, "Not a Phive file."); return 0; }
-    int v2 = b[6] == 2;
-    size_t start = v2 ? VoxRd32(b + 0x0C + 8 * 4) : 0x30;
+    int plain = b && n >= 0x40 && !memcmp(b + 4, "TAG0", 4);   // (.405) a plain Havok tagfile (Pokémon Z-A .trcol)
+    if (!b || n < 0x40 || (memcmp(b, "Phive\0", 6) && !plain)) { free(b); snprintf(p->err, sizeof p->err, "Not a Phive file or Havok tagfile."); return 0; }
+    int v2 = !plain && b[6] == 2;
+    size_t start = plain ? 0 : v2 ? VoxRd32(b + 0x0C + 8 * 4) : 0x30;
     HkFile h;
     if (start >= n || !HkOpen(&h, b, n, start)) { HkFreeFile(&h); free(b); snprintf(p->err, sizeof p->err, "Couldn't read the Havok data in this file."); return 0; }
     int ok = 0; const char *why = "No collision mesh in this file.";
@@ -2771,10 +2784,14 @@ static int VoxLoadPhive(VoxPart *p, const VOXCHAR *path) {
         if (rti) snprintf(p->shapeType, sizeof p->shapeType, "%s", HkName(&h, rti));
         int r = rti ? PhShapeAt(&h, rti, base, NULL, &S) : 0, oG;
         p->sections = 1;
-        if (r > 0 && HkMember(&h, rti, "geometrySections", &oG, NULL) && base + oG + 8 <= n) p->sections = (int)VoxRd32(b + base + oG + 4);
+        int tG = 0; size_t gA; uint32_t gC;
+        if (r > 0 && HkMember(&h, rti, "geometrySections", &oG, &tG) && PhArr(&h, base + oG, tG, &gA, &gC)) p->sections = (int)gC;
         if (r < 0) why = "Out of memory.";
         else if (rti && !r) why = HkIsA(&h, rti, "hknpMeshShape") ? "The collision mesh's data doesn't fit in the file." : "This shape type isn't drawn yet.";
-        if (S.nt && rti) {
+        if (S.nt && rti && plain) {                   // (.405) no material table: one colour per shape tag (kind of surface)
+            tmat = (int *)malloc(S.nt * sizeof(int));
+            if (tmat) for (size_t t = 0; t < S.nt; t++) { char nm[40]; if (S.tag[t] == 0xFFFF) snprintf(nm, sizeof nm, "(no surface tag)"); else snprintf(nm, sizeof nm, "surface tag %u", S.tag[t]); tmat[t] = PhMat(p, nm); }
+        } else if (S.nt && rti) {
             // material table after the tagfile: (o1, size1) at 0x10 / 0x20 -> 16 bytes per material, two numbers
             uint32_t o1 = VoxRd32(b + 0x10), s1 = VoxRd32(b + 0x20); int nm = 0;
             for (uint32_t i = 0; i + 16 <= s1 && o1 + i + 16 <= n && nm < 254; i += 16, nm++)
@@ -3304,6 +3321,10 @@ static int VoxBuildTriMesh(const VoxPart *p, VoxMesh *m, const unsigned char *hi
         }
         free(rgbOf); free(have);
         m->nv = nv;
+        if (p->vBone) {                                   // (.415) skinned (Pokémon Z-A models): which part vertex each mesh vertex is, to re-pose it
+            m->src = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+            if (m->src) for (size_t i = 0; i < p->ntv; i++) { size_t o = map ? map[i] : i; if (o != 0xFFFFFFFFu) m->src[o] = (uint32_t)i; }
+        }
         #define VOX_MAPV(q) (map ? map[q] : (uint32_t)(q))
         if (p->ttex && p->tuv) {                          // placed models with textures: texture coordinates, triangles grouped
             m->uv = (float *)malloc((nv + 1) * 8); m->tmatOut = (uint16_t *)malloc((keep + 1) * 2); m->tkeyOut = (uint32_t *)malloc((keep + 1) * 4);
