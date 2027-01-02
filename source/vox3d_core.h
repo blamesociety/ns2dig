@@ -86,6 +86,7 @@ typedef struct {
     unsigned char *entRgb;       // per entry: R,G,B,have (DKB layer maps: the game's own average colour of a voxel material)
     struct { void *ptr[8]; size_t cap[8]; } lg;   // VoxLayerGrow's room per array (kept with the pointer it was for)
     uint16_t *tvm;               //   vertex (tvm) - DKB layer maps (surface-nets meshes of several voxel fields, placed in the world)
+    float fitLo[3], fitHi[3]; int fitOn;   // (.425) a scene: the box the view fits (the sky and far landscape left out), when fitOn
     char err[300];
 } VoxPart;
 

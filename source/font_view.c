@@ -229,15 +229,27 @@ static void FvSetSize(FV *v, int px) {
 
 static int FvLoad(FV *v, const wchar_t *dump, const char *inner) {
     HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    int ok = GfLoad(&v->gf, dump);
     const char *base = strrchr(inner, '/'); base = base ? base + 1 : inner;
+    int ok;
+    char innerK[700];                                            // (.430) the inner path in this loader's "kind/name" form
+    size_t dl_ = wcslen(dump);
+    if (TrIsOnepack(dump) || (dl_ > 4 && !_wcsicmp(dump + dl_ - 4, L".zip") && VzOpen(dump))) {               // a single font file inside a .trpfs / VZIP archive: read only that file
+        memset(&v->gf, 0, sizeof v->gf); v->gf.vz = 1; swprintf(v->gf.path, 1024, L"%ls", dump);
+        snprintf(v->gf.vzDir, sizeof v->gf.vzDir, "%.*s", base > inner ? (int)(base - inner - 1) : 0, inner);
+        v->gf.ok = ok = 1;
+        const char *ext = strrchr(base, '.'); ext = ext ? ext : "";
+        if (!_stricmp(ext, ".bffnt")) snprintf(innerK, sizeof innerK, "font/%s", base);
+        else if (!_stricmp(ext, ".bfcpx")) { snprintf(innerK, sizeof innerK, "fcpx/%s", base); }
+        else snprintf(innerK, sizeof innerK, "scft/%s", base);     // .bfotf / .bfttf / .otf / .ttf
+        inner = innerK;
+    } else ok = GfLoad(&v->gf, dump);
     snprintf(v->what, sizeof v->what, "%s", base);
     v->face = v->bmp = v->fcpx = -1;
     if (!strncmp(inner, "scft/", 5)) {
         v->mode = 0;
         for (int i = 0; i < v->gf.nface; i++) if (!strcmp(v->gf.face[i].file, base) && v->gf.face[i].mem) v->face = i;
         if (v->face < 0) {                  // not used by any combination: load it now
-            if (v->gf.loose) v->face = GfFace_(&v->gf, NULL, 0, base);
+            if (v->gf.loose || v->gf.vz) v->face = GfFace_(&v->gf, NULL, 0, base);
             else {
                 size_t n; unsigned char *a = ArcReadAll(dump, &n); if (a) a = ArcUnzstd(a, n, &n);
                 if (a) { v->face = GfFace_(&v->gf, a, n, base); free(a); }
@@ -248,8 +260,8 @@ static int FvLoad(FV *v, const wchar_t *dump, const char *inner) {
         v->mode = 1;
         for (int i = 0; i < v->gf.nbmp; i++) if (!strcmp(v->gf.bmpName[i], base)) v->bmp = i;
         if (v->bmp < 0 && v->gf.nbmp < 4) {
-            size_t n; unsigned char *a = v->gf.loose ? NULL : ArcReadAll(dump, &n); if (a) a = ArcUnzstd(a, n, &n);
-            if (a || v->gf.loose) {
+            size_t n; unsigned char *a = (v->gf.loose || v->gf.vz) ? NULL : ArcReadAll(dump, &n); if (a) a = ArcUnzstd(a, n, &n);
+            if (a || v->gf.loose || v->gf.vz) {
                 size_t fn; unsigned char *fb = GfMember(&v->gf, a, a ? n : 0, inner, &fn); char err[200];
                 if (fb && BffntParse(&v->gf.bmp[v->gf.nbmp], fb, fn, err, sizeof err)) { snprintf(v->gf.bmpName[v->gf.nbmp], 64, "%s", base); v->bmp = v->gf.nbmp++; }
                 else BffntFree(&v->gf.bmp[v->gf.nbmp]);

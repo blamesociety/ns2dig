@@ -99,7 +99,7 @@ const wchar_t *Vox3DBatchWhy(void) { return g_v3b.why; }   // (.340) why the las
 #define V3_TIMER_WALK 6
 #define V3_TIMER_HMAP 8           // Height map: its progress in the info box
 #define V3_TIMER_WATER 7          // moving water ripples: a redraw about 30 times a second while water is on screen
-enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL, V3_PNGALL, V3_HMAP, V3_FACE, V3_SCN, V3_SUBL, V3_STLBL, V3_STLIST };
+enum { V3_PROPS = 1986, V3_LANDMARKS = 1987, V3_HELPER = 1988, V3_CLOTHSIM = 1989, V3_CLOTH = 1990, V3_LOD = 2001, V3_CUT, V3_RESET, V3_EXPORT, V3_LIST, V3_ALL, V3_NONE, V3_INFO, V3_HELP, V3_CUTLBL, V3_MATLBL, V3_ANIM, V3_PLAY, V3_FRAME, V3_ANIMFILE, V3_ATTACH, V3_SPEED, V3_KEEP, V3_SORT, V3_FIND, V3_COLOUR, V3_OVERLAY, V3_TOPVIEW, V3_PNG, V3_PROBES, V3_CTLBTN, V3_COORD, V3_SOUNDS, V3_SAVEVIEW, V3_CSIZE, V3_CSIZELBL, V3_WALK, V3_WDET, V3_WDETLBL, V3_WCOLL, V3_WHGT, V3_WHGTLBL, V3_WJMP, V3_WJMPLBL, V3_WSPD, V3_WSPDLBL, V3_WRIP, V3_WRIPLBL, V3_WRSP, V3_WRSPLBL, V3_RES, V3_RESLBL, V3_WX, V3_WY, V3_WZ, V3_WXL, V3_WYL, V3_WZL, V3_PNGALL, V3_HMAP, V3_FACE, V3_SCN, V3_SUBL, V3_STLBL, V3_STLIST, V3_TRSND };
 
 /* placed objects of the MKW world (Banc\World_Game03 + World_Game03-Free), read once per dump and kept: */
 typedef struct { char nm[96]; float T[3], R[3], S[3]; unsigned char gridify, resident, sphere, prefab, isl; } V3Act;   // sphere: the PrimitiveType - 0 none / other (Cone, Camera...), 1 Sphere, 2 Cylinder(HighRes), 3 Cube; prefab: from a course placed whole (Rainbow Road)
@@ -107,6 +107,10 @@ typedef struct { wchar_t path[2400], file[96]; float T[3], ry; } V3Pref;   // a 
 // one record per object name: how many are placed in the whole world, its model's size, and what the last load did
 // with it (ent: the list entry it's drawn as; why: why it isn't) - the "objects near" list reports from this
 typedef struct { char nm[96]; int count; float rad; signed char model; int ci; char ent[64]; char why[72]; } V3Name;   // (ci: this load's model)
+#include <mmsystem.h>
+/* (.421) an animation's sound events (Pokémon Z-A .traef Audio/...), played as the clip plays */
+typedef struct { int16_t *pcm; int ch, rate; size_t frames; volatile LONG st; wchar_t path[1300]; char ent[16]; char lab[260]; } V3SndSrc;   // st: 0 to decode, 1 ready, 2 couldn't
+typedef struct { int frame; char name[96]; char sw[40]; int nc; int cand[8]; } V3SndEv;
 typedef struct {
     HWND csl, cslbl; float collWant; int collUser;    // the collectibles' size slider (1-100 x, log scale) and the size it's moving to
     HWND wnd, gl, info, lod, cut, cutlbl, reset, topb, pngb, pngAllb, hmapb, exportb, matlbl, list, all, none, help, animCb, play, frame, animFileCb, attachCb, clothCb;
@@ -186,7 +190,7 @@ typedef struct {
     HWND walkCb, collCb; int wColl, wFly, wOnGround; float wVy;
     int wStartPending, wTicksDone, wLiftKeep;   /* walk start: waiting for the ticks' rebuild; started at a save point */
     char (*wPreKeepName)[VOX_MATN]; unsigned char *wPreKeepHid; int wPreNkeep; char (*wPreKgName)[VOX_MATN]; unsigned char *wPreKgState; int wPreNkg;   /* the ticks before walking */
-    int walk, wCap; float wpos[3], wyaw, wpitch, wEye, wMetre, wSpeedMul; DWORD wLastT, wLastSpace; POINT wCentre;
+    int walk, wCap, wHadSave; float wpos[3], wyaw, wpitch, wEye, wMetre, wSpeedMul; DWORD wLastT, wLastSpace; POINT wCentre;
     // walking's streaming: the whole world at low resolution kept as a backdrop, the previous full-detail square while the
     // next one loads, the square's centre / size, the ground heights of the whole world, the "full detail" slider
     struct V3Snap { int ok, stride; GLuint vbo[2]; float *cpuV; uint32_t *cpuI; float centre[3]; GLsizei nidx;
@@ -240,7 +244,14 @@ typedef struct {
     int trAnim; wchar_t trOut[1024];
     uint16_t trNrmOf[512]; int trMi, trNrmUse;
     struct V3TrCm { char mat[64]; int nk[4]; float *fr[4], *val[4]; float last[4]; int baked; } trCm[8]; int nTrCm;   // (.417) the clip's .tracm: eye-shine moves (UVScaleOffset1) per material
-    char trEvt[700];                                         // (.417) the clip's .traef events, as text for the info box                         // (.417) colour texture slot -> its normal map's slot (0xFFFF none); the .trmtr's number                         // (.415) Pokémon Z-A model with a skeleton: its .tranm list (the scan's folder of this model)
+    char trEvt[700];                                         // (.417) the clip's .traef events, as text for the info box
+    char trScn[2400];                                        // (.422) a Trinity scene: what was read, for the info box
+    struct V3TrPut { float T[3], lo[3], hi[3]; size_t v0, v1, t0, t1; int mdl, scn; } *trPut; int ntrPut;   // (.435) a scene: every model placed - what, from which
+    char (*trMdl)[200]; int ntrMdl; char (*trScnF)[200]; int ntrScnF;                                          //   scene file, where, its vertices / triangles (What's this, Objects near here)
+    V3SndEv sEv[32]; int nSEv; V3SndSrc *sSrc; int nSSrc; HANDLE sndThr; volatile LONG sndStop; float sndLast;   // (.421) the clip's sound events and their sounds
+    HWAVEOUT vo[8]; WAVEHDR vh[8]; int voOn[8]; HWND trSndCb; wchar_t sndTsv[1100], sndSrcRoot[1100]; char trSnd[900];
+    struct V3TrVis { char shape[96]; int typ, nk, nb; unsigned short *fr; unsigned char *bits; unsigned char val; } trVis[64]; int nTrVis;   // (.419) the clip's show / hide tracks
+    unsigned char trHide[VOX_MAXMAT], trHideBind[VOX_MAXMAT]; unsigned short trSlotMat[512];   // (.419) hidden list entries now / in the bind pose; texture slot -> list entry                         // (.417) colour texture slot -> its normal map's slot (0xFFFF none); the .trmtr's number                         // (.415) Pokémon Z-A model with a skeleton: its .tranm list (the scan's folder of this model)
 } V3;
 static void V3StReset(V3 *v); static void V3StAdd(V3 *v, const char *obj, const char *mat, const float T[3], double m3); static void V3StBuild(V3 *v, VoxPart *p);
 static int V3ColKeys(V3 *v, const char *actor, const char *keys[8], char desc[8][400]);
@@ -351,7 +362,7 @@ static double V3TexBright(const unsigned char *px, int w, int h) {
    towards BaseColorLayer1..4 by the layer mask's R, G, B, A, times the albedo (both in linear light), then to sRGB;
    alpha = the albedo's (plants' leaf cards). OUR reading of the shader's idea - lighting, normal maps, specular, rim
    and shadow colours are left out. ("trmat:<n>@<material>": '|' and '#' mean other things to the texture jobs) */
-static char g_trMtr[64][1024]; static int g_nTrMtr;
+static char g_trMtr[4096][512]; static int g_nTrMtr;   // (.422: 4096 - a scene's models each have one)
 static char g_trArch[2100];
 static unsigned char *V3TrReadBntx(const char *inner, int *w, int *h) {
     wchar_t arch[2100]; MultiByteToWideChar(CP_UTF8, 0, g_trArch, -1, arch, 2100);
@@ -385,7 +396,9 @@ static float V3TrWrap(float x, int mode) {   // (.414) a sampler's wrap: 6 mirro
    The BC5 map holds x and y; z = sqrt(1 - x^2 - y^2). NormalHeight scales x and y.
    so1: the eye shine's UVScaleOffset1 now (an animation's .tracm moves it), or NULL for the material's own. */
 static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, const float *so1In) {
-    int mi = atoi(spec); const char *bar = strchr(spec, '@');   // ('@': '|' and '#' mean other things to the texture jobs)
+    int mi = atoi(spec);
+    char specB[300]; snprintf(specB, sizeof specB, "%s", spec); { char *br = strstr(specB, " ["); if (br) *br = 0; } spec = specB;   // (.419) "name [shape]": the material's own name
+    const char *bar = strchr(spec, '@');   // ('@': '|' and '#' mean other things to the texture jobs)
     if (!bar || mi < 0 || mi >= g_nTrMtr) return NULL;
     const char *mtr = g_trMtr[mi], *want = bar + 1;
     wchar_t arch[2100]; MultiByteToWideChar(CP_UTF8, 0, g_trArch, -1, arch, 2100);
@@ -396,6 +409,8 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
     float so[4] = { 1, 1, 0, 0 }; int sA = 0, sM = 0, wA[2] = { 0, 0 }, wM[2] = { 0, 0 };
     char aoP[1024] = ""; int sO = 0, wO[2] = { 0, 0 }, aoOn = 0; float aoStr = 1;
     char nrP[1024] = "", hlP[1024] = ""; int sN = 0, wN[2] = { 0, 0 }, nOn = 1, nSo = 0, sH = 0, wH[2] = { 0, 0 }, hlOn = 0; float soN[4] = { 1, 1, 0, 0 }, nH = 1;   // (.417) normal map; eye shine
+    char albH[1024] = ""; int sHo = 0, wHo[2] = { 0, 0 };   // (.436) IkHologram…: its picture is AlbedoColorMap
+    char alb1[1024] = "", pckP[1024] = ""; int s1 = 0, w1[2] = { 0, 0 }, sP = 0, wP[2] = { 0, 0 }, hasHi = 0, hasLo = 0; float hiC[3] = { 1, 1, 1 }, loC[3] = { 0, 0, 0 };   // (.427) BuildingTilingColorAdjust
     float so1[4] = { 1, 1, 0, 0 }, c1[2] = { 0.5f, 0.5f }, em5[3] = { 1, 1, 1 };   // (.415) ambient occlusion: OcclusionMap x OcclusionStrength, where the shader's EnableAOMap is True   // (.414) UVScaleOffset; samplers' wrap U, V
     for (uint32_t m = 0; m < nm && !found; m++) {
         size_t mt = mv + 4 * m; if (mt + 4 > n) break; mt += TrU32(b + mt);
@@ -412,6 +427,9 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
             size_t a2 = TrFld(b, n, t, 2); int smp = a2 && a2 + 4 <= n ? (int)TrU32(b + a2) : 0;   // (.414) which sampler
             if (!strcmp(sn, "BaseColorMap")) { V3TrJoin(mtr, pth, alb, sizeof alb); sA = smp; }
             else if (!strcmp(sn, "LayerMaskMap")) { V3TrJoin(mtr, pth, lym, sizeof lym); sM = smp; }
+            else if (!strcmp(sn, "BaseColorMap1")) { V3TrJoin(mtr, pth, alb1, sizeof alb1); s1 = smp; }   // (.427)
+            else if (!strcmp(sn, "PackedMap")) { V3TrJoin(mtr, pth, pckP, sizeof pckP); sP = smp; }        // (.428)
+            else if (!strcmp(sn, "AlbedoColorMap")) { V3TrJoin(mtr, pth, albH, sizeof albH); sHo = smp; }  // (.436)
             else if (!strcmp(sn, "OcclusionMap")) { V3TrJoin(mtr, pth, aoP, sizeof aoP); sO = smp; }   // (.415)
             else if (!strcmp(sn, "NormalMap")) { V3TrJoin(mtr, pth, nrP, sizeof nrP); sN = smp; }      // (.417)
             else if (!strcmp(sn, "HighlightMaskMap")) { V3TrJoin(mtr, pth, hlP, sizeof hlP); sH = smp; }
@@ -428,6 +446,8 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
             if (!strcmp(pn, "UVScaleOffset1") && a1 + 16 <= n) memcpy(so1, b + a1, 16);
             if (!strcmp(pn, "UVCenter1")) memcpy(c1, b + a1, 8);
             if (!strcmp(pn, "EmissionColorLayer5")) memcpy(em5, c, 12);
+            if (!strcmp(pn, "HiColor")) { memcpy(hiC, c, 12); hasHi = 1; }        // (.427)
+            if (!strcmp(pn, "LowColor")) { memcpy(loC, c, 12); hasLo = 1; }
             if (!strcmp(pn, "BaseColor")) memcpy(base, c, 12);
             else if (!strncmp(pn, "BaseColorLayer", 14) && pn[14] >= '1' && pn[14] <= '4' && !pn[15]) { int L = pn[14] - '1'; memcpy(lay[L], c, 12); hasL[L] = 1; }
         }
@@ -457,6 +477,9 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
             size_t a9 = TrFld(b, n, t, 9), a10 = TrFld(b, n, t, 10);
             int wu = a9 && a9 + 4 <= n ? (int)TrU32(b + a9) : 0, wv = a10 && a10 + 4 <= n ? (int)TrU32(b + a10) : 0;
             if ((int)k == sA) { wA[0] = wu; wA[1] = wv; }
+            if ((int)k == s1) { w1[0] = wu; w1[1] = wv; }
+            if ((int)k == sP) { wP[0] = wu; wP[1] = wv; }
+            if ((int)k == sHo) { wHo[0] = wu; wHo[1] = wv; }
             if ((int)k == sM) { wM[0] = wu; wM[1] = wv; }
             if ((int)k == sO) { wO[0] = wu; wO[1] = wv; }
             if ((int)k == sN) { wN[0] = wu; wN[1] = wv; }
@@ -465,6 +488,19 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
     }
     free(b);
     if (!found) return NULL;
+    /* (.427) Lumiose's special buildings (BuildingTilingColorAdjust - the tenant building, the gate building, Quasar,
+       the Pokémon Centre's inside, the station platform) have no BaseColorMap: their colour is BaseColorMap1 - a grey
+       image (…_ggg) - taken between LowColor (black) and HiColor (white) where the material gives them, else as it is.
+       OUR reading; the shader's tiling detail (PackedMap at Tiling, on the second UV set) is left out. */
+    int grad = 0;
+    if (!alb[0] && alb1[0]) { snprintf(alb, sizeof alb, "%s", alb1); sA = s1; wA[0] = w1[0]; wA[1] = w1[1]; grad = hasHi || hasLo; }
+    /* (.428) with no BaseColorMap1 either (the south station's platform, its edge and its glass canopy), the grey is the
+       PackedMap's red (…_grm: grey, roughness, metal - OUR reading of the name) */
+    else if (!alb[0] && pckP[0] && (hasHi || hasLo)) { snprintf(alb, sizeof alb, "%s", pckP); sA = sP; wA[0] = wP[0]; wA[1] = wP[1]; grad = 1; }
+    /* (.436) the shop holograms (IkHologramOpaque - the boutiques' bag and T-shirt signs, the Pokémon Centre's sign) have no
+       BaseColorMap: their picture is AlbedoColorMap (t1_b_boutique_items3_alb...). Drawn as that picture, solid - the game's
+       hologram look (scan lines, dither pattern, outline, glow) is left out. OUR reading. */
+    else if (!alb[0] && albH[0]) { snprintf(alb, sizeof alb, "%s", albH); sA = sHo; wA[0] = wHo[0]; wA[1] = wHo[1]; }
     if (!(so[0] > 0.01f && so[0] < 16) || !(so[1] > 0.01f && so[1] < 16)) { so[0] = so[1] = 1; }
     if (!(so[2] > -64 && so[2] < 64)) so[2] = 0;
     if (!(so[3] > -64 && so[3] < 64)) so[3] = 0;
@@ -514,7 +550,9 @@ static unsigned char *V3TrBakeMatEx(const char *spec, int *w, int *h, int mode, 
             for (int L = 0; L < 4; L++) if (hasL[L]) { float t = q[L] / 255.0f; for (int k = 0; k < 3; k++) c[k] = c[k] * (1 - t) + lay[L][k] * t; } }
         if (A) { int ix = (int)(V3TrWrap(tu, wA[0]) * aw), iy = (int)(V3TrWrap(tt, wA[1]) * ah); if (ix >= aw) ix = aw - 1; if (iy >= ah) iy = ah - 1;
             const unsigned char *q = A + ((size_t)iy * aw + ix) * 4;
-            for (int k = 0; k < 3; k++) c[k] *= V3TzLin(q[k] / 255.0f); al = q[3] / 255.0f; }
+            if (grad) { float t = q[0] / 255.0f;   /* (a mask: as stored) */ for (int k = 0; k < 3; k++) c[k] = loC[k] + (hiC[k] - loC[k]) * t; }   // (.427)
+            else for (int k = 0; k < 3; k++) c[k] *= V3TzLin(q[k] / 255.0f);
+            al = q[3] / 255.0f; }
         if (O) { int ix = (int)(V3TrWrap(tu, wO[0]) * ow), iy = (int)(V3TrWrap(tt, wO[1]) * oh); if (ix >= ow) ix = ow - 1; if (iy >= oh) iy = oh - 1;
             float ao = O[((size_t)iy * ow + ix) * 4] / 255.0f, f = 1 - aoStr * (1 - ao); if (f < 0) f = 0;   // (.415) OUR reading: red channel, linear
             for (int k = 0; k < 3; k++) c[k] *= f; }
@@ -3389,7 +3427,7 @@ static void V3LoadModelTextures(V3 *v) {
     if (ht) { for (unsigned i = 0; i < hn; i++) ht[i] = -1;
               for (int t = 0; t < v->ntex; t++) { unsigned h = V3KEYHASH(v->tex[t].key) & (hn - 1); while (ht[h] >= 0) h = (h + 1) & (hn - 1); ht[h] = t; } }
     for (int i = 0; i < v->nmtex; i++) {
-        int sz = v->mtexBig && v->mtexBig[i] ? (v->mtexBig[i] >= 2 ? 2048 : 256) : size;   // (.415: 3 = big and lit - Pokémon Z-A materials)   // (DKB voxel materials: tiled over the ground, so bigger)
+        int sz = v->mtexBig && v->mtexBig[i] ? (v->mtexBig[i] == 4 ? 128 : v->mtexBig[i] >= 2 ? 2048 : 256) : size;   // (.424: 4 = a big scene's many textures, 128)   // (.415: 3 = big and lit - Pokémon Z-A materials)   // (DKB voxel materials: tiled over the ground, so bigger)
         char key[200]; snprintf(key, sizeof key, "mdl|%d|%s", sz, v->mtexName[i]);
         int k = -1;
         if (ht) { unsigned h = V3KEYHASH(key) & (hn - 1); while (ht[h] >= 0) { if (!strcmp(v->tex[ht[h]].key, key)) { k = ht[h]; break; } h = (h + 1) & (hn - 1); } }
@@ -3768,6 +3806,10 @@ static int V3LoadTerrainGrid(V3 *v) {
    Bananas: BananamondInfoList\<level>.ss__BananamondInfoList (ObjId = a placed object, or the Id a reward link of another
    object points at - then that object's position); fossils: FossilList\Fossil<level>[Rare|RareSuper].ss__FossilList IdList. */
 static int V3IsDkbLayer(const V3 *v) { return !wcsncmp(v->geom, L"dkblayer:", 9); }
+/* (.431) Walk the city (Pokémon Legends Z-A, a Trinity scene): walked like a DKB layer - everything is loaded already, the
+   solid things are the shown triangles, no tiles. V3IsWalkWhole = the views walked that way. */
+static int V3IsTrScn(const V3 *v) { return !wcsncmp(v->geom, L"trscene:", 8); }
+static int V3IsWalkWhole(const V3 *v) { return V3IsDkbLayer(v) || V3IsTrScn(v); }
 /* The sublayer box (user 10:44): every sublayer in the game's order. The numbers: each layer's BananamondInfoList
    (InfoType Floor, FloorNum) and the game's English text (Mals USen: LayoutMsg/MapElevator "SL100 Lagoon Layer",
    HudEmerush "SL903 Sinkhole", Glossary/Level "Level_Name_Tower" ...); the order and the "DLC: " / "Boss: " labels are
@@ -6798,6 +6840,7 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
     size_t br = bn >= 4 ? TrU32(bb) : bn; uint32_t nbuf = 0;
     size_t bufv = TrVec(bb, bn, TrFld(bb, bn, br, 1), &nbuf);
     size_t cv = 0, ct = 0; float *V = NULL, *UV = NULL; signed char *NR = NULL; uint16_t *VM = NULL; uint32_t *I = NULL; uint16_t *M = NULL; size_t nv = 0, nt = 0;
+    unsigned char *VC = NULL; int anyC = 0;                  // (.423) vertex colours (used where a material says EnableVertexBaseColor)
     uint16_t *VB = NULL; float *VW = NULL; int anyW = 0;     // (.415) per vertex: 8 joints + 8 weights (joint numbers until the skeleton maps them to bones)
     int bad = 0;
     for (uint32_t s = 0; s < nsh && s < nbuf && !bad; s++) {
@@ -6809,7 +6852,7 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
         if (!nva) continue;
         size_t va = V3TrTab(b, n, vav, 0); uint32_t nat = 0, nsz = 0;
         size_t atv = TrVec(b, n, TrFld(b, n, va, 0), &nat), szv = TrVec(b, n, TrFld(b, n, va, 1), &nsz);
-        int pfmt = -1, poff = 0, stride = 0, ufmt = -1, uoff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0;
+        int pfmt = -1, poff = 0, stride = 0, ufmt = -1, uoff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0, cfmt = -1, coff = 0;
         for (uint32_t k = 0; k < nat; k++) {
             size_t at = V3TrTab(b, n, atv, k);
             size_t a1 = TrFld(b, n, at, 1), a3 = TrFld(b, n, at, 3), a4 = TrFld(b, n, at, 4);
@@ -6820,6 +6863,7 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
             else if (att == 2) { nfmt = fm; noff = of; }                         // (.412) normals
             else if (att == 7 && jfmt < 0) { jfmt = fm; joff = of; }            // (.415) joints: u8 x 4 (22)
             else if (att == 8 && wfmt < 0) { wfmt = fm; woff = of; }            // (.415) weights: unorm16 x 4 (39), unorm8 x 4 (20)
+            else if (att == 5 && cfmt < 0) { cfmt = fm; coff = of; }            // (.423) vertex colour: u8 x 4 (20)
         }
         if (nsz) { size_t z = V3TrTab(b, n, szv, 0); size_t z0 = TrFld(b, n, z, 0); stride = z0 && z0 + 4 <= n ? (int)TrU32(b + z0) : 0; }
         if ((pfmt != 51 && pfmt != 43) || stride <= 0) continue;
@@ -6836,7 +6880,8 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
             float *t2 = (float *)realloc(UV, cv * 8); if (t2) UV = t2; signed char *t3 = (signed char *)realloc(NR, cv * 4); if (t3) NR = t3;
             uint16_t *t4 = (uint16_t *)realloc(VM, cv * 2); if (t4) VM = t4;
             uint16_t *t5 = (uint16_t *)realloc(VB, cv * 16); if (t5) VB = t5; float *t6 = (float *)realloc(VW, cv * 32); if (t6) VW = t6;
-            if (!t || !t2 || !t3 || !t4 || !t5 || !t6) { bad = 2; break; } }
+            unsigned char *t7 = (unsigned char *)realloc(VC, cv * 4); if (t7) VC = t7;
+            if (!t || !t2 || !t3 || !t4 || !t5 || !t6 || !t7) { bad = 2; break; } }
         for (size_t k = 0; k < snv; k++) {
             const unsigned char *q = bb + vdat + k * stride + poff;
             if (pfmt == 51) memcpy(V + 3 * (nv + k), q, 12);
@@ -6853,6 +6898,11 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
             float L = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]); if (L < 1e-6f) { nn[0] = 0; nn[1] = 1; nn[2] = 0; L = 1; }
             for (int c = 0; c < 3; c++) NR[4 * (nv + k) + c] = (signed char)(nn[c] / L * 127); NR[4 * (nv + k) + 3] = 0; VM[nv + k] = 0;
             for (int c = 0; c < 8; c++) { VB[8 * (nv + k) + c] = 0xFFFF; VW[8 * (nv + k) + c] = 0; }
+            { unsigned char *vc = VC + 4 * (nv + k); vc[0] = vc[1] = vc[2] = 255; vc[3] = 0;          // (.423) (alpha 0: not applied yet)
+              if (cfmt == 20 && coff + 4 <= stride) { const unsigned char *cq = bb + vdat + k * stride + coff; vc[0] = cq[0]; vc[1] = cq[1]; vc[2] = cq[2]; anyC = 1; }
+              else if (cfmt == 54 && coff + 16 <= stride) {     // (.425) 4 x float32 (half of Lumiose's blocks: t1_b02, b03, b07...)
+                  float cf[4]; memcpy(cf, bb + vdat + k * stride + coff, 16);
+                  for (int c = 0; c < 3; c++) { float x = cf[c] != cf[c] ? 1 : cf[c] < 0 ? 0 : cf[c] > 1 ? 1 : cf[c]; vc[c] = (unsigned char)(x * 255 + 0.5f); } anyC = 1; } }
             if (jfmt == 22 && joff + 4 <= stride && (wfmt == 39 ? woff + 8 : woff + 4) <= stride && (wfmt == 39 || wfmt == 20)) {   // (.415)
                 const unsigned char *jq = bb + vdat + k * stride + joff, *wq = bb + vdat + k * stride + woff;
                 for (int c = 0; c < 4; c++) { float wt = wfmt == 39 ? (wq[2 * c] | (wq[2 * c + 1] << 8)) / 65535.0f : wq[c] / 255.0f;
@@ -6872,7 +6922,17 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
                 if (!mn[0]) snprintf(mn, sizeof mn, "material %u", m);
             }
             if ((uint64_t)first + cnt > icount) cnt = first < icount ? icount - first : 0;
+            // (.419) one list entry per mesh shape and material: an animation shows / hides whole mesh shapes, so a
+            // material used by two shapes gets a second entry, "name [shape]" (its textures are still the material's)
+            char sn[96] = ""; V3TrStr(b, n, TrFld(b, n, st, 0), sn, sizeof sn);
             int mat = PhMat(p, mn);
+            if (mat >= 0 && mat < 256 && p->shapeFull[mat][0] && strcmp(p->shapeFull[mat], sn)) {
+                char sh[64]; const char *q0 = sn; const char *us = strstr(sn, "_00_");       // pm0025_00_00_tongue_mesh_shape -> tongue
+                if (!strncmp(sn, "pm", 2) && us && strlen(us) > 4) { q0 = us + 4; if (strlen(q0) > 3 && q0[2] == '_') q0 += 3; }
+                snprintf(sh, sizeof sh, "%s", q0); char *ms = strstr(sh, "_mesh_shape"); if (ms) *ms = 0;
+                char mn2[VOX_MATN]; snprintf(mn2, sizeof mn2, "%.40s [%.20s]", mn, sh); mat = PhMat(p, mn2);
+            }
+            if (mat >= 0 && mat < 256 && !p->shapeFull[mat][0]) snprintf(p->shapeFull[mat], sizeof p->shapeFull[mat], "%s", sn);
             if (nt + cnt / 3 > ct) { ct = (nt + cnt / 3) * 2 + 1024; uint32_t *t = (uint32_t *)realloc(I, ct * 12); uint16_t *u = (uint16_t *)realloc(M, ct * 2); if (t) I = t; if (u) M = u; if (!t || !u) { bad = 2; break; } }
             for (uint32_t k = 0; k + 2 < cnt; k += 3) {
                 uint32_t x[3];
@@ -6887,9 +6947,10 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
         }
     }
     free(b); free(bb);
-    if (bad == 2 || !nt) { free(V); free(I); free(M); free(UV); free(NR); free(VM); free(VB); free(VW); snprintf(p->err, sizeof p->err, bad == 2 ? "Out of memory." : bad ? "The buffers don't fit the mesh description." : "No triangles found (no positions in a format OUR reader knows)."); return 0; }
+    if (bad == 2 || !nt) { free(V); free(I); free(M); free(UV); free(NR); free(VM); free(VB); free(VW); free(VC); snprintf(p->err, sizeof p->err, bad == 2 ? "Out of memory." : bad ? "The buffers don't fit the mesh description." : "No triangles found (no positions in a format OUR reader knows)."); return 0; }
     p->tv = V; p->ti = I; p->tmat = M; p->ntv = nv; p->nti = nt; p->solid = nt;
     p->tuv = UV; p->tn = NR; p->tvm = VM; p->tShared = 1;          // (.412) shared vertices with normals and texture coordinates
+    if (anyC) p->tvc = VC; else free(VC);
     snprintf(p->shapeType, sizeof p->shapeType, "Trinity model (Pokémon Legends Z-A): %u mesh shapes, %u triangles, %u vertices, %d materials - OUR reading",
              (unsigned)nsh, (unsigned)nt, (unsigned)nv, p->nmat);
     if (anyW && VB && VW) { p->vBone = VB; p->vW = VW; if (!V3TrLoadSkel(p, arch, inner)) { free(p->vBone); free(p->vW); p->vBone = NULL; p->vW = NULL; } }
@@ -6897,6 +6958,38 @@ static int VoxLoadTrMesh(VoxPart *p, const wchar_t *arch, const wchar_t *innerW)
     return 1;
 }
 
+/* (.423) what a .trmtr says about each material that the drawing needs: the "Shadow" shader (a shape only for casting
+   shadows - Lumiose's trees have three crossed cards, the buildings a box; never drawn, OUR reading) and
+   EnableVertexBaseColor (the colour texture times the vertex colours - Lumiose's roofs and walls: green, blue, red) */
+typedef struct { char nm[64]; unsigned char shadow, vtx; } V3TrMatF;
+static int V3TrMatFlags(const wchar_t *arch, const char *mtr, V3TrMatF *out, int cap) {
+    size_t n = 0; char er[200]; unsigned char *b = VzReadMember(arch, mtr, &n, er, sizeof er); if (!b) return 0;
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t nm = 0; size_t mv = TrVec(b, n, TrFld(b, n, r, 1), &nm); int k = 0;
+    for (uint32_t i = 0; i < nm && k < cap; i++) {
+        size_t t = V3TrTab(b, n, mv, i); V3TrMatF *F = &out[k++]; memset(F, 0, sizeof *F);
+        V3TrStr(b, n, TrFld(b, n, t, 0), F->nm, sizeof F->nm);
+        uint32_t ns = 0; size_t sv = TrVec(b, n, TrFld(b, n, t, 1), &ns);
+        for (uint32_t j = 0; j < ns; j++) {
+            size_t st = V3TrTab(b, n, sv, j); char sn[64]; V3TrStr(b, n, TrFld(b, n, st, 0), sn, sizeof sn);
+            if (!strcmp(sn, "Shadow")) F->shadow = 1;
+            if (!strcmp(sn, "Decal")) F->shadow = 2;   // (.427) a ground decal (the stain at each street lamp's foot): see-through in the game, a white box here - left out
+            uint32_t no = 0; size_t ov = TrVec(b, n, TrFld(b, n, st, 1), &no);
+            for (uint32_t q = 0; q < no; q++) { size_t ot = V3TrTab(b, n, ov, q); char on[64], ovl[32];
+                V3TrStr(b, n, TrFld(b, n, ot, 0), on, sizeof on); V3TrStr(b, n, TrFld(b, n, ot, 1), ovl, sizeof ovl);
+                if (!strcmp(on, "EnableVertexBaseColor") && !strcmp(ovl, "True")) F->vtx = 1; }
+        }
+        /* (.438) a hologram's outline shell (…holo_outline - the Pokémon Centre's: a slightly bigger copy round each item,
+           cyan): in the game an inside-out shell that only shows as a thin rim; drawn here it covered the item (the red and
+           white Poké Ball looked like a cyan blob) - left out, counted. OUR reading of the name. */
+        { size_t L = strlen(F->nm); if (!F->shadow && L > 8 && !strcmp(F->nm + L - 8, "_outline") && strstr(F->nm, "holo")) F->shadow = 3; }
+    }
+    free(b); return k;
+}
+static const V3TrMatF *V3TrMatFind(const V3TrMatF *F, int nf, const char *matName) {   // (a list entry "name [shape]" is the material "name")
+    char nm[VOX_MATN]; snprintf(nm, sizeof nm, "%s", matName); char *br = strstr(nm, " ["); if (br) *br = 0;
+    for (int i = 0; i < nf; i++) if (!strcmp(F[i].nm, nm)) return &F[i];
+    return NULL;
+}
 // (.412) a Trinity model's textures: its .trmtr (the mesh's name without _lodN), one baked texture per material
 static void V3TrTextures(V3 *v) {
     VoxPart *p = &v->part;
@@ -6908,7 +7001,7 @@ static void V3TrTextures(V3 *v) {
     strncat(inner, ".trmtr", sizeof inner - strlen(inner) - 1);
     WideCharToMultiByte(CP_UTF8, 0, v->dir, -1, g_trArch, sizeof g_trArch, NULL, NULL);
     int mi = -1; for (int i = 0; i < g_nTrMtr; i++) if (!strcmp(g_trMtr[i], inner)) mi = i;
-    if (mi < 0) { mi = g_nTrMtr < 64 ? g_nTrMtr++ : 63; snprintf(g_trMtr[mi], sizeof g_trMtr[mi], "%s", inner); }
+    if (mi < 0) { mi = g_nTrMtr < 4096 ? g_nTrMtr++ : 4095; snprintf(g_trMtr[mi], sizeof g_trMtr[mi], "%s", inner); }
     if (!p->ttex) p->ttex = (uint16_t *)malloc((p->nti + 1) * 2);
     if (!p->ttex || !p->tuv) return;
     uint16_t slot[VOX_MAXMAT]; for (int m = 0; m < VOX_MAXMAT; m++) slot[m] = 0xFFFF;
@@ -6918,11 +7011,19 @@ static void V3TrTextures(V3 *v) {
         char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", mi, p->matName[m]);
         slot[m] = V3TexSlotName(v, nm); if (slot[m] != 0xFFFF) v->mtexBig[slot[m]] = 3;   // (.415: 2 meant "sky: unlit" to the drawing - .412-.414 models were drawn flat)
     }
+    for (int i = 0; i < 512; i++) v->trSlotMat[i] = 0xFFFF;
+    for (int m = 0; m < p->nmat; m++) if (slot[m] != 0xFFFF && slot[m] < 512) v->trSlotMat[slot[m]] = (unsigned short)m;   // (.419)
     for (int m = 0; m < p->nmat; m++) if (slot[m] != 0xFFFF && slot[m] < 512) {   // (.417) normal maps: their own slots, after the colours
         char nm[128]; snprintf(nm, sizeof nm, "trnrm:%d@%.110s", mi, p->matName[m]);
         uint16_t ns = V3TexSlotName(v, nm); if (ns != 0xFFFF) { v->mtexBig[ns] = 3; v->trNrmOf[slot[m]] = ns; }
     }
     for (size_t t = 0; t < p->nti; t++) p->ttex[t] = p->tmat[t] < VOX_MAXMAT ? slot[p->tmat[t]] : 0xFFFF;
+    {   // (.423) shadow-only shapes start hidden; vertex colours where the material uses them
+        static V3TrMatF F[512]; int nf = V3TrMatFlags(v->dir, inner, F, 512);
+        for (int m = 0; m < p->nmat && m < VOX_MAXMAT; m++) { const V3TrMatF *f = V3TrMatFind(F, nf, p->matName[m]); if (f && f->shadow) p->startHidden[m] = 1; }
+        if (p->tvc) for (size_t t = 0; t < p->nti; t++) { const V3TrMatF *f = p->tmat[t] < p->nmat ? V3TrMatFind(F, nf, p->matName[p->tmat[t]]) : NULL;
+            if (f && f->vtx) for (int c = 0; c < 3; c++) p->tvc[p->ti[t * 3 + c] * 4 + 3] = 1; }
+    }
     V3LoadModelTextures(v);
     int got = 0;
     for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (p->ttex[t] >= v->nmtex || v->mtexTex[p->ttex[t]] < 0)) p->ttex[t] = 0xFFFF;   // (not found: plain colour)
@@ -6934,6 +7035,413 @@ static void V3TrTextures(V3 *v) {
     snprintf(p->shapeType + sl, sizeof p->shapeType - sl, "; textures: %d of %d materials (from %s)", got, p->nmat, inner);
 }
 
+
+/* (.422) a Pokémon Legends Z-A scene (.trscn) in the 3D view (geom "trscene:<path inside data.trpfs>"). OUR reading
+   (checked on Lumiose City's scenes): root f0 name, f4 entries, f5 sub-scene files ("../X_/X.trscn" - the file is
+   X_/X_0.trscn). An entry: f0 its type, f1 its own data (a FlatBuffer of its own), f2 its child entries.
+     trinity_SceneObject: f0 name, f1 {f0 scale, f1 rotation (radians, R = Rz Ry Rx as the skeletons), f2 position};
+       its children are placed relative to it.
+     trinity_ObjectTemplate: f2 the template (.trsot), f5 a SceneObject (its place); the template's content is already
+       copied in as its children.
+     trinity_ModelComponent (f0 the .trmdl) on an object: the model at the object's place - or, with a
+     trinity_ModelInstancerComponent beside it (f0 a .trins: root f4 {f0 4 x 4 matrices, columns}), once per matrix.
+       The matrices are in the space the object sits in (its own position is the group's middle, not added).
+   Each model is read once and put at every place; textures as the single models' (baked per material), small. */
+#define V3_SCN_MAXV 24000000u                                  // vertices in all (past it, the rest aren't placed)
+#define V3_SCN_MAXF 2048                                       // (.424) scene files in all (a whole city: ~300)
+typedef struct { int mdl; float M[16]; int scn; } V3ScnPut;   // M: column-major 4 x 4; scn: the scene file that placed it (.435)
+typedef struct { V3ScnPut *put; int nput, cput; int *hash; int ndup; /* (.426) hash: a placement once (same model, same matrix) */ char (*mdl)[200]; int nmdl, cmdl; char (*scn)[200]; float (*scnT)[3]; int nscn; int nobj, nins, nmiss, nsubE, nrepl; char repl[300];
+                 char miss[400];
+                 struct V3ScnPend { char p[240], key[120], var[64], base[120]; float M[16]; int depth, done; } *pend; int npend, cpend;   // (.425) "_replace" sub-scenes, decided at the end
+                 int nused, nnf; char used[300], nf[300]; int curScn, nposed; } V3Scn;
+static void V3M4Mul(const float *A, const float *B, float *o) {          // o = A x B (column-major)
+    float r[16]; for (int c = 0; c < 4; c++) for (int rr = 0; rr < 4; rr++) { float x = 0; for (int k = 0; k < 4; k++) x += A[k * 4 + rr] * B[c * 4 + k]; r[c * 4 + rr] = x; }
+    memcpy(o, r, sizeof r);
+}
+static void V3M4Srt(const float *S, const float *R, const float *T, float *o) {   // scale, then Rz Ry Rx, then move
+    float cx = cosf(R[0]), sx = sinf(R[0]), cy = cosf(R[1]), sy = sinf(R[1]), cz = cosf(R[2]), sz = sinf(R[2]);
+    float m[9] = { cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,          // rows of Rz Ry Rx
+                   sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+                   -sy,     cy * sx,                cy * cx };
+    memset(o, 0, 64);
+    for (int c = 0; c < 3; c++) for (int r = 0; r < 3; r++) o[c * 4 + r] = m[r * 3 + c] * S[c];
+    o[12] = T[0]; o[13] = T[1]; o[14] = T[2]; o[15] = 1;
+}
+static int V3ScnModel(V3Scn *S, const char *path) {
+    for (int i = 0; i < S->nmdl; i++) if (!strcmp(S->mdl[i], path)) return i;
+    if (S->nmdl == S->cmdl) { int c = S->cmdl ? S->cmdl * 2 : 256; char (*n)[200] = (char (*)[200])realloc(S->mdl, (size_t)c * 200); if (!n) return -1; S->mdl = n; S->cmdl = c; }
+    snprintf(S->mdl[S->nmdl], 200, "%s", path); return S->nmdl++;
+}
+#define V3_SCN_HASH (1 << 22)
+static void V3ScnAdd(V3Scn *S, int mdl, const float *M) {
+    if (mdl < 0 || S->nput >= 2000000) return;
+    // (.426) the same model at the same place twice (a story version of a block lists the block's own models again
+    // beside the one it swaps - t1_b13_1_w_zone01_replace01 = t1_b13's four models): drawn once
+    uint32_t h = 0;
+    if (!S->hash) S->hash = (int *)malloc(V3_SCN_HASH * sizeof(int)), S->hash ? memset(S->hash, 0xFF, V3_SCN_HASH * sizeof(int)) : 0;
+    if (S->hash) {
+        h = (uint32_t)mdl * 2654435761u;
+        for (int k = 12; k < 15; k++) h = (h ^ (uint32_t)(int)lrintf(M[k] * 20)) * 16777619u;
+        for (uint32_t q = h & (V3_SCN_HASH - 1); S->hash[q] >= 0; q = (q + 1) & (V3_SCN_HASH - 1)) {
+            const V3ScnPut *o = &S->put[S->hash[q]]; if (o->mdl != mdl) continue;
+            int same = 1; for (int k = 0; k < 16 && same; k++) if (fabsf(o->M[k] - M[k]) > 0.01f) same = 0;
+            if (same) { S->ndup++; return; }
+        }
+    }
+    if (S->nput == S->cput) { int c = S->cput ? S->cput * 2 : 4096; V3ScnPut *n = (V3ScnPut *)realloc(S->put, (size_t)c * sizeof *n); if (!n) return; S->put = n; S->cput = c; }
+    S->put[S->nput].mdl = mdl; memcpy(S->put[S->nput].M, M, 64); S->put[S->nput].scn = S->curScn;
+    if (S->hash) { uint32_t q = h & (V3_SCN_HASH - 1); while (S->hash[q] >= 0) q = (q + 1) & (V3_SCN_HASH - 1); S->hash[q] = S->nput; }
+    S->nput++;
+}
+// an entry's own data: (start, length) of its f1 bytes
+static size_t V3ScnData(const unsigned char *b, size_t n, size_t e, size_t *len) {
+    uint32_t c = 0; size_t v = TrVec(b, n, TrFld(b, n, e, 1), &c); *len = v && v + c <= n ? c : 0; return *len ? v : 0;
+}
+static void V3ScnObjSrt(const unsigned char *d, size_t dn, float *L) {   // a SceneObject's data -> its matrix
+    float Sc[3] = { 1, 1, 1 }, R[3] = { 0, 0, 0 }, T[3] = { 0, 0, 0 };
+    size_t r = dn >= 4 ? TrU32(d) : dn, f1 = TrFld(d, dn, r, 1);
+    if (f1 && f1 + 4 <= dn) {
+        size_t t = f1 + TrU32(d + f1), a = TrFld(d, dn, t, 0), bb = TrFld(d, dn, t, 1), c = TrFld(d, dn, t, 2);
+        if (a && a + 12 <= dn) memcpy(Sc, d + a, 12);
+        if (bb && bb + 12 <= dn) memcpy(R, d + bb, 12);
+        if (c && c + 12 <= dn) memcpy(T, d + c, 12);
+    }
+    V3M4Srt(Sc, R, T, L);
+}
+// "a/b/../c" -> "a/c"
+static void V3PathNorm(char *p) {
+    char out[600] = ""; size_t ol = 0; const char *s = p;
+    while (*s) {
+        const char *e = strchr(s, '/'); size_t L = e ? (size_t)(e - s) : strlen(s);
+        if (L == 2 && s[0] == '.' && s[1] == '.') { while (ol && out[ol - 1] != '/') ol--; if (ol) ol--; out[ol] = 0; }
+        else if (L && !(L == 1 && s[0] == '.')) { if (ol && ol + 1 < sizeof out) out[ol++] = '/'; if (ol + L < sizeof out) { memcpy(out + ol, s, L); ol += L; } out[ol] = 0; }
+        s += L; if (*s == '/') s++;
+    }
+    strcpy(p, out);
+}
+static int V3ScnFile(V3Scn *S, const wchar_t *arch, const char *inner, int depth, const float *M);
+static void V3ScnList(char *buf, size_t cap, const char *fn) {   // "a, b, c" (names without ".trscn"), while it fits
+    size_t rl = strlen(buf); if (rl < cap - 70) snprintf(buf + rl, cap - rl, "%s%.*s", rl ? ", " : "", (int)strcspn(fn, "."), fn);
+}
+static int V3ScnLoadPath(V3Scn *S, const wchar_t *arch, const char *p, int depth, const float *M) {   // X.trscn: X_0.trscn, else X.trscn
+    size_t L = strlen(p); char p0[620];
+    if (L > 6 && !strcmp(p + L - 6, ".trscn")) { snprintf(p0, sizeof p0, "%.*s_0.trscn", (int)(L - 6), p); if (V3ScnFile(S, arch, p0, depth, M)) return 1; }
+    return V3ScnFile(S, arch, p, depth, M);
+}
+static void V3ScnSub(V3Scn *S, const wchar_t *arch, const char *cur, const char *rel, int depth, const float *M) {
+    // a sub-scene: "../X_/X.trscn" from this file's folder; the file itself is X_/X_0.trscn
+    const char *sl = strrchr(cur, '/');
+    if (!rel[0] || !sl || !strncmp(cur, "_unnamed/", 9)) return;
+    char p[600]; snprintf(p, sizeof p, "%.*s/%s", (int)(sl - cur), cur, rel); V3PathNorm(p);
+    const char *fn = strrchr(rel, '/'); fn = fn ? fn + 1 : rel;
+    /* (.424/.425) "..._replace01" sub-scenes are versions of a place the game swaps in for a story step or a side quest
+       (Lumiose's field lists each block and its replacements side by side: drawing both doubles the buildings). They are
+       decided once the whole scene is read (V3ScnReplace) - OUR choice, from their names. */
+    const char *rp = strstr(fn, "_replace");
+    if (rp && S->npend < 4096) {
+        if (S->npend == S->cpend) { int c = S->cpend ? S->cpend * 2 : 64; void *q = realloc(S->pend, c * sizeof *S->pend); if (!q) return; S->pend = q; S->cpend = c; }
+        struct V3ScnPend *e = &S->pend[S->npend++]; memset(e, 0, sizeof *e);
+        snprintf(e->p, sizeof e->p, "%s", p); memcpy(e->M, M, 64); e->depth = depth + 1;
+        char nm[160]; snprintf(nm, sizeof nm, "%.*s", (int)strcspn(fn, "."), fn);
+        int x = (int)(rp - fn); const char *af = nm + x + 8; int nd = 0; while (isdigit((unsigned char)af[nd])) nd++;
+        if (nd) {                                                // X_replaceNN<rest>: versions NN of X<rest>
+            snprintf(e->key, sizeof e->key, "%.*s_replace%s", x, nm, af + nd); snprintf(e->var, sizeof e->var, "%.*s", nd, af);
+            snprintf(e->base, sizeof e->base, "%.*s%s", x, nm, af + nd);
+        } else if (af[0] == '_' && isdigit((unsigned char)af[1])) {   // X_replace_000<rest>: versions <rest> of one place, no plain one
+            int t = 1; while (isdigit((unsigned char)af[t])) t++;
+            snprintf(e->key, sizeof e->key, "%.*s_replace%.*s", x, nm, t, af); snprintf(e->var, sizeof e->var, "%s", af + t);
+        } else { snprintf(e->key, sizeof e->key, "%s", nm); e->var[0] = 0; e->done = 2; }   // not numbered (..._replace_allchrcol): left out
+        return;
+    }
+    if (!V3ScnLoadPath(S, arch, p, depth + 1, M)) { S->nnf++; V3ScnList(S->nf, sizeof S->nf, fn); }
+}
+/* (.425/.426) the "_replace" sub-scenes, after the rest: of each numbered set (X_replace01, X_replace02...; X_replace_000_sub1,
+   sub2...) the first by name is drawn, the others left out. They aren't instead of the plain scene: they add the pieces
+   the game swaps in - Lumiose's t1_bk14 has no ground under the Jaune square, its t1_bk14_replace01 adds it (the market
+   square), t1_bk03_replace01 the park of Wild Zone 1; where one repeats the plain scene's models they're drawn once
+   (V3ScnAdd). replace01 is the state from early in the game - OUR reading; the game picks by story progress. */
+static void V3ScnReplace(V3Scn *S, const wchar_t *arch) {
+    for (int from = 0; from < S->npend; ) {
+        int upto = S->npend;
+        for (int i = from; i < upto; i++) {
+            struct V3ScnPend *e = &S->pend[i]; if (e->done) continue;
+            int best = i;                                        // the first version of this place (same key)
+            for (int k = from; k < upto; k++) { struct V3ScnPend *o = &S->pend[k];
+                if (!o->done && k != i && !strcmp(o->key, e->key) && strcmp(o->var, S->pend[best].var) < 0) best = k; }
+            for (int k = from; k < upto; k++) { struct V3ScnPend *o = &S->pend[k];
+                if (!o->done && !strcmp(o->key, e->key)) o->done = k == best ? 1 : 2; }
+            struct V3ScnPend *u = &S->pend[best]; const char *fn = strrchr(u->p, '/'); fn = fn ? fn + 1 : u->p;
+            if (V3ScnLoadPath(S, arch, u->p, u->depth, u->M)) { S->nused++; V3ScnList(S->used, sizeof S->used, fn); }
+            else { S->nnf++; V3ScnList(S->nf, sizeof S->nf, fn); }
+        }
+        from = upto;                                             // (the versions drawn may list more)
+    }
+    for (int i = 0; i < S->npend; i++) if (S->pend[i].done == 2) {
+        const char *fn = strrchr(S->pend[i].p, '/'); fn = fn ? fn + 1 : S->pend[i].p;
+        int dup = 0; for (int k = 0; k < i; k++) if (S->pend[k].done == 2 && !strcmp(S->pend[k].p, S->pend[i].p)) dup = 1;
+        if (!dup) { S->nrepl++; V3ScnList(S->repl, sizeof S->repl, fn); }
+    }
+}
+static void V3ScnEntry(V3Scn *S, const wchar_t *arch, const char *cur, const unsigned char *b, size_t n, size_t e, const float *M, int depth, int fdepth) {
+    if (depth > 64) return;
+    char typ[64]; V3TrStr(b, n, TrFld(b, n, e, 0), typ, sizeof typ);
+    size_t dl = 0, d = V3ScnData(b, n, e, &dl);
+    float W[16]; memcpy(W, M, 64);
+    if (d && !strcmp(typ, "trinity_SceneObject")) { float L[16]; V3ScnObjSrt(b + d, dl, L); V3M4Mul(M, L, W); S->nobj++; }
+    else if (d && !strcmp(typ, "SubScene")) {                  // (placed where its parent is)
+        const unsigned char *q = b + d; size_t r = dl >= 4 ? TrU32(q) : dl; char rel[300]; V3TrStr(q, dl, TrFld(q, dl, r, 0), rel, sizeof rel);
+        S->nsubE++; V3ScnSub(S, arch, cur, rel, fdepth, M);
+    }
+    else if (d && !strcmp(typ, "trinity_ObjectTemplate")) {
+        const unsigned char *q = b + d; size_t r = dl >= 4 ? TrU32(q) : dl; uint32_t c = 0;
+        size_t v = TrVec(q, dl, TrFld(q, dl, r, 5), &c);
+        if (v && v + c <= dl) { float L[16]; V3ScnObjSrt(q + v, c, L); V3M4Mul(M, L, W); }
+        S->nobj++;
+    }
+    uint32_t nk = 0; size_t kv = TrVec(b, n, TrFld(b, n, e, 2), &nk);
+    char mdl[200] = "", ins[300] = "";
+    for (uint32_t k = 0; k < nk; k++) {                          // its components: a model, instance places
+        size_t c = V3TrTab(b, n, kv, k); char ct[64]; V3TrStr(b, n, TrFld(b, n, c, 0), ct, sizeof ct);
+        int isM = !strcmp(ct, "trinity_ModelComponent"), isI = !strcmp(ct, "trinity_ModelInstancerComponent");
+        if (!isM && !isI) continue;
+        size_t cl = 0, cd = V3ScnData(b, n, c, &cl); if (!cd) continue;
+        const unsigned char *q = b + cd; size_t r = cl >= 4 ? TrU32(q) : cl;
+        V3TrStr(q, cl, TrFld(q, cl, r, 0), isM ? mdl : ins, isM ? sizeof mdl : sizeof ins);
+    }
+    if (mdl[0]) {
+        int mi = V3ScnModel(S, mdl);
+        if (ins[0]) {
+            size_t tn = 0; char er[200]; unsigned char *tb = VzReadMember(arch, ins, &tn, er, sizeof er);
+            if (tb) {
+                size_t r = tn >= 4 ? TrU32(tb) : tn, f4 = TrFld(tb, tn, r, 4);
+                if (f4 && f4 + 4 <= tn) {
+                    size_t t4 = f4 + TrU32(tb + f4); uint32_t c = 0; size_t mv = TrVec(tb, tn, TrFld(tb, tn, t4, 0), &c);
+                    for (uint32_t k = 0; mv && k + 64 <= c && mv + k + 64 <= tn; k += 64) { float I[16], P[16]; memcpy(I, tb + mv + k, 64); V3M4Mul(M, I, P); V3ScnAdd(S, mi, P); S->nins++; }
+                }
+                free(tb);
+            }
+        } else V3ScnAdd(S, mi, W);
+    }
+    for (uint32_t k = 0; k < nk; k++) V3ScnEntry(S, arch, cur, b, n, V3TrTab(b, n, kv, k), W, depth + 1, fdepth);
+}
+static int V3ScnFile(V3Scn *S, const wchar_t *arch, const char *inner, int depth, const float *M) {
+    if (depth > 8 || S->nscn >= V3_SCN_MAXF) return 1;
+    for (int i = 0; i < S->nscn; i++)                          // (the same file at the same place: once)
+        if (!strcmp(S->scn[i], inner) && fabsf(S->scnT[i][0] - M[12]) < 0.01f && fabsf(S->scnT[i][1] - M[13]) < 0.01f && fabsf(S->scnT[i][2] - M[14]) < 0.01f) return 1;
+    size_t n = 0; char er[200]; unsigned char *b = VzReadMember(arch, inner, &n, er, sizeof er);
+    if (!b) return 0;
+    snprintf(S->scn[S->nscn], 200, "%s", inner); S->scnT[S->nscn][0] = M[12]; S->scnT[S->nscn][1] = M[13]; S->scnT[S->nscn][2] = M[14]; S->nscn++;
+    int oldScn = S->curScn; S->curScn = S->nscn - 1;            // (.435: the models placed from here say so)
+    size_t r = n >= 4 ? TrU32(b) : n; uint32_t ne = 0, ns = 0;
+    size_t ev = TrVec(b, n, TrFld(b, n, r, 4), &ne), sv = TrVec(b, n, TrFld(b, n, r, 5), &ns);
+    int had = S->nsubE;
+    for (uint32_t k = 0; k < ne; k++) V3ScnEntry(S, arch, inner, b, n, V3TrTab(b, n, ev, k), M, 0, depth);
+    if (S->nsubE == had)                                         // (no SubScene entries: the file's own list of them, f5)
+        for (uint32_t k = 0; k < ns; k++) { char rel[300]; V3TrStr(b, n, sv + 4 * k, rel, sizeof rel); V3ScnSub(S, arch, inner, rel, depth, M); }
+    S->curScn = oldScn;
+    free(b); return 1;
+}
+static int V3TrAnimLoad(const wchar_t *arch, const char *member, const VoxPart *p, BfSkelAnim *a, int *framesOut);
+static int V3TrLoadSkel(VoxPart *p, const wchar_t *arch, const char *meshInner);
+static int V3LoadTrScene(V3 *v) {
+    VoxPart *p = &v->part; memset(p, 0, sizeof *p);
+    p->isTriMesh = 1; p->scale[0] = p->scale[1] = p->scale[2] = 1;
+    char inner[600]; WideCharToMultiByte(CP_UTF8, 0, v->geom + 8, -1, inner, sizeof inner, NULL, NULL);
+    for (char *q = inner; *q; q++) if (*q == '\\') *q = '/';
+    V3Scn S; memset(&S, 0, sizeof S);
+    free(v->trPut); v->trPut = NULL; v->ntrPut = 0;   // (.435)
+    v->nmtex = 0; v->trNrmUse = 0; v->trScn[0] = 0; for (int i = 0; i < 512; i++) { v->trSlotMat[i] = 0xFFFF; v->trNrmOf[i] = 0xFFFF; }
+    S.scn = (char (*)[200])calloc(V3_SCN_MAXF, 200); S.scnT = (float (*)[3])calloc(V3_SCN_MAXF, sizeof(float[3]));
+    if (!S.scn || !S.scnT) { free(S.scn); free(S.scnT); snprintf(p->err, sizeof p->err, "Out of memory."); return 0; }
+    V3Stage(v, L"Reading the scene...", 20);
+    { float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; V3ScnFile(&S, v->dir, inner, 0, I); }
+    V3ScnReplace(&S, v->dir); free(S.pend); S.pend = NULL; free(S.hash); S.hash = NULL;
+    if (!S.nscn) { free(S.scn); free(S.scnT); snprintf(p->err, sizeof p->err, "The scene (%s) couldn't be read.", inner); return 0; }
+    if (!S.nput) { free(S.scn); free(S.scnT); free(S.mdl); snprintf(p->err, sizeof p->err, "This scene places no models (%d objects; OUR reading of the .trscn).", S.nobj); return 0; }
+    WideCharToMultiByte(CP_UTF8, 0, v->dir, -1, g_trArch, sizeof g_trArch, NULL, NULL);
+    p->tuv = (float *)calloc(2, 8); p->ttex = (uint16_t *)malloc(4); if (!p->tuv || !p->ttex) { free(S.scn); free(S.scnT); free(S.mdl); free(S.put); return 0; }
+    p->ttex[0] = 0xFFFF;
+    int *cnt = (int *)calloc(S.nmdl + 1, sizeof(int)); for (int i = 0; i < S.nput; i++) cnt[S.put[i].mdl]++;
+    size_t ml = 0; int over = 0, placed = 0, kinds = 0, nShadow = 0, nEnv = 0, nDecal = 0, nOutl = 0;
+    float fLo[3] = { 1e30f, 1e30f, 1e30f }, fHi[3] = { -1e30f, -1e30f, -1e30f };
+    // (.424) first every model is read (and its materials' textures named), then they're placed biggest first - past the
+    // vertex budget it's the small, many-times-placed things (street clutter) that are left out, not buildings
+    typedef struct { float *tv, *tuv; signed char *tn; unsigned char *tvc; uint32_t *ti; uint16_t *tmat, *slot; unsigned char *skip; size_t ntv, nti; int nmat, e, ok, env; } V3ScnMdl;   // (only the mesh kept: a whole VoxPart is ~0.5 MB)
+    V3ScnMdl *MS = (V3ScnMdl *)calloc(S.nmdl + 1, sizeof(V3ScnMdl));
+    int *ord = (int *)calloc(S.nmdl + 1, sizeof(int));
+    if (!MS || !ord || !cnt) { free(MS); free(ord); free(cnt); free(S.scn); free(S.scnT); free(S.mdl); free(S.put); snprintf(p->err, sizeof p->err, "Out of memory."); return 0; }
+    V3StageCount(v, L"Reading the scene's models", 100, 500, S.nmdl);
+    for (int mi = 0; mi < S.nmdl && !v->cancel; mi++) {
+        InterlockedIncrement(&v->ldDone);
+        V3ScnMdl *D = &MS[mi]; VoxPart M0, *m = &M0; wchar_t w[400]; MultiByteToWideChar(CP_UTF8, 0, S.mdl[mi], -1, w, 400);
+        if (!VoxLoadTrMesh(m, v->dir, w)) {
+            S.nmiss++; const char *nm = strrchr(S.mdl[mi], '/'); nm = nm ? nm + 1 : S.mdl[mi];
+            if (ml < sizeof S.miss - 80) ml += snprintf(S.miss + ml, sizeof S.miss - ml, "%s%s", ml ? ", " : "", nm);
+            VoxFreePart(m); continue;
+        }
+        /* (.437) a model with an animation beside it (<model>_anim.tranm - the Pokémon Centre's hologram shows its four items
+           one at a time by scaling them in and out, and spins them): placed in the pose of the animation's first frame, as the
+           game starts it - not all its parts at once in the bind pose. OUR choice of frame. */
+        if (m->skName && m->skN > 0 && m->vBone && m->vW && m->tv && m->tn) {
+            char an[540]; snprintf(an, sizeof an, "%s", S.mdl[mi]); char *d2 = strrchr(an, '.');
+            if (d2 && !strcmp(d2, ".trmdl")) { strcpy(d2, "_anim.tranm");
+                BfSkelAnim A; int afr = 0;
+                if (V3TrAnimLoad(v->dir, an, m, &A, &afr)) {
+                    float *SK = (float *)malloc((size_t)m->skN * 48);
+                    if (SK) { BfPose(m, &A, 0, SK);
+                        for (size_t q = 0; q < m->ntv; q++) {
+                            float ws = 0; for (int k = 0; k < 8; k++) if (m->vBone[q * 8 + k] < m->skN && m->vW[q * 8 + k] > 0) ws += m->vW[q * 8 + k];
+                            if (ws <= 0) continue;
+                            float po[3], no[3]; BfSkinVertexAt(m, SK, q, m->tv + q * 3, po, no);
+                            memcpy(m->tv + q * 3, po, 12); for (int c = 0; c < 3; c++) m->tn[q * 4 + c] = (signed char)(no[c] * 127);
+                        }
+                        free(SK); S.nposed++; }
+                    BfSkelAnimFree(&A);
+                } }
+        }
+        /* (.438) parts hung whole on a skeleton node (no per-vertex weights; the shape "X_shape" hangs on node "X" - the
+           Pokémon Centre's hologram: its four items on scaling_grp_* nodes, all but the Revive scaled to ~0 at rest, spun by
+           rotation_grp): the skeleton is read and each part moved by its node's pose - the first frame of <model>_anim.tranm
+           if there is one, else the rest pose. Without this all four items and their outlines sat on one spot. OUR reading. */
+        int hasAnim = 0;
+        if (!m->skName && m->tv && m->tn && m->tvm && m->ntv) {   // (only models with an animation beside them: animated props, not buildings)
+            char an0[540]; snprintf(an0, sizeof an0, "%s", S.mdl[mi]); char *d0 = strrchr(an0, '.');
+            if (d0 && !strcmp(d0, ".trmdl")) { strcpy(d0, "_anim.tranm"); BfSkelAnim A0; hasAnim = V3TrAnimLoad(v->dir, an0, NULL, &A0, NULL); }
+        }
+        if (hasAnim) {
+            m->vBone = (uint16_t *)malloc(m->ntv * 16); m->vW = (float *)calloc(m->ntv * 8, sizeof(float));
+            int okS = 0;
+            if (m->vBone && m->vW) { memset(m->vBone, 0xFF, m->ntv * 16);
+                char mi2[540]; snprintf(mi2, sizeof mi2, "%s", S.mdl[mi]); char *d3 = strrchr(mi2, '.'); if (d3) strcpy(d3, ".trmsh");
+                okS = V3TrLoadSkel(m, v->dir, mi2); }
+            if (okS && m->skN > 0) {
+                int nodeOf[256]; int anyNode = 0;
+                for (int e2 = 0; e2 < 256; e2++) { nodeOf[e2] = -1;
+                    if (e2 >= m->nmat || !m->shapeFull[e2][0]) continue;
+                    char nd[100]; snprintf(nd, sizeof nd, "%s", m->shapeFull[e2]); size_t L2 = strlen(nd);
+                    if (L2 > 6 && !strcmp(nd + L2 - 6, "_shape")) nd[L2 - 6] = 0;
+                    nodeOf[e2] = BfBoneIndex(m, nd); if (nodeOf[e2] >= 0) anyNode = 1; }
+                float *WM = anyNode ? (float *)malloc((size_t)m->skN * 48) : NULL, *SK2 = anyNode ? (float *)malloc((size_t)m->skN * 48) : NULL;
+                if (WM && SK2) {
+                    char an[540]; snprintf(an, sizeof an, "%s", S.mdl[mi]); char *d2 = strrchr(an, '.'); BfSkelAnim A; int afr = 0, gotA = 0;
+                    if (d2) { strcpy(d2, "_anim.tranm"); gotA = V3TrAnimLoad(v->dir, an, m, &A, &afr); }
+                    if (gotA) BfPoseEx(m, &A, 0, SK2, WM); else memcpy(WM, m->skBindW, (size_t)m->skN * 48);
+                    if (gotA) BfSkelAnimFree(&A);
+                    for (size_t q = 0; q < m->ntv; q++) {
+                        unsigned e2 = m->tvm[q]; if (e2 >= 256 || nodeOf[e2] < 0) continue;
+                        const float *M = WM + (size_t)nodeOf[e2] * 12; float *P = m->tv + q * 3, o[3], nn[3]; signed char *N = m->tn + q * 4; float l = 0;
+                        for (int r = 0; r < 3; r++) o[r] = M[r * 4] * P[0] + M[r * 4 + 1] * P[1] + M[r * 4 + 2] * P[2] + M[r * 4 + 3];
+                        for (int r = 0; r < 3; r++) { nn[r] = M[r * 4] * N[0] + M[r * 4 + 1] * N[1] + M[r * 4 + 2] * N[2]; l += nn[r] * nn[r]; }
+                        memcpy(P, o, 12); l = l > 1e-12f ? 127 / sqrtf(l) : 0; for (int r = 0; r < 3; r++) N[r] = (signed char)(nn[r] * l);
+                    }
+                    S.nposed++;
+                }
+                free(WM); free(SK2);
+            }
+        }
+        if (m->skName) { free(m->vBone); free(m->vW); m->vBone = NULL; m->vW = NULL; }    // (placed as they stand: no skinning)
+        // its textures: the .trmtr beside it, one baked texture per material (small: there are many)
+        char mt[520]; snprintf(mt, sizeof mt, "%s", S.mdl[mi]); char *dot = strrchr(mt, '.'); if (dot) strcpy(dot, ".trmtr");
+        int ti = -1; for (int i = 0; i < g_nTrMtr; i++) if (!strcmp(g_trMtr[i], mt)) ti = i;
+        if (ti < 0) { ti = g_nTrMtr < 4096 ? g_nTrMtr++ : 4095; snprintf(g_trMtr[ti], sizeof g_trMtr[ti], "%s", mt); }
+        static V3TrMatF MF[512]; int nmf = V3TrMatFlags(v->dir, mt, MF, 512);     // (.423) shadow shapes left out; vertex colours
+        int nm_ = m->nmat > 0 ? m->nmat : 1;
+        D->slot = (uint16_t *)calloc(nm_, 2); D->skip = (unsigned char *)calloc(nm_, 1); unsigned char *vcol = (unsigned char *)calloc(nm_, 1);
+        if (!D->slot || !D->skip || !vcol) { free(vcol); VoxFreePart(m); continue; }
+        for (int k = 0; k < m->nmat; k++) { const V3TrMatF *f = V3TrMatFind(MF, nmf, m->matName[k]); D->skip[k] = f && f->shadow; vcol[k] = f && f->vtx && m->tvc; if (D->skip[k]) { if (f->shadow == 2) nDecal++; else if (f->shadow == 3) nOutl++; else nShadow++; } }
+        if (m->tvc) for (size_t t = 0; t < m->nti; t++) { unsigned pm = m->tmat ? m->tmat[t] : 0; if (pm < (unsigned)m->nmat && vcol[pm]) for (int c = 0; c < 3; c++) m->tvc[m->ti[t * 3 + c] * 4 + 3] = 1; }
+        free(vcol);
+        for (int k = 0; k < m->nmat; k++) {
+            char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", ti, m->matName[k]); D->slot[k] = V3TexSlotName(v, nm);
+            if (D->slot[k] != 0xFFFF) v->mtexBig[D->slot[k]] = 1; }
+        // one list entry per model: "name x N"
+        const char *bn = strrchr(S.mdl[mi], '/'); bn = bn ? bn + 1 : S.mdl[mi];
+        char en[VOX_MATN]; snprintf(en, sizeof en, "%.*s x%d", (int)(strlen(bn) > 6 ? strlen(bn) - 6 : strlen(bn)), bn, cnt[mi]);
+        D->e = VoxEntryNamed(p, en); if (D->e < 0) { VoxFreePart(m); continue; }
+        D->tv = m->tv; D->tuv = m->tuv; D->tn = m->tn; D->tvc = m->tvc; D->ti = m->ti; D->tmat = m->tmat; D->ntv = m->ntv; D->nti = m->nti; D->nmat = m->nmat;
+        m->tv = m->tuv = NULL; m->tn = NULL; m->tvc = NULL; m->ti = NULL; m->tmat = NULL; VoxFreePart(m);
+        D->env = strstr(S.mdl[mi], "/model/env/sky/") || strstr(S.mdl[mi], "/model/env/enkei/");   // (.425) the sky dome, the far landscape
+        if (D->env) { p->startHidden[D->e] = 1; nEnv++; }
+        D->ok = 1; kinds++;
+    }
+    if (v->nmtex > 1500) for (int i = 0; i < v->nmtex; i++) if (v->mtexBig[i] == 1) v->mtexBig[i] = 4;   // (many: 128 each)
+    int no = 0; for (int mi = 0; mi < S.nmdl; mi++) if (MS[mi].ok) ord[no++] = mi;
+    for (int i = 1; i < no; i++) { int x = ord[i], j = i; while (j > 0 && MS[ord[j - 1]].ntv < MS[x].ntv) { ord[j] = ord[j - 1]; j--; } ord[j] = x; }
+    // where each model is placed: a list per model (the places were in scene order)
+    int *first = (int *)malloc((S.nmdl + 1) * sizeof(int)), *next = (int *)malloc((S.nput + 1) * sizeof(int));
+    if (first && next) { for (int i = 0; i <= S.nmdl; i++) first[i] = -1; for (int pi = S.nput - 1; pi >= 0; pi--) { next[pi] = first[S.put[pi].mdl]; first[S.put[pi].mdl] = pi; } }
+    V3StageCount(v, L"Placing the scene's models", 600, 200, no);
+    int trPutCap = 0;
+    for (int oi = 0; oi < no && !v->cancel && first && next; oi++) {
+        InterlockedIncrement(&v->ldDone);
+        int mi = ord[oi]; V3ScnMdl *D = &MS[mi], *m = D; int e = D->e;
+        if (m->tvc && !p->tvc) { p->tvc = (unsigned char *)malloc((p->ntv + 1) * 4); if (p->tvc) for (size_t q = 0; q <= p->ntv; q++) { p->tvc[q * 4] = p->tvc[q * 4 + 1] = p->tvc[q * 4 + 2] = 255; p->tvc[q * 4 + 3] = 0; } }
+        for (int pi = first[mi]; pi >= 0; pi = next[pi]) {
+            if (p->ntv + m->ntv > V3_SCN_MAXV) { over++; continue; }
+            if (!VoxLayerGrow(p, m->ntv, m->nti)) { over++; continue; }
+            const float *A = S.put[pi].M; size_t v0 = p->ntv, t0 = p->nti; float bLo[3] = { 1e30f, 1e30f, 1e30f }, bHi[3] = { -1e30f, -1e30f, -1e30f };
+            for (size_t k = 0; k < m->ntv; k++) {
+                const float *x = m->tv + k * 3; float *o = p->tv + (v0 + k) * 3, nn[3], l = 0;
+                for (int r = 0; r < 3; r++) o[r] = A[r] * x[0] + A[4 + r] * x[1] + A[8 + r] * x[2] + A[12 + r];
+                if (!D->env) for (int r = 0; r < 3; r++) { if (o[r] < fLo[r]) fLo[r] = o[r]; if (o[r] > fHi[r]) fHi[r] = o[r]; }
+                for (int r = 0; r < 3; r++) { if (o[r] < bLo[r]) bLo[r] = o[r]; if (o[r] > bHi[r]) bHi[r] = o[r]; }
+                const signed char *sn = m->tn + k * 4;
+                for (int r = 0; r < 3; r++) { nn[r] = A[r] * sn[0] + A[4 + r] * sn[1] + A[8 + r] * sn[2]; l += nn[r] * nn[r]; }
+                l = l > 0 ? 127 / sqrtf(l) : 0;
+                for (int r = 0; r < 3; r++) p->tn[(v0 + k) * 4 + r] = (signed char)(nn[r] * l);
+                p->tn[(v0 + k) * 4 + 3] = 0; p->tvm[v0 + k] = (uint16_t)e;
+                memcpy(p->tuv + (v0 + k) * 2, m->tuv + k * 2, 8);
+                if (p->tvc) memcpy(p->tvc + (v0 + k) * 4, m->tvc ? m->tvc + k * 4 : (const unsigned char *)"\xff\xff\xff\0", 4);
+            }
+            // (a mirrored place - negative scale - turns the triangles inside out: their corner order is swapped)
+            float det = A[0] * (A[5] * A[10] - A[9] * A[6]) - A[4] * (A[1] * A[10] - A[9] * A[2]) + A[8] * (A[1] * A[6] - A[5] * A[2]);
+            size_t kt = 0;
+            for (size_t t = 0; t < m->nti; t++) {
+                unsigned pm = m->tmat ? m->tmat[t] : 0; if (pm < (unsigned)m->nmat && D->skip[pm]) continue;
+                uint32_t *o = p->ti + (p->nti + kt) * 3;
+                o[0] = (uint32_t)(v0 + m->ti[t * 3]); o[1] = (uint32_t)(v0 + m->ti[t * 3 + (det < 0 ? 2 : 1)]); o[2] = (uint32_t)(v0 + m->ti[t * 3 + (det < 0 ? 1 : 2)]);
+                p->tmat[p->nti + kt] = (uint16_t)e; p->ttex[p->nti + kt] = pm < (unsigned)m->nmat ? D->slot[pm] : 0xFFFF; kt++;
+            }
+            p->ntv += m->ntv; p->nti += kt; p->matCount[e] += (int)kt; placed++;
+            if (v->ntrPut == trPutCap) { int c = trPutCap ? trPutCap * 2 : 4096; void *q = realloc(v->trPut, (size_t)c * sizeof *v->trPut); if (q) { v->trPut = q; trPutCap = c; } }
+            if (v->ntrPut < trPutCap) {
+                struct V3TrPut *R = &v->trPut[v->ntrPut++]; R->T[0] = A[12]; R->T[1] = A[13]; R->T[2] = A[14];
+                memcpy(R->lo, bLo, 12); memcpy(R->hi, bHi, 12); R->v0 = v0; R->v1 = p->ntv; R->t0 = t0; R->t1 = p->nti; R->mdl = mi; R->scn = S.put[pi].scn; }
+        }
+    }
+    for (int mi = 0; mi < S.nmdl; mi++) { V3ScnMdl *D = &MS[mi]; free(D->tv); free(D->tuv); free(D->tn); free(D->tvc); free(D->ti); free(D->tmat); free(D->slot); free(D->skip); }
+    free(MS); free(ord); free(first); free(next);
+    if (nEnv && fLo[0] < fHi[0]) { memcpy(p->fitLo, fLo, 12); memcpy(p->fitHi, fHi, 12); p->fitOn = 1; }
+    free(cnt);
+    p->solid = p->nti; p->tShared = 1;
+    if (!p->nti) { free(S.scn); free(S.scnT); free(S.mdl); free(S.put); snprintf(p->err, sizeof p->err, "None of this scene's %d models could be read.", S.nmdl); return 0; }
+    const char *nm = strrchr(inner, '/'); nm = nm ? nm + 1 : inner;
+    snprintf(p->shapeType, sizeof p->shapeType, "Trinity scene (Pokémon Legends Z-A): %s - OUR reading", nm);
+    size_t o = 0;
+    o += snprintf(v->trScn + o, sizeof v->trScn - o, "Scene files: %d", S.nscn);
+    for (int i = 1; i < S.nscn && S.nscn <= 12 && o < sizeof v->trScn - 220; i++) { const char *q = strrchr(S.scn[i], '/'); o += snprintf(v->trScn + o, sizeof v->trScn - o, "%s%s", i == 1 ? " (with " : ", ", q ? q + 1 : S.scn[i]); }
+    if (S.nscn > 1 && S.nscn <= 12) o += snprintf(v->trScn + o, sizeof v->trScn - o, ")");
+    o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nObjects: %d   Models placed: %d (%d kinds; %d by instance lists)", S.nobj, placed, kinds, S.nins);
+    if (S.nrepl) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nLeft out - the later story versions (\"_replace02\"...; each opens on its own): %d (%s%s)", S.nrepl, S.repl, strlen(S.repl) > 200 ? "..." : "");
+    if (S.nused) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nDrawn - the first of each set of story versions (OUR choice): %d (%s%s)", S.nused, S.used, strlen(S.used) > 200 ? "..." : "");
+    if (S.ndup) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nThe same model at the same place listed again (by a story version): drawn once - %d", S.ndup);
+    if (S.nposed) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nModels placed in the first frame of their animation (<model>_anim.tranm - e.g. the Pokémon Centre's hologram: one item, not all four): %d kinds", S.nposed);
+    if (S.nnf) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nSub-scenes not in the game's files: %d (%s%s)", S.nnf, S.nf, strlen(S.nf) > 200 ? "..." : "");
+    if (S.nmiss) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nModels that couldn't be read: %d (%s)", S.nmiss, S.miss);
+    if (nEnv) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nThe sky dome and the far landscape (field/model/env: sky, enkei - %d models, ~9 km across) start unticked; the view fits the rest", nEnv);
+    if (nShadow) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nShadow-only shapes left out (Shadow shader): %d materials", nShadow);
+    if (nDecal) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nGround decals left out (Decal shader - see-through stains in the game, drawn as solid boxes here): %d materials", nDecal);
+    if (nOutl) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nHologram outline shells left out (…holo_outline - a thin rim in the game, they covered the item here): %d materials", nOutl);
+    if (over) o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nNot placed (past %u million vertices): %d", V3_SCN_MAXV / 1000000u, over);
+    free(v->trMdl); v->trMdl = S.mdl; v->ntrMdl = S.nmdl; free(v->trScnF); v->trScnF = S.scn; v->ntrScnF = S.nscn;   // (.435: kept for What's this / Objects near here)
+    free(S.scnT); free(S.put);
+    // the textures
+    V3LoadModelTextures(v);
+    int got = 0; for (int i = 0; i < v->nmtex; i++) if (v->mtexTex[i] >= 0) got++;
+    for (size_t t = 0; t < p->nti; t++) if (p->ttex[t] != 0xFFFF && (p->ttex[t] >= v->nmtex || v->mtexTex[p->ttex[t]] < 0)) p->ttex[t] = 0xFFFF;
+    o += snprintf(v->trScn + o, sizeof v->trScn - o, "\r\nMaterial textures: %d of %d", got, v->nmtex);
+    return 1;
+}
 
 /* (.415) Trinity animations (.tranm) -> the viewer's clip form. OUR reading, checked on Pikachu (walk01_loop,
    defaultwait01_loop): root f0 = {f0 loop, f1 frames, f2 frames per second}, f1 = {f0 tracks [f0 bone name, f1/f3/f5
@@ -7042,6 +7550,24 @@ static void V3TrFindAnims(V3 *v) {
     v->nAnimFiles = 1; v->animFileSel = 0; v->animFileCount[0] = f->count;
     swprintf(v->animFiles[0], 1024, L"%ls\\(this model's .tranm files)", v->trOut);
 }
+static void V3TrCmLoad(V3 *v, const char *member); static void V3TrCmFree(V3 *v); static void V3TrVisEval(V3 *v, float f, unsigned char *hide);
+/* (.419) the bind pose's shown / hidden parts: as the model's wait animation starts (its .tracm at frame 0) - so the
+   closed-eye and other spare shapes the game keeps hidden don't all show at once. */
+static void V3TrBindVis(V3 *v) {
+    memset(v->trHideBind, 0, sizeof v->trHideBind);
+    int pick = -1;
+    for (int i = 0; i < v->anims.count && pick < 0; i++) if (strstr(v->anims.names[i], "_00000_defaultwait01")) pick = i;
+    for (int i = 0; i < v->anims.count && pick < 0; i++) if (strstr(v->anims.names[i], "defaultwait")) pick = i;
+    if (pick < 0) return;
+    char dirIn[2048]; WideCharToMultiByte(CP_UTF8, 0, v->geom + 7, -1, dirIn, sizeof dirIn, NULL, NULL);
+    for (char *q = dirIn; *q; q++) if (*q == '\\') *q = '/';
+    char *sl = strrchr(dirIn, '/'); if (sl) sl[1] = 0; else dirIn[0] = 0;
+    char mem[2400]; snprintf(mem, sizeof mem, "%s%s", dirIn, v->anims.names[pick]);
+    size_t L = strlen(mem); if (L > 6 && !strcmp(mem + L - 6, ".tranm")) strcpy(mem + L - 6, ".tracm"); else return;
+    V3TrCmLoad(v, mem);
+    if (v->nTrVis) V3TrVisEval(v, 0, v->trHideBind);
+    V3TrCmFree(v);
+}
 static DWORD WINAPI V3Worker(LPVOID p) {
     V3Job *j = (V3Job *)p;
     V3 *v = j->v;
@@ -7051,10 +7577,11 @@ static DWORD WINAPI V3Worker(LPVOID p) {
                : !wcscmp(v->geom, L"cloth") ? V3LoadClothView(v) : V3IsDkbLayer(v) ? V3LoadDkbLayer(v)
                : !wcsncmp(v->geom, L"vzmesh:", 7) ? VoxLoadRawMesh(&v->part, v->dir, v->geom + 7)
                : !wcsncmp(v->geom, L"trmesh:", 7) ? VoxLoadTrMesh(&v->part, v->dir, v->geom + 7)        // (.411)
+               : !wcsncmp(v->geom, L"trscene:", 8) ? V3LoadTrScene(v)                                      // (.422)
                : v->geom[0] ? VoxLoadObject(&v->part, v->dir, v->geom) : VoxLoad(&v->part, v->dir);
         if (ok && !wcsncmp(v->geom, L"trmesh:", 7)) V3TrTextures(v);      // (.412) Pokémon Z-A material colours
         if (ok && !wcsncmp(v->geom, L"trmesh:", 7) && v->part.skN && v->part.vBone) {   // (.415) skeleton: its animations
-            v->hasSkeleton = 1; v->trAnim = 1; v->bodyN = v->part.skN; V3TrFindAnims(v); }
+            v->hasSkeleton = 1; v->trAnim = 1; v->bodyN = v->part.skN; V3TrFindAnims(v); V3TrBindVis(v); }
         if (ok && v->part.isModel) {
             v->bodyN = v->part.skN;
             if (v->part.skN && v->part.vBone) {
@@ -7306,6 +7833,13 @@ static void V3UpdateInfo(V3 *v) {
                      v->dkbErr[0] ? (v->dkbNF ? "\r\nMissing: " : "\r\nNote: ") : "", v->dkbErr, v->dkbBanW, v->dkbBan, v->dkbFos, v->dkbObj, v->dkbObjModels, v->dkbLinkedObj, nmTxt[0] ? L"; without a model file: " : L"", nmTxt, nmMore, sfTxt, v->dkbGameCol, v->dkbRainN, v->dkbRained, blendTxt, v->dkbNUntex, v->dkbNUntex ? " - " : "", v->dkbUntex, v->dkbNReplMiss ? "\r\nVoxel material for a part not found: " : "", v->dkbReplMiss, v->dkbFigTxt[0] ? "\r\nFigure parts drawn plain / fitted: " : "", v->dkbFigTxt, tv, tt, v->haveMesh ? c : L"-", v->status);
             V3SetInfo(v, t); return;
         }
+        if (!strncmp(p->shapeType, "Trinity scene", 13)) {     // (.422) a Z-A scene
+            wchar_t st[600]; MultiByteToWideChar(CP_UTF8, 0, p->shapeType, -1, st, 600);
+            wchar_t sc[2400]; MultiByteToWideChar(CP_UTF8, 0, v->trScn, -1, sc, 2400);
+            swprintf(t, 3200, L"%ls\r\nSize: %.0f \x00D7 %.0f \x00D7 %.0f\r\n%ls\r\nVertices: %ls   Triangles: %ls\r\nTriangles shown: %ls\r\n%ls",
+                     st, p->ntv ? hi[0] - lo[0] : 0, p->ntv ? hi[1] - lo[1] : 0, p->ntv ? hi[2] - lo[2] : 0, sc, tv, tt, v->haveMesh ? c : L"-", v->status);
+            V3SetInfo(v, t); return;
+        }
         if (!strncmp(p->shapeType, "Trinity model", 13)) {     // (.413) a model, not collision; its text is UTF-8 (Pokémon)
             wchar_t st[600]; MultiByteToWideChar(CP_UTF8, 0, p->shapeType, -1, st, 600);
             wchar_t sk[160] = L"";
@@ -7313,7 +7847,7 @@ static void V3UpdateInfo(V3 *v) {
             wchar_t ex[900] = L"";
             if (v->trNrmUse) swprintf(ex, 900, L"\r\nSurface detail (normal maps): %d of %d materials", p->nmodels, p->nmat);   // (.417)
             if (v->trAnim && v->animSel > 0) { size_t el = wcslen(ex);
-                swprintf(ex + el, 900 - el, L"\r\nThis animation's material tracks: %ls\r\nEvents: %hs", v->nTrCm ? L"eye shine moves" : L"none", v->trEvt[0] ? v->trEvt : "none"); }
+                swprintf(ex + el, 900 - el, L"\r\nThis animation's material tracks: %ls\r\nEvents: %hs\r\nSounds: %hs", v->nTrCm ? L"eye shine moves" : L"none", v->trEvt[0] ? v->trEvt : "none", v->trSnd[0] ? v->trSnd : "none"); }
             swprintf(t, 1600, L"%ls\r\nSize: %.2f \x00D7 %.2f \x00D7 %.2f\r\nVertices: %ls   Triangles: %ls\r\nMaterials: %d%ls%ls\r\nTriangles shown: %ls\r\n%ls",
                      st, p->ntv ? hi[0] - lo[0] : 0, p->ntv ? hi[1] - lo[1] : 0, p->ntv ? hi[2] - lo[2] : 0, tv, tt, p->nmat, sk, ex, v->haveMesh ? c : L"-", v->status);
             V3SetInfo(v, t); return;
@@ -7513,6 +8047,9 @@ static void V3Upload(V3 *v, VoxMesh *m) {
     int first = v->radius == 0;
     memcpy(v->drawCentre, m->centre, 12);
     for (int k = 0; k < 3; k++) { v->bmin[k] = m->bmin[k]; v->bmax[k] = m->bmax[k]; }
+    if (v->part.fitOn) for (int k = 0; k < 3; k++) {          // (.425) a scene: fitted without the sky and the far landscape
+        float lo = v->part.fitLo[k] - m->centre[k], hi = v->part.fitHi[k] - m->centre[k];
+        if (lo > v->bmin[k] && lo < hi) v->bmin[k] = lo; if (hi < v->bmax[k] && lo < hi) v->bmax[k] = hi; }
     float r = 0; for (int k = 0; k < 3; k++) { float e = m->bmax[k] - m->bmin[k]; r += e * e; }
     v->radius = sqrtf(r) / 2;
     if (first || v->viewPending) { v->viewPending = 0; V3ResetView(v); }
@@ -7523,6 +8060,7 @@ static void V3Upload(V3 *v, VoxMesh *m) {
 
 // poses the model at the current animation frame and re-sends the vertices (positions and normals change)
 static void V3TrCmApply(V3 *v, float f, int rest);
+static void V3TrVisEval(V3 *v, float f, unsigned char *hide);
 static void V3ApplyPose(V3 *v) {
     VoxPart *p = &v->part;
     if (!v->haveMesh || !v->meshSrc || !v->animBuf || !p->skN || !v->rc) return;
@@ -7615,10 +8153,11 @@ static void V3ApplyPose(V3 *v) {
         v->glBufferData_(GL_ARRAY_BUFFER_, (GLsizeiptr_)(v->meshNv * st), v->animBuf, GL_STATIC_DRAW_);
         v->glBindBuffer_(GL_ARRAY_BUFFER_, 0);
     } else if (v->cpuVert) memcpy(v->cpuVert, v->animBuf, v->meshNv * st);
-    if (v->trAnim && v->nTrCm && v->animSel > 0) {           // (.417) the clip's eye-shine moves
+    if (v->trAnim && (v->nTrCm || v->nTrVis) && v->animSel > 0) {   // (.417) the clip's eye-shine moves; (.419) its shown / hidden parts
         float f = v->animFrame, last = v->anim.frames > 1 ? (float)(v->anim.frames - 1) : 0;
         if (f > last) f = v->anim.loop && last > 0 ? fmodf(f, last) : last;
-        V3TrCmApply(v, f, 0);
+        if (v->nTrCm) V3TrCmApply(v, f, 0);
+        if (v->nTrVis) V3TrVisEval(v, f, v->trHide);
     }
 }
 static void V3UpdateFrameLabel(V3 *v) {
@@ -7654,14 +8193,60 @@ static void V3LoadEyeOpen(V3 *v) {
 static void V3TrCmFree(V3 *v) {
     for (int i = 0; i < v->nTrCm; i++) for (int c = 0; c < 4; c++) { free(v->trCm[i].fr[c]); free(v->trCm[i].val[c]); }
     memset(v->trCm, 0, sizeof v->trCm); v->nTrCm = 0;
+    for (int i = 0; i < v->nTrVis; i++) { free(v->trVis[i].fr); free(v->trVis[i].bits); }
+    memset(v->trVis, 0, sizeof v->trVis); v->nTrVis = 0; memset(v->trHide, 0, sizeof v->trHide);
+}
+/* (.419) show / hide tracks: each mesh shape's f5 {f2 {f0 type, f1 track}} - OUR reading, from the scan's list of all
+   80938 .tracm (35956 with something other than "always shown") and their first bytes:
+   1: f1 {f0 value} (1 shown, 0 hidden) - 258065 "always hidden" entries, e.g. closed-eye shapes;
+   2: f1 {f0 bytes}: a bit per frame (bit 0 of byte 0 = frame 0), e.g. 3 bytes for a 19-frame blink;
+   3 / 4: f1 {f0 frame numbers (u16 / u8), f1 bits}: a bit per key, shown or hidden from that frame on - in all 13748
+   of these the bits hold exactly one bit per key, and the frames rise. */
+static void V3TrVisRead(V3 *v, const unsigned char *b, size_t n, size_t sh, const char *shape) {
+    if (v->nTrVis >= 64) return;
+    size_t f5 = TrFld(b, n, sh, 5); if (!f5 || f5 + 4 > n) return;
+    size_t x = f5 + TrU32(b + f5), x2 = TrFld(b, n, x, 2); if (!x2 || x2 + 4 > n) return;
+    size_t y = x2 + TrU32(b + x2), y0 = TrFld(b, n, y, 0), y1 = TrFld(b, n, y, 1);
+    int typ = y0 && y0 < n ? b[y0] : 0; if (!y1 || y1 + 4 > n) return;
+    size_t z = y1 + TrU32(b + y1);
+    struct V3TrVis *V = &v->trVis[v->nTrVis]; memset(V, 0, sizeof *V); snprintf(V->shape, sizeof V->shape, "%s", shape); V->typ = typ;
+    if (typ == 1) { size_t a = TrFld(b, n, z, 0); V->val = a && a < n ? b[a] : 0; v->nTrVis++; return; }
+    uint32_t c0 = 0, c1 = 0; size_t a0 = TrVec(b, n, TrFld(b, n, z, 0), &c0), a1 = TrVec(b, n, TrFld(b, n, z, 1), &c1);
+    if (typ == 2) {
+        if (!c0 || c0 > 100000) return;
+        V->bits = (unsigned char *)malloc(c0); if (!V->bits) return; memcpy(V->bits, b + a0, c0); V->nb = (int)c0 * 8; V->nk = V->nb; v->nTrVis++; return;
+    }
+    if (typ == 3 || typ == 4) {
+        if (c1 == (c0 + 7) / 8) {} else if (c0 == (c1 + 7) / 8) { uint32_t tc = c0; c0 = c1; c1 = tc; size_t ta = a0; a0 = a1; a1 = ta; } else return;
+        if (!c0 || c0 > 100000 || a0 + (size_t)c0 * (typ == 3 ? 2 : 1) > n || a1 + c1 > n) return;
+        V->fr = (unsigned short *)malloc(c0 * 2); V->bits = (unsigned char *)malloc(c1); if (!V->fr || !V->bits) { free(V->fr); free(V->bits); return; }
+        for (uint32_t k = 0; k < c0; k++) V->fr[k] = typ == 3 ? (unsigned short)(b[a0 + 2 * k] | (b[a0 + 2 * k + 1] << 8)) : b[a0 + k];
+        memcpy(V->bits, b + a1, c1); V->nk = (int)c0; V->nb = (int)c1 * 8; v->nTrVis++;
+    }
+}
+static int V3TrVisAt(const struct V3TrVis *V, float f) {       // 1 shown, 0 hidden
+    if (V->typ == 1) return V->val != 0;
+    int k;
+    if (V->typ == 2) { k = (int)f; if (k < 0) k = 0; if (k >= V->nk) k = V->nk - 1; }
+    else { k = 0; for (int i = 0; i < V->nk; i++) if (V->fr[i] <= f + 0.001f) k = i; }
+    return k >= 0 && k < V->nb ? (V->bits[k >> 3] >> (k & 7)) & 1 : 1;
+}
+static void V3TrVisEval(V3 *v, float f, unsigned char *hide) {   // hidden list entries at frame f: their mesh shape's track says hidden
+    memset(hide, 0, VOX_MAXMAT);
+    for (int i = 0; i < v->nTrVis; i++) {
+        if (V3TrVisAt(&v->trVis[i], f)) continue;
+        for (int m = 0; m < v->part.nmat && m < 256; m++) if (!strcmp(v->part.shapeFull[m], v->trVis[i].shape)) hide[m] = 1;
+    }
 }
 static void V3TrCmLoad(V3 *v, const char *member) {
     size_t n = 0; char e[300]; unsigned char *b = VzReadMember(v->dir, member, &n, e, sizeof e); if (!b) return;
     size_t r = n >= 4 ? TrU32(b) : n; uint32_t ns = 0; size_t sv = TrVec(b, n, TrFld(b, n, r, 1), &ns);
-    for (uint32_t i = 0; i < ns && v->nTrCm < 8; i++) {
-        size_t sh = V3TrTab(b, n, sv, i), f4 = TrFld(b, n, sh, 4); if (!f4 || f4 + 4 > n) continue;
+    for (uint32_t i = 0; i < ns; i++) {
+        size_t sh = V3TrTab(b, n, sv, i), f4 = TrFld(b, n, sh, 4);
+        { char shn[96]; V3TrStr(b, n, TrFld(b, n, sh, 0), shn, sizeof shn); V3TrVisRead(v, b, n, sh, shn); }   // (.419)
+        if (!f4 || f4 + 4 > n) continue;
         size_t mt = f4 + TrU32(b + f4); uint32_t nm = 0; size_t mv = TrVec(b, n, TrFld(b, n, mt, 2), &nm);
-        for (uint32_t m = 0; m < nm && v->nTrCm < 8; m++) {
+        for (uint32_t m = 0; m < nm && v->nTrCm < 8; m++) {   /* (eye-shine tracks: up to 8) */
             size_t ma = V3TrTab(b, n, mv, m); char mn[64]; V3TrStr(b, n, TrFld(b, n, ma, 0), mn, sizeof mn);
             uint32_t np = 0; size_t pv = TrVec(b, n, TrFld(b, n, ma, 2), &np);
             for (uint32_t q = 0; q < np && v->nTrCm < 8; q++) {
@@ -7700,22 +8285,148 @@ static void V3TrCmApply(V3 *v, float f, int rest) {
         struct V3TrCm *C = &v->trCm[i]; float so1[4]; int ch = 0;
         for (int c = 0; c < 4; c++) { so1[c] = V3TrCmAt(C, c, f); if (!(fabsf(so1[c] - C->last[c]) < 1e-4f)) ch = 1; }
         if (rest) { if (!C->baked) continue; } else if (!ch) continue;
-        char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", v->trMi, C->mat);
-        int sl = -1; for (int k = 0; k < v->nmtex; k++) if (!strcmp(v->mtexName[k], nm)) { sl = k; break; }
-        int tk = sl >= 0 ? v->mtexTex[sl] : -1; if (tk < 0 || !v->tex[tk].id) continue;
-        int w = 0, h = 0; unsigned char *px = V3TrBakeMatEx(nm + 6, &w, &h, 0, rest ? NULL : so1); if (!px) continue;
-        wglMakeCurrent(v->dc, v->rc);
-        glBindTexture(GL_TEXTURE_2D, v->tex[tk].id); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); glBindTexture(GL_TEXTURE_2D, 0);
+        char nm[128]; snprintf(nm, sizeof nm, "trmat:%d@%.110s", v->trMi, C->mat); size_t nl = strlen(nm);
+        unsigned char *px = NULL; int w = 0, h = 0;
+        for (int sl = 0; sl < v->nmtex; sl++) {                  // (.419) every entry of the material ("name" and "name [shape]")
+            if (strncmp(v->mtexName[sl], nm, nl) || (v->mtexName[sl][nl] && v->mtexName[sl][nl] != ' ')) continue;
+            int tk = v->mtexTex[sl]; if (tk < 0 || !v->tex[tk].id) continue;
+            if (!px) { px = V3TrBakeMatEx(nm + 6, &w, &h, 0, rest ? NULL : so1); if (!px) break; }
+            wglMakeCurrent(v->dc, v->rc);
+            glBindTexture(GL_TEXTURE_2D, v->tex[tk].id); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        if (!px) continue;
         free(px);
         if (rest) { C->baked = 0; for (int c = 0; c < 4; c++) C->last[c] = NAN; } else { C->baked = 1; memcpy(C->last, so1, 16); }
+    }
+}
+/* (.421) the scan's list of Wwise events and the sounds they can play (_wwise_event_sounds.txt: event id, name, switches on
+   the way, sound), read once per scan and kept. A sound event in an animation names its event; the event id is Wwise's
+   hash of the name (FNV-1, 32-bit, lower case). */
+typedef struct { uint32_t id, sw[4]; unsigned char df[4], ns; const char *lab; } V3WwRow;
+static struct { wchar_t path[1100]; char *txt; V3WwRow *r; int n; } g_ww;
+static uint32_t V3WwId(const char *s) { uint32_t h = 2166136261u; for (; *s; s++) { unsigned char c = (unsigned char)*s; if (c >= 'A' && c <= 'Z') c += 32; h *= 16777619u; h ^= c; } return h; }
+static int V3WwCmp(const void *a, const void *b) { uint32_t x = ((const V3WwRow *)a)->id, y = ((const V3WwRow *)b)->id; return x < y ? -1 : x > y; }
+static int V3WwLoad(const wchar_t *tsv) {
+    if (!tsv || !tsv[0]) return 0;
+    if (g_ww.txt && !_wcsicmp(g_ww.path, tsv)) return g_ww.n > 0;
+    free(g_ww.txt); free(g_ww.r); memset(&g_ww, 0, sizeof g_ww); swprintf(g_ww.path, 1100, L"%ls", tsv);
+    wchar_t lp[1200]; swprintf(lp, 1200, wcsncmp(tsv, L"\\\\", 2) ? L"\\\\?\\%ls" : L"%ls", tsv);
+    HANDLE h = CreateFileW(lp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    g_ww.txt = (char *)calloc(1, 1);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER sz; GetFileSizeEx(h, &sz); DWORD got = 0;
+    if (sz.QuadPart <= 0 || sz.QuadPart > 0x7FFFFFFF) { CloseHandle(h); return 0; }
+    free(g_ww.txt); g_ww.txt = (char *)malloc((size_t)sz.QuadPart + 1);
+    if (!g_ww.txt || !ReadFile(h, g_ww.txt, (DWORD)sz.QuadPart, &got, NULL)) { CloseHandle(h); if (!g_ww.txt) g_ww.txt = (char *)calloc(1, 1); else g_ww.txt[0] = 0; return 0; }
+    CloseHandle(h); g_ww.txt[got] = 0;
+    int cap = 0;
+    for (char *l = g_ww.txt; l && *l; ) {
+        char *nl = strchr(l, '\n'); if (nl) *nl = 0;
+        size_t L = strlen(l); if (L && l[L - 1] == '\r') l[--L] = 0;
+        char *f[4]; int nf = 0; f[nf++] = l;
+        for (char *q = l; *q && nf < 4; q++) if (*q == '\t') { *q = 0; f[nf++] = q + 1; }
+        if (l[0] != '#' && nf == 4 && f[3][0]) {
+            V3WwRow r; memset(&r, 0, sizeof r); r.id = (uint32_t)strtoul(f[0], NULL, 16); r.lab = f[3];
+            if (strcmp(f[2], "-")) for (char *q = f[2]; *q && r.ns < 4; ) {
+                char *e = NULL; r.sw[r.ns] = (uint32_t)strtoul(q, &e, 16); if (!e || e == q) break;
+                r.df[r.ns] = *e == '*'; if (*e == '*') e++;
+                r.ns++; q = *e == ',' ? e + 1 : e; }
+            if (g_ww.n == cap) { cap = cap ? cap * 2 : 4096; V3WwRow *nr = (V3WwRow *)realloc(g_ww.r, cap * sizeof *nr); if (!nr) break; g_ww.r = nr; }
+            g_ww.r[g_ww.n++] = r;
+        }
+        l = nl ? nl + 1 : NULL;
+    }
+    if (g_ww.n) qsort(g_ww.r, g_ww.n, sizeof *g_ww.r, V3WwCmp);
+    return g_ww.n > 0;
+}
+static void V3SndStopVoices(V3 *v) {
+    for (int k = 0; k < 8; k++) if (v->voOn[k]) {
+        waveOutReset(v->vo[k]); waveOutUnprepareHeader(v->vo[k], &v->vh[k], sizeof v->vh[k]); waveOutClose(v->vo[k]); v->voOn[k] = 0; }
+}
+static void V3SndFree(V3 *v) {
+    if (v->sndThr) { InterlockedExchange(&v->sndStop, 1); WaitForSingleObject(v->sndThr, INFINITE); CloseHandle(v->sndThr); v->sndThr = NULL; }
+    V3SndStopVoices(v);
+    for (int i = 0; i < v->nSSrc; i++) free(v->sSrc[i].pcm);
+    free(v->sSrc); v->sSrc = NULL; v->nSSrc = 0; v->nSEv = 0; v->trSnd[0] = 0;
+}
+int16_t *SndDecodeFor3D(const wchar_t *path, const char *entry, int *ch, int *rate, size_t *frames);
+static DWORD WINAPI V3SndThread(LPVOID pv) {      // the clip's sounds decoded in the background (reading Stream.pck can take a moment)
+    V3 *v = (V3 *)pv;
+    for (int i = 0; i < v->nSSrc && !v->sndStop; i++) {
+        V3SndSrc *S = &v->sSrc[i]; int ch = 1, rate = 48000; size_t fr = 0;
+        int16_t *pcm = SndDecodeFor3D(S->path, S->ent[0] ? S->ent : NULL, &ch, &rate, &fr);
+        if (pcm) { S->pcm = pcm; S->ch = ch; S->rate = rate; S->frames = fr; }
+        InterlockedExchange(&S->st, pcm ? 1 : 2);
+    }
+    return 0;
+}
+static void V3SndPlay(V3 *v, V3SndSrc *S) {
+    int k; for (k = 0; k < 8; k++) if (v->voOn[k] && (v->vh[k].dwFlags & WHDR_DONE)) {
+        waveOutUnprepareHeader(v->vo[k], &v->vh[k], sizeof v->vh[k]); waveOutClose(v->vo[k]); v->voOn[k] = 0; }
+    for (k = 0; k < 8 && v->voOn[k]; k++) { }
+    if (k == 8 || !S->pcm || !S->frames) return;
+    WAVEFORMATEX wf; memset(&wf, 0, sizeof wf);
+    wf.wFormatTag = WAVE_FORMAT_PCM; wf.nChannels = (WORD)S->ch; wf.nSamplesPerSec = (DWORD)S->rate; wf.wBitsPerSample = 16;
+    wf.nBlockAlign = (WORD)(S->ch * 2); wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
+    if (waveOutOpen(&v->vo[k], WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return;
+    memset(&v->vh[k], 0, sizeof v->vh[k]); v->vh[k].lpData = (LPSTR)S->pcm; v->vh[k].dwBufferLength = (DWORD)(S->frames * S->ch * 2);
+    if (waveOutPrepareHeader(v->vo[k], &v->vh[k], sizeof v->vh[k]) != MMSYSERR_NOERROR) { waveOutClose(v->vo[k]); return; }
+    if (waveOutWrite(v->vo[k], &v->vh[k], sizeof v->vh[k]) != MMSYSERR_NOERROR) { waveOutUnprepareHeader(v->vo[k], &v->vh[k], sizeof v->vh[k]); waveOutClose(v->vo[k]); return; }
+    v->voOn[k] = 1;
+}
+static void V3SndFire(V3 *v, float a, float b) {    // the events with a < frame <= b
+    for (int i = 0; i < v->nSEv; i++) {
+        V3SndEv *E = &v->sEv[i];
+        if (!(E->frame > a && E->frame <= b) || !E->nc) continue;
+        int ready[8], nr = 0; for (int c = 0; c < E->nc; c++) if (v->sSrc[E->cand[c]].st == 1) ready[nr++] = E->cand[c];
+        if (nr) V3SndPlay(v, &v->sSrc[ready[rand() % nr]]);     // (several: Wwise picks one - a random container; OUR simplification)
+    }
+}
+static void V3SndAdvance(V3 *v, float f, float len) {
+    if (!v->nSEv || !v->trSndCb || SendMessageW(v->trSndCb, BM_GETCHECK, 0, 0) != BST_CHECKED) { v->sndLast = f; return; }
+    if (f >= v->sndLast) V3SndFire(v, v->sndLast, f);
+    else { V3SndFire(v, v->sndLast, len); V3SndFire(v, -1, f); }     // looped round
+    v->sndLast = f;
+}
+// (.421) one sound event: which of the sounds its event leads to fit the event's own settings. A switch on the way (e.g. the
+// voice's VoiceType: ATK, EX1, SAD...) is taken where one of the event's text settings names it, else the switch's default
+static void V3SndAddEv(V3 *v, int frame, const char *name, const uint32_t *vals, const char (*valTxt)[48], int nv) {
+    if (v->nSEv >= 32 || !name[0]) return;
+    V3SndEv *E = &v->sEv[v->nSEv++]; memset(E, 0, sizeof *E); E->frame = frame; snprintf(E->name, sizeof E->name, "%s", name);
+    if (!g_ww.n) return;
+    V3WwRow key; key.id = V3WwId(name);
+    V3WwRow *hit = (V3WwRow *)bsearch(&key, g_ww.r, g_ww.n, sizeof *g_ww.r, V3WwCmp); if (!hit) return;
+    int lo = (int)(hit - g_ww.r), hi = lo; while (lo > 0 && g_ww.r[lo - 1].id == key.id) lo--; while (hi + 1 < g_ww.n && g_ww.r[hi + 1].id == key.id) hi++;
+    int best = -1;
+    for (int pass = 0; pass < 2; pass++) for (int r = lo; r <= hi; r++) {
+        V3WwRow *R = &g_ww.r[r]; int ok = 1, m = 0, mk = -1;
+        for (int k = 0; k < R->ns && ok; k++) {
+            int f = -1; for (int q = 0; q < nv; q++) if (vals[q] == R->sw[k]) f = q;
+            if (f >= 0) { m++; mk = f; } else if (!R->df[k]) ok = 0;
+        }
+        if (!ok) continue;
+        if (pass == 0) { if (m > best) best = m; continue; }
+        if (m != best || E->nc >= 8) continue;
+        if (mk >= 0 && !E->sw[0]) snprintf(E->sw, sizeof E->sw, "%s", valTxt[mk]);
+        int si = -1; for (int q = 0; q < v->nSSrc; q++) if (!strcmp(v->sSrc[q].lab, R->lab)) si = q;
+        if (si < 0) {
+            if (v->nSSrc >= 64) continue;
+            V3SndSrc *ns = (V3SndSrc *)realloc(v->sSrc, (v->nSSrc + 1) * sizeof *ns); if (!ns) continue; v->sSrc = ns;
+            V3SndSrc *S = &v->sSrc[v->nSSrc]; memset(S, 0, sizeof *S); snprintf(S->lab, sizeof S->lab, "%s", R->lab);
+            char rel[260]; snprintf(rel, sizeof rel, "%s", R->lab); char *hs = strchr(rel, '#'); if (hs) { *hs = 0; snprintf(S->ent, sizeof S->ent, "%s", hs + 1); }
+            wchar_t wr[300]; MultiByteToWideChar(CP_UTF8, 0, rel, -1, wr, 300); for (wchar_t *q = wr; *q; q++) if (*q == L'/') *q = L'\\';
+            swprintf(S->path, 1300, L"%ls\\%ls", v->sndSrcRoot, wr);
+            si = v->nSSrc++;
+        }
+        E->cand[E->nc++] = si;
     }
 }
 /* (.417) a clip's .traef (events) - OUR reading, Pikachu's defaultidle01: root f0 = events [f1 kind ("Audio/PokeVoiceEvent"),
    f2 first frame, f3 last frame, f4 settings [f0 name, f1 type (1 number, 3 yes/no, 4 text), f2 {f0 value}]]. Listed in
    the info box; the sounds and effects themselves aren't played. */
 static void V3TrEvtLoad(V3 *v, const char *member) {
-    v->trEvt[0] = 0;
+    v->trEvt[0] = 0; V3SndFree(v); V3WwLoad(v->sndTsv);
     size_t n = 0; char e[300]; unsigned char *b = VzReadMember(v->dir, member, &n, e, sizeof e); if (!b) return;
     size_t r = n >= 4 ? TrU32(b) : n; uint32_t ne = 0; size_t ev = TrVec(b, n, TrFld(b, n, r, 0), &ne);
     size_t o = 0;
@@ -7724,17 +8435,29 @@ static void V3TrEvtLoad(V3 *v, const char *member) {
         size_t a2 = TrFld(b, n, et, 2), a3 = TrFld(b, n, et, 3);
         int f0 = a2 && a2 + 4 <= n ? (int)TrU32(b + a2) : 0, f1 = a3 && a3 + 4 <= n ? (int)TrU32(b + a3) : f0;
         char det[300] = ""; size_t dl = 0; uint32_t np = 0; size_t pv = TrVec(b, n, TrFld(b, n, et, 4), &np);
-        for (uint32_t q = 0; q < np && dl < sizeof det - 60; q++) {
+        char evName[96] = ""; uint32_t vals[16]; char valTxt[16][48]; int nv = 0;   // (.421) for playing its sound
+        for (uint32_t q = 0; q < np; q++) {
             size_t pa = V3TrTab(b, n, pv, q); char pn[64]; V3TrStr(b, n, TrFld(b, n, pa, 0), pn, sizeof pn);
             size_t t1 = TrFld(b, n, pa, 1), t2 = TrFld(b, n, pa, 2); int ty = t1 && t1 < n ? b[t1] : 0;
             if (ty != 4 || !t2 || t2 + 4 > n) continue;                // (texts: the event's names - sound, bone)
             size_t vt = t2 + TrU32(b + t2); char val[96]; V3TrStr(b, n, TrFld(b, n, vt, 0), val, sizeof val);
-            if (val[0]) dl += snprintf(det + dl, sizeof det - dl, "%s%s %s", dl ? ", " : "", pn, val);
+            if (val[0] && dl < sizeof det - 60) dl += snprintf(det + dl, sizeof det - dl, "%s%s %s", dl ? ", " : "", pn, val);
+            if (!strcmp(pn, "EventName") || (!strcmp(pn, "PreviewEventName") && !evName[0])) snprintf(evName, sizeof evName, "%s", val);
+            else if (val[0] && nv < 16 && strcmp(pn, "StopEventName")) { vals[nv] = V3WwId(val); snprintf(valTxt[nv], 48, "%s", val); nv++; }
         }
+        if (!strncmp(kind, "Audio/", 6) && strcmp(kind, "Audio/LockMotionDetector")) V3SndAddEv(v, f0, evName, vals, (const char (*)[48])valTxt, nv);
         char fr[40]; if (f1 > f0) snprintf(fr, sizeof fr, "frames %d-%d", f0, f1); else snprintf(fr, sizeof fr, "frame %d", f0);
         o += snprintf(v->trEvt + o, sizeof v->trEvt - o, "%s%s at %s%s%s%s", o ? "; " : "", kind[0] ? kind : "event", fr, det[0] ? " (" : "", det, det[0] ? ")" : "");
     }
     free(b);
+    size_t so = 0;                                               // (.421) the info box: each sound event and what it plays
+    for (int i = 0; i < v->nSEv && so < sizeof v->trSnd - 120; i++) {
+        V3SndEv *E = &v->sEv[i]; char w[200] = "";
+        if (E->nc) { const char *l = v->sSrc[E->cand[0]].lab, *sw = strstr(l, "/Switch/"); snprintf(w, sizeof w, "%s%s", sw ? sw + 8 : l, E->nc > 1 ? " (or another of its sounds, picked at random)" : ""); }
+        so += snprintf(v->trSnd + so, sizeof v->trSnd - so, "%s%s%s%s%s at frame %d -> %s", so ? "; " : "", E->name, E->sw[0] ? " (" : "", E->sw, E->sw[0] ? ")" : "", E->frame,
+                       E->nc ? w : !g_ww.n ? "no Wwise list in this scan" : "not found in the scan's Wwise list");
+    }
+    if (v->nSSrc) { InterlockedExchange(&v->sndStop, 0); v->sndThr = CreateThread(NULL, 0, V3SndThread, v, 0, NULL); }
 }
 static void V3UpdateInfo(V3 *v);
 static int V3TrSelLoad(V3 *v, int i) {     // (.415) a Pokémon Z-A clip from the model's folder
@@ -7754,7 +8477,8 @@ static int V3TrSelLoad(V3 *v, int i) {     // (.415) a Pokémon Z-A clip from th
     SetCursor(old); return ok;
 }
 static void V3SelectAnim(V3 *v, int sel) {
-    if (v->trAnim) { V3TrCmApply(v, 0, 1); V3TrCmFree(v); v->trEvt[0] = 0; }   // (.417) the eye shine back where it was; the old clip's events gone
+    if (v->trAnim) { V3TrCmApply(v, 0, 1); V3TrCmFree(v); v->trEvt[0] = 0; V3SndFree(v); }   // (.417) the eye shine back where it was; the old clip's events gone (.421: and its sounds)
+    v->sndLast = -1;
     BfSkelAnimFree(&v->anim); BfShapeAnimFree(&v->shAnim); BfVisAnimFree(&v->visAnim); BfMatAnimFree(&v->matAnim);
     v->animSel = sel; v->animFrame = 0; v->playing = 0;
     for (int a = 0; a < v->nAtt; a++) { BfSkelAnimFree(&v->att[a].anim); BfShapeAnimFree(&v->att[a].sh); BfVisAnimFree(&v->att[a].vis); BfMatAnimFree(&v->att[a].mat); }
@@ -8376,7 +9100,7 @@ struct V3ColQ;
 static void V3ColVisit(V3 *v, float x, float z, float rad, void (*fn)(void *, const float *), void *ctx);
 static void V3ColFloorFn(void *ctx, const float *c);
 static float V3WalkGround(V3 *v, float x, float z, int *in) {
-    if (V3IsDkbLayer(v)) {                               // DKB layers: the highest solid surface under the eyes (no height grid)
+    if (V3IsWalkWhole(v)) {                              // DKB layers / a Trinity scene: the highest solid surface under the eyes (no height grid)
         struct { float x, z, lim, best; } q = { x, z, v->wpos[1], -1e30f };
         V3ColVisit(v, x, z, 0, V3ColFloorFn, &q);
         *in = q.best > -1e29f; return *in ? q.best : 0;
@@ -8490,7 +9214,7 @@ static void V3WalkLoadTile(V3 *v, int tx, int tz) {
 }
 // the next tile to load, if any: the one you're in first, then the nearest; stale ones (ticks changed) again
 static void V3WalkPump(V3 *v) {
-    if (V3IsDkbLayer(v)) return;                        // (DKB layers: no tiles)
+    if (V3IsWalkWhole(v)) return;                       // (DKB layers / a Trinity scene: no tiles)
     if (!v->walk || v->thread || v->loading || v->wTileLoading) return;
     int w[4][2], n = V3WalkWanted(v, w);
     for (int k = 0; k < n; k++) { int t = V3WalkTileFind(v, w[k][0], w[k][1]); if (t < 0 || v->wTile[t].stale) { V3WalkLoadTile(v, w[k][0], w[k][1]); return; } }
@@ -8613,7 +9337,7 @@ static void V3WalkSavePath(const V3 *v, wchar_t *out, size_t n, int makeDir) {
     unsigned long long h = 1469598103934665603ULL; const wchar_t *k = v->dir;
     for (const wchar_t *q = k; *q; q++) { h ^= (unsigned)*q; h *= 1099511628211ULL; }
     for (const char *q = "|walk"; *q; q++) { h ^= (unsigned char)*q; h *= 1099511628211ULL; }
-    if (V3IsDkbLayer(v)) for (const wchar_t *q = v->geom; *q; q++) { h ^= (unsigned)*q; h *= 1099511628211ULL; }   // (DKB: one save point per layer / scenario)
+    if (V3IsWalkWhole(v)) for (const wchar_t *q = v->geom; *q; q++) { h ^= (unsigned)*q; h *= 1099511628211ULL; }   // (DKB: one save point per layer / scenario; .431 a scene: per scene)
     wchar_t exe[1024]; GetModuleFileNameW(NULL, exe, 1024); wchar_t *sl = wcsrchr(exe, L'\\'); if (sl) *sl = 0;
     wchar_t d[1100]; swprintf(d, 1100, L"%ls\\saved_views", exe); if (makeDir) CreateDirectoryW(d, NULL);
     swprintf(out, n, L"%ls\\walk_%016llx.txt", d, h);
@@ -8683,7 +9407,7 @@ static int V3WalkApplyTicks(V3 *v, const char *sv) {
 static void V3WalkStartDkb(V3 *v);
 static void V3WalkStart(V3 *v) {
     VoxPart *p = &v->part;
-    if (V3IsDkbLayer(v)) { V3WalkStartDkb(v); return; }
+    if (V3IsWalkWhole(v)) { V3WalkStartDkb(v); return; }
     if (!v->haveMesh || !v->partOk || v->thread || !(p->terrWorld[2] > 0) || p->gridW < 2 || wcscmp(v->geom, L"terrainworld")) {
         SendMessageW(v->walkCb, BM_SETCHECK, BST_UNCHECKED, 0);
         if (v->thread) MessageBoxW(v->wnd, L"Wait for the view to finish loading first.", L"Walk the world", MB_OK | MB_ICONINFORMATION);
@@ -8772,8 +9496,16 @@ static void V3WalkStart(V3 *v) {
    metres. */
 static float g_walkSpdOther; static int g_walkSkyOn; static unsigned char g_walkFarOn[VOX_MAXMAT];   // (entries ticked for the walk, unticked after)
 static int V3DkbHilltop(const V3 *v) { return !strncmp(v->dkbSky, "HillLevel", 9); }   // (the Hilltop layer: its sky model is HillLevelSky00)
+static float V3ColGround(V3 *v, float x, float z, float lim);
 static void V3WalkStartDkb(V3 *v) {
     VoxPart *p = &v->part;
+    const int dkb = V3IsDkbLayer(v);                        // (.431: else a Trinity scene - Walk the city)
+    const wchar_t *wTitle = dkb ? L"Walk the layer" : L"Walk the city";
+    if (!dkb) {                                             // a scene: its extent is the fit box (the sky and far landscape left out)
+        v->dkbHaveStart = 0; v->dkbSkyE = -1; v->dkbSkyR = 0; v->dkbFarR = -1;
+        if (p->fitOn) { memcpy(v->dkbFieldLo, p->fitLo, sizeof v->dkbFieldLo); memcpy(v->dkbFieldHi, p->fitHi, sizeof v->dkbFieldHi); }
+        else { for (int k = 0; k < 3; k++) { v->dkbFieldLo[k] = 1e30f; v->dkbFieldHi[k] = -1e30f; } }
+    }
     /* (.351) the layer's extent (what "fell out of the layer" is measured by) came from the terrain fields' triangles only:
        a stage whose fields gave none here (IntervalSkyDivingBossStage - the box wouldn't stay ticked, user 17:43) had no
        extent, and walking was refused without a word. Now: from everything drawn, and a message if there's nothing */
@@ -8781,29 +9513,30 @@ static void V3WalkStartDkb(V3 *v) {
         for (size_t q = 0; q < p->ntv; q++) for (int k = 0; k < 3; k++) { float w = p->tv[q * 3 + k]; if (w < v->dkbFieldLo[k]) v->dkbFieldLo[k] = w; if (w > v->dkbFieldHi[k]) v->dkbFieldHi[k] = w; }
     if (!v->haveMesh || !v->partOk || v->thread || !p->tv || !p->ntv || !(v->dkbFieldHi[0] > v->dkbFieldLo[0])) {
         SendMessageW(v->walkCb, BM_SETCHECK, BST_UNCHECKED, 0);
-        if (v->thread) MessageBoxW(v->wnd, L"Wait for the layer to finish loading first.", L"Walk the layer", MB_OK | MB_ICONINFORMATION);
-        else { wchar_t m[300]; swprintf(m, 300, L"There's nothing to walk on in this view (%ls).", !v->partOk ? L"the layer didn't load" : !p->tv || !p->ntv ? L"no terrain or models were drawn" : L"no extent");
-            MessageBoxW(v->wnd, m, L"Walk the layer", MB_OK | MB_ICONINFORMATION); }
+        if (v->thread) MessageBoxW(v->wnd, dkb ? L"Wait for the layer to finish loading first." : L"Wait for the city to finish loading first.", wTitle, MB_OK | MB_ICONINFORMATION);
+        else { wchar_t m[300]; swprintf(m, 300, L"There's nothing to walk on in this view (%ls).", !v->partOk ? (dkb ? L"the layer didn't load" : L"the scene didn't load") : !p->tv || !p->ntv ? L"no terrain or models were drawn" : L"no extent");
+            MessageBoxW(v->wnd, m, wTitle, MB_OK | MB_ICONINFORMATION); }
         return;
     }
     HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
     char *sv = V3WalkReadSave(v);
     g_walkSpdOther = v->wSpeedMul; v->wSpeedMul = 1;      // (the speed: 1 here unless saved - the world's own speed is kept for it)
-    {   wchar_t ini[1024]; V3WalkIni(ini, 1024); int hh = GetPrivateProfileIntW(L"3d", L"walk_player_height", 35, ini);
+    {   wchar_t ini[1024]; V3WalkIni(ini, 1024); int hh = dkb ? GetPrivateProfileIntW(L"3d", L"walk_player_height", 35, ini) : GetPrivateProfileIntW(L"3d", L"walk_city_height", 16, ini);   // (.431 the city: 1.6 m - a person, in the game's metres; OUR choice)
         v->wHeight = hh / 10.0f; if (v->wHeight < 1) v->wHeight = 1; if (v->wHeight > 10) v->wHeight = 10;
         v->wJump = GetPrivateProfileIntW(L"3d", L"walk_jump_pct", 75, ini) / 100.0f; if (v->wJump < 0.25f) v->wJump = 0.25f; if (v->wJump > 5) v->wJump = 5;
         v->wColl = GetPrivateProfileIntW(L"3d", L"walk_collide", 1, ini) ? 1 : 0; }
     v->wEye = v->wHeight * 0.93f;
     memset(v->wWorldW, 0, sizeof v->wWorldW); free(v->wGrid); v->wGrid = NULL; v->wGridW = 0; v->wAreaOn = 0;
-    if (V3DkbHilltop(v)) { v->dkbStart[0] = 132; v->dkbStart[1] = 60; v->dkbStart[2] = 352; v->dkbHaveStart = 1; }   // (Hilltop: the user's chosen start - feet at 132, 80, 352 after the 20 m drop; .294)
-    if (!strcmp(v->dkbStg, "LakeLevelStage")) { v->dkbStart[0] = -2; v->dkbStart[1] = 41; v->dkbStart[2] = 409; v->dkbHaveStart = 1; }   // (Lagoon, SL100: the user's chosen start, x -2, y 61, z 409; .332)
-    if (!strcmp(v->dkbStg, "UnderLevelStage")) { v->dkbStart[0] = -155; v->dkbStart[1] = 8; v->dkbStart[2] = 18; v->dkbHaveStart = 1; }   // (Ingot Isle Cave-In, SL10: the user's chosen start, x -155, y 28, z 18; .325)
-    if (!strncmp(v->dkbSky, "GroundLevel", 11)) { v->dkbStart[0] = 0; v->dkbStart[1] = -14; v->dkbStart[2] = -89; v->dkbHaveStart = 1; }   // (Ingot Isle, SL1: the user's chosen start, x 0, y 6, z -89 - as Hilltop's; .323)
+    if (dkb && V3DkbHilltop(v)) { v->dkbStart[0] = 132; v->dkbStart[1] = 60; v->dkbStart[2] = 352; v->dkbHaveStart = 1; }   // (Hilltop: the user's chosen start - feet at 132, 80, 352 after the 20 m drop; .294)
+    if (dkb && !strcmp(v->dkbStg, "LakeLevelStage")) { v->dkbStart[0] = -2; v->dkbStart[1] = 41; v->dkbStart[2] = 409; v->dkbHaveStart = 1; }   // (Lagoon, SL100: the user's chosen start, x -2, y 61, z 409; .332)
+    if (dkb && !strcmp(v->dkbStg, "UnderLevelStage")) { v->dkbStart[0] = -155; v->dkbStart[1] = 8; v->dkbStart[2] = 18; v->dkbHaveStart = 1; }   // (Ingot Isle Cave-In, SL10: the user's chosen start, x -155, y 28, z 18; .325)
+    if (dkb && !strncmp(v->dkbSky, "GroundLevel", 11)) { v->dkbStart[0] = 0; v->dkbStart[1] = -14; v->dkbStart[2] = -89; v->dkbHaveStart = 1; }   // (Ingot Isle, SL1: the user's chosen start, x 0, y 6, z -89 - as Hilltop's; .323)
     float sx = v->dkbHaveStart ? v->dkbStart[0] : (v->dkbFieldLo[0] + v->dkbFieldHi[0]) / 2, sz = v->dkbHaveStart ? v->dkbStart[2] : (v->dkbFieldLo[2] + v->dkbFieldHi[2]) / 2;
     float sy = v->dkbHaveStart ? v->dkbStart[1] : v->dkbFieldHi[1];
     v->wpos[0] = sx; v->wpos[1] = sy + v->wEye + 20; v->wpos[2] = sz;
     v->wyaw = 0; v->wpitch = 0; v->wFly = 0; v->wVy = 0; v->wOnGround = 0; v->wLastSpace = 0;
-    if (!strncmp(v->dkbSky, "GroundLevel", 11)) v->wyaw = 180;   // (Ingot Isle: facing south, +z - the user's choice, .326; yaw 0 faces north, -z)
+    if (dkb && !strncmp(v->dkbSky, "GroundLevel", 11)) v->wyaw = 180;   // (Ingot Isle: facing south, +z - the user's choice, .326; yaw 0 faces north, -z)
+    v->wHadSave = sv != NULL;                               // (.431: a save point wins over the city's street start)
     if (sv) {                                               // the save point
         float x, fy, z, yw, pt, sp, ht, jp; int c, fl; const char *q;
         if ((q = strstr(sv, "\nheight ")) && sscanf(q + 8, "%f", &ht) == 1 && ht >= 1 && ht <= 10) { v->wHeight = ht; v->wEye = ht * 0.93f; }
@@ -8821,12 +9554,19 @@ static void V3WalkStartDkb(V3 *v) {
     struct V3Tile *T = &v->wTile[0]; memset(T, 0, sizeof *T);
     T->cb[0] = v->dkbFieldLo[0] - 100; T->cb[1] = v->dkbFieldLo[2] - 100; T->cb[2] = v->dkbFieldHi[0] + 100; T->cb[3] = v->dkbFieldHi[2] + 100;
     V3ColBuild(v, T); T->colOnly = T->cIdx != NULL;
+    if (!dkb && T->colOnly) {                               // (.431) the city: start in the street 80 m south of the middle (Prism Tower), facing it -
+        float x = (v->dkbFieldLo[0] + v->dkbFieldHi[0]) / 2, z = (v->dkbFieldLo[2] + v->dkbFieldHi[2]) / 2 + 80;   // not on the tower's top (OUR choice)
+        float g = V3ColGround(v, x, z, 1e30f);
+        if (g > -1e29f) { v->dkbStart[0] = x; v->dkbStart[1] = g - 20; v->dkbStart[2] = z; v->dkbHaveStart = 1;   // (.433: also where a fall out of the city
+                                                                                                                  //  puts you - its "20 m up" taken back off - save point or not)
+            if (!v->wHadSave) { v->wpos[0] = x; v->wpos[1] = g + v->wEye; v->wpos[2] = z; v->wyaw = 0; v->wpitch = 0; v->wFly = 0; } }
+    }
     SetCursor(oc);
-    if (!T->colOnly) { MessageBoxW(v->wnd, L"Not enough memory for walking (the layer's solid surfaces). Collisions are off.", L"Walk the layer", MB_OK | MB_ICONWARNING); v->wColl = 0; }
+    if (!T->colOnly) { MessageBoxW(v->wnd, L"Not enough memory for walking (the solid surfaces). Collisions are off.", wTitle, MB_OK | MB_ICONWARNING); v->wColl = 0; }
     v->walk = 1; v->wLastT = GetTickCount(); v->wLift = 0; v->wLiftKeep = 0; v->wRadius = v->radius;
     g_walkSkyOn = 0;                                       // the game's sky model: ticked while walking (unticked again after, if it was)
-    if (v->dkbSkyE >= 0 && v->dkbSkyE < VOX_MAXMAT && v->hidden[v->dkbSkyE]) { v->hidden[v->dkbSkyE] = 0; g_walkSkyOn = 1; V3FillList(v); V3RequestBuild(v); }
-    {   // DK Island's backdrop (IslandLevelDistantView01, the far islands and hills): ticked while walking, unticked again after
+    if (dkb && v->dkbSkyE >= 0 && v->dkbSkyE < VOX_MAXMAT && v->hidden[v->dkbSkyE]) { v->hidden[v->dkbSkyE] = 0; g_walkSkyOn = 1; V3FillList(v); V3RequestBuild(v); }
+    if (dkb) {   // DK Island's backdrop (IslandLevelDistantView01, the far islands and hills): ticked while walking, unticked again after
         // if it was (user 17:51). After the collisions are built: it isn't walked on
         int any = 0; memset(g_walkFarOn, 0, sizeof g_walkFarOn);
         for (int e = 0; e < v->part.nmat && e < VOX_MAXMAT; e++)
@@ -8862,14 +9602,16 @@ static void V3WalkStartDkb(V3 *v) {
     InvalidateRect(v->gl, NULL, FALSE);
 }
 static void V3WalkStop(V3 *v) {
-    if (v->walk && V3IsDkbLayer(v) && g_walkSpdOther >= 1) { v->wSpeedMul = g_walkSpdOther; g_walkSpdOther = 0; }
+    if (v->walk && V3IsWalkWhole(v) && g_walkSpdOther >= 1) { v->wSpeedMul = g_walkSpdOther; g_walkSpdOther = 0; }
     if (v->walk && V3IsDkbLayer(v) && g_walkSkyOn && v->dkbSkyE >= 0 && v->dkbSkyE < VOX_MAXMAT && !v->hidden[v->dkbSkyE]) { v->hidden[v->dkbSkyE] = 1; V3FillList(v); V3RequestBuild(v); }
     g_walkSkyOn = 0;
     {   int any = 0; for (int e = 0; e < VOX_MAXMAT; e++) if (g_walkFarOn[e]) { if (v->walk && e < v->part.nmat && !v->hidden[e]) { v->hidden[e] = 1; any = 1; } g_walkFarOn[e] = 0; }
         if (any) { V3FillList(v); V3RequestBuild(v); } }
     V3WalkRelease(v); v->walk = 0; v->wStartPending = 0; KillTimer(v->wnd, V3_TIMER_WALK);
     if (v->walkCb) SendMessageW(v->walkCb, BM_SETCHECK, BST_UNCHECKED, 0);
-    ShowWindow(v->wDetLbl, SW_HIDE); ShowWindow(v->wDetSl, SW_HIDE); ShowWindow(v->wHgtLbl, SW_HIDE); ShowWindow(v->wHgtSl, SW_HIDE); ShowWindow(v->wJmpLbl, SW_HIDE); ShowWindow(v->wJmpSl, SW_HIDE); ShowWindow(v->wSpdLbl, SW_HIDE); ShowWindow(v->wSpdSl, SW_HIDE); ShowWindow(v->collCb, SW_HIDE); ShowWindow(v->resLbl, SW_SHOW); ShowWindow(v->resSl, SW_SHOW); EnableWindow(v->lod, TRUE);
+    ShowWindow(v->wDetLbl, SW_HIDE); ShowWindow(v->wDetSl, SW_HIDE); ShowWindow(v->wHgtLbl, SW_HIDE); ShowWindow(v->wHgtSl, SW_HIDE); ShowWindow(v->wJmpLbl, SW_HIDE); ShowWindow(v->wJmpSl, SW_HIDE); ShowWindow(v->wSpdLbl, SW_HIDE); ShowWindow(v->wSpdSl, SW_HIDE); ShowWindow(v->collCb, SW_HIDE);
+    if (!V3IsTrScn(v)) { ShowWindow(v->resLbl, SW_SHOW); ShowWindow(v->resSl, SW_SHOW); }   // (.433: the resolution slider is the world's / a DKB layer's - not a scene's)
+    EnableWindow(v->lod, TRUE);
     V3WalkTilesFree(v); V3SnapFree(v, &v->wBack); free(v->wGrid); v->wGrid = NULL; v->wGridW = 0;
     if (v->wAreaOn) {                                        // back to the whole world
         v->wAreaOn = 0; swprintf(v->geom, 2048, L"terrainworld");
@@ -8893,19 +9635,20 @@ static void V3WalkInfo(V3 *v) {
     // a place and press Enter to warp there (user .243: walking between the islands took too long)
     wchar_t c[200];
     const wchar_t *mode = !v->wColl ? L"Flying, collisions off" : v->wFly ? L"Flying, collisions on" : L"Walking, collisions on";
-    if (in) swprintf(c, 200, L"%ls - %.0f above the ground", mode, v->wpos[1] - v->wEye - g);
+    float ag = v->wpos[1] - v->wEye - g; if (fabsf(ag) < 0.5f) ag = 0;          // (.433: not "-0")
+    if (in) swprintf(c, 200, L"%ls - %.0f above the ground", mode, ag);
     else swprintf(c, 200, L"%ls - no ground here", mode);
     wchar_t old[200]; GetWindowTextW(v->coord, old, 200); if (wcscmp(old, c)) SetWindowTextW(v->coord, c);
     float val[3] = { v->wpos[0] - half, v->wpos[1] - v->wEye, v->wpos[2] - half };
     HWND foc = GetFocus();
     for (int k = 0; k < 3; k++) if (v->wEd[k] && foc != v->wEd[k]) {      // (not while you're typing in it)
-        wchar_t t[40], o2[40]; swprintf(t, 40, L"%.0f", val[k]); GetWindowTextW(v->wEd[k], o2, 40); if (wcscmp(o2, t)) SetWindowTextW(v->wEd[k], t);
+        wchar_t t[40], o2[40]; swprintf(t, 40, L"%.0f", fabsf(val[k]) < 0.5f ? 0.0f : val[k]); GetWindowTextW(v->wEd[k], o2, 40); if (wcscmp(o2, t)) SetWindowTextW(v->wEd[k], t);
     }
     const wchar_t *st = v->loading ? L"Loading the full detail around you..." : L"";
     if (wcscmp(v->status, st)) { swprintf(v->status, 256, L"%ls", st); V3UpdateInfo(v); }
 }
 static void V3WalkCheckArea(V3 *v) {
-    if (V3IsDkbLayer(v)) {                                 // DKB layers: all loaded already - no tiles to wait for
+    if (V3IsWalkWhole(v)) {                                // DKB layers / a Trinity scene: all loaded already - no tiles to wait for
         if (v->wLift) { v->wLift = 0; v->wLiftKeep = 0; v->wVy = 0; v->wOnGround = 0; }
         return;
     }
@@ -8976,7 +9719,7 @@ static void V3ColCeilFn(void *ctx, const float *c) {       // lowest ceiling not
 }
 // what you stand on at (x, z): the ground, or a solid surface no higher than lim (your knee: steps up, not onto walls)
 static float V3ColGround(V3 *v, float x, float z, float lim) {
-    int in = 0; float g = V3IsDkbLayer(v) ? 0 : V3WalkGround(v, x, z, &in);
+    int in = 0; float g = V3IsWalkWhole(v) ? 0 : V3WalkGround(v, x, z, &in);
     struct V3ColQ q = { x, z, lim, in ? g : -1e30f };
     V3ColVisit(v, x, z, 0, V3ColFloorFn, &q);
     return q.best;
@@ -9086,7 +9829,7 @@ static void V3WalkStep(V3 *v) {
         float a = v->wyaw * 3.14159265f / 180, p0 = v->wpos[0], p1 = v->wpos[1], p2 = v->wpos[2];
         float l = sqrtf(f * f + r * r); if (l > 1) { f /= l; r /= l; }
         V3WalkPhys(v, f, r, u, sprint, dt, sinf(a), cosf(a));
-        if (V3IsDkbLayer(v) && v->wpos[1] < v->dkbFieldLo[1] - 200) {   // DKB: fell out of the layer - back to the start, 20 m up
+        if (V3IsWalkWhole(v) && v->wpos[1] < v->dkbFieldLo[1] - 200) {   // DKB: fell out of the layer - back to the start, 20 m up (.431 and a scene)
             v->wpos[0] = v->dkbHaveStart ? v->dkbStart[0] : (v->dkbFieldLo[0] + v->dkbFieldHi[0]) / 2;
             v->wpos[2] = v->dkbHaveStart ? v->dkbStart[2] : (v->dkbFieldLo[2] + v->dkbFieldHi[2]) / 2;
             v->wpos[1] = (v->dkbHaveStart ? v->dkbStart[1] : v->dkbFieldHi[1]) + v->wEye + 20; v->wVy = 0; v->wOnGround = 0;
@@ -9201,6 +9944,8 @@ static void V3Render(V3 *v) {
                 int rm = v->runs[r].mat;
                 if (rm >= VOX_MAXMAT) {                         // placed scenery: its own texture, plain (lit colour x texture)
                     int sl = rm - VOX_MAXMAT, k = sl < v->nmtex ? v->mtexTex[sl] : -1;
+                    if (v->trAnim && sl < 512 && v->trSlotMat[sl] < VOX_MAXMAT) {   // (.419) a mesh shape the animation (or, in the bind pose, the wait) hides
+                        int mm = v->trSlotMat[sl]; if (v->animSel > 0 ? v->trHide[mm] : v->trHideBind[mm]) continue; }
                     GLuint id = k >= 0 ? v->tex[k].id : 0;
                     glMatrixMode(GL_TEXTURE); glLoadIdentity(); glMatrixMode(GL_MODELVIEW);
                     if (id) {
@@ -11059,6 +11804,124 @@ static LRESULT CALLBACK V3TextProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_SIZE) { HWND e = GetDlgItem(h, 1); if (e) MoveWindow(e, 0, 0, LOWORD(lp), HIWORD(lp), TRUE); return 0; }
     return DefWindowProcW(h, msg, wp, lp);
 }
+/* (.434) I while walking a DKB layer / the city: what's in the middle of the view - the nearest shown triangle along the line
+   of sight (every triangle tested, skipping hidden list entries), its list entry (the model), its texture slot, and the
+   spot. Told in a message box and copied, so faults (an untextured awning) can be named and looked up. */
+/* (.435) a scene's placements: which one made triangle t / vertex q (they were added in order) */
+static int V3TrPutOf(const V3 *v, size_t q, int byTri) {
+    int lo = 0, hi = v->ntrPut - 1, r = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; size_t a = byTri ? v->trPut[m].t0 : v->trPut[m].v0, b = byTri ? v->trPut[m].t1 : v->trPut[m].v1;
+        if (q < a) hi = m - 1; else if (q >= b) lo = m + 1; else { r = m; break; } }
+    return r;
+}
+static size_t V3TrPutDesc(const V3 *v, int i, wchar_t *o, size_t cap) {   // "model ... (from scene ...) placed at ..."
+    const struct V3TrPut *R = &v->trPut[i];
+    const char *md = R->mdl >= 0 && R->mdl < v->ntrMdl ? v->trMdl[R->mdl] : "?", *sc = R->scn >= 0 && R->scn < v->ntrScnF ? v->trScnF[R->scn] : "?";
+    const char *sf = strrchr(sc, '/'); sf = sf ? sf + 1 : sc;
+    return (size_t)swprintf(o, cap, L"%hs   placed at %.2f, %.2f, %.2f   (box %.1f..%.1f, %.1f..%.1f, %.1f..%.1f)   by scene %hs",
+                            md, R->T[0], R->T[1], R->T[2], R->lo[0], R->hi[0], R->lo[1], R->hi[1], R->lo[2], R->hi[2], sf);
+}
+static void V3ScnListNear(V3 *v, const float *P, float rad);
+static void V3WalkRay(V3 *v, int listNear);
+static void V3WalkIdentify(V3 *v) { V3WalkRay(v, 0); }
+static void V3WalkRay(V3 *v, int listNear) {
+    VoxPart *p = &v->part; if (!p->tv || !p->ti || !p->nti) return;
+    float a = v->wyaw * 3.14159265f / 180, pt = v->wpitch * 3.14159265f / 180;
+    double o[3] = { v->wpos[0], v->wpos[1], v->wpos[2] }, d[3] = { cosf(pt) * sinf(a), -sinf(pt), -cosf(pt) * cosf(a) };
+    double best = 1e30, bu = 0, bw = 0; size_t bt = (size_t)-1;
+    HCURSOR oc = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    for (size_t t = 0; t < p->nti; t++) {
+        int e = p->tmat ? p->tmat[t] : 0; if (e < VOX_MAXMAT && v->hidden[e]) continue;
+        const float *A = p->tv + 3 * (size_t)p->ti[t * 3], *B = p->tv + 3 * (size_t)p->ti[t * 3 + 1], *C = p->tv + 3 * (size_t)p->ti[t * 3 + 2];
+        double e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+        double h[3] = { d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0] };
+        double det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2]; if (det > -1e-12 && det < 1e-12) continue;
+        double inv = 1 / det, s[3] = { o[0] - A[0], o[1] - A[1], o[2] - A[2] };
+        double u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) * inv; if (u < 0 || u > 1) continue;
+        double q[3] = { s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0] };
+        double w = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv; if (w < 0 || u + w > 1) continue;
+        double dist = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+        if (dist > 0.01 && dist < best) { best = dist; bt = t; bu = u; bw = w; }
+    }
+    SetCursor(oc);
+    if (listNear) {                                              // N: the placed models around that spot
+        if (bt == (size_t)-1) { V3WalkRelease(v); V3WalkInfo(v); MessageBoxW(v->wnd, L"Nothing shown in the middle of the view.", L"Objects near here", MB_OK | MB_ICONINFORMATION); return; }
+        float P[3] = { (float)(o[0] + d[0] * best), (float)(o[1] + d[1] * best), (float)(o[2] + d[2] * best) };
+        V3WalkRelease(v); V3WalkInfo(v); V3ScnListNear(v, P, 30); return;
+    }
+    wchar_t m[3000];
+    if (bt == (size_t)-1) swprintf(m, 1400, L"Nothing shown in the middle of the view.");
+    else {
+        int e = p->tmat ? p->tmat[bt] : 0; unsigned sl = p->ttex ? p->ttex[bt] : 0xFFFF;
+        char tx[300]; if (sl != 0xFFFF && (int)sl < v->nmtex) snprintf(tx, sizeof tx, "%s", v->mtexName[sl]); else snprintf(tx, sizeof tx, "(none - drawn in the entry's colour)");
+        const unsigned char *rgb = p->entRgb && e < VOX_MAXMAT ? p->entRgb + 4 * e : NULL;
+        wchar_t pl[700] = L"", uvs[160] = L"";
+        int pi = v->trPut ? V3TrPutOf(v, bt, 1) : -1;
+        if (pi >= 0) { wcscpy(pl, L"Placed: "); V3TrPutDesc(v, pi, pl + 8, 690); wcscat(pl, L"\r\n"); }
+        if (p->tuv) { const float *U0 = p->tuv + 2 * (size_t)p->ti[bt * 3], *U1 = p->tuv + 2 * (size_t)p->ti[bt * 3 + 1], *U2 = p->tuv + 2 * (size_t)p->ti[bt * 3 + 2];
+            double uu = (1 - bu - bw) * U0[0] + bu * U1[0] + bw * U2[0], vv = (1 - bu - bw) * U0[1] + bu * U1[1] + bw * U2[1];
+            swprintf(uvs, 160, L"Texture spot (u, v): %.4f, %.4f   (the triangle's corners: %.3f,%.3f  %.3f,%.3f  %.3f,%.3f)\r\n", uu, vv, U0[0], U0[1], U1[0], U1[1], U2[0], U2[1]); }
+        swprintf(m, 3000, L"In the middle of the view, %.1f m away:\r\n\r\nModel (list entry %d): %hs\r\n%lsTexture: %hs\r\n%ls"
+                 L"Triangle %zu of %zu\r\nThe spot: x %.2f, y %.2f, z %.2f\r\nYou: x %.2f, y %.2f, z %.2f (eyes)\r\n\r\n(Copied. N lists the placed models around this spot.)",
+                 best, e, e < p->nmat ? p->matName[e] : "?", pl, tx, uvs, bt, p->nti,
+                 o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best, o[0], o[1], o[2]);
+        (void)rgb;
+    }
+    if (OpenClipboard(v->wnd)) { EmptyClipboard(); size_t n = (wcslen(m) + 1) * 2; HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
+        if (g) { memcpy(GlobalLock(g), m, n); GlobalUnlock(g); SetClipboardData(CF_UNICODETEXT, g); } CloseClipboard(); }
+    V3WalkRelease(v); V3WalkInfo(v);
+    MessageBoxW(v->wnd, m, L"What's there", MB_OK | MB_ICONINFORMATION);
+}
+
+/* (.435) a Trinity scene: the placed models within rad metres of a point (measured to each model's box), nearest first -
+   what, where, which scene file placed it; the surface there first (the nearest shown vertex within 3 m). */
+static void V3ScnListNear(V3 *v, const float *P, float rad) {
+    if (!v->trPut || !v->ntrPut) { MessageBoxW(v->wnd, L"This view has no list of placed models.", L"Objects near here", MB_OK | MB_ICONINFORMATION); return; }
+    VoxPart *pp = &v->part;
+    typedef struct { float d; int i; } H; H *h = (H *)malloc((size_t)v->ntrPut * sizeof(H)); if (!h) return; int n = 0;
+    for (int i = 0; i < v->ntrPut; i++) {
+        const struct V3TrPut *R = &v->trPut[i]; int e = pp->tmat && R->t1 > R->t0 ? pp->tmat[R->t0] : -1; if (e >= 0 && e < VOX_MAXMAT && v->hidden[e]) continue;
+        float dd = 0; for (int k = 0; k < 3; k++) { float q = P[k] < R->lo[k] ? R->lo[k] - P[k] : P[k] > R->hi[k] ? P[k] - R->hi[k] : 0; dd += q * q; }
+        dd = sqrtf(dd); if (dd <= rad) { h[n].d = dd; h[n].i = i; n++; }
+    }
+    for (int a = 1; a < n; a++) { H x = h[a]; int b = a; while (b > 0 && h[b - 1].d > x.d) { h[b] = h[b - 1]; b--; } h[b] = x; }   // (insertion: a few hundred)
+    size_t cap = 400 + (size_t)(n < 3000 ? n : 3000) * 800; wchar_t *txt = (wchar_t *)malloc(cap * sizeof(wchar_t)); if (!txt) { free(h); return; } size_t o = 0;
+    o += (size_t)swprintf(txt + o, cap - o, L"Placed models within %.0f m of x %.2f, y %.2f, z %.2f (distance to each model's box; 0 = the point is inside its box). OUR reading of the scene files.\r\n\r\n", rad, P[0], P[1], P[2]);
+    {   size_t bv = (size_t)-1; float bd = 9;
+        if (pp->tv && pp->tvm) for (size_t q = 0; q < pp->ntv; q++) { unsigned e = pp->tvm[q]; if (e >= VOX_MAXMAT || v->hidden[e]) continue;
+            const float *w = pp->tv + q * 3; float dd = (w[0] - P[0]) * (w[0] - P[0]) + (w[1] - P[1]) * (w[1] - P[1]) + (w[2] - P[2]) * (w[2] - P[2]); if (dd < bd) { bd = dd; bv = q; } }
+        int pi = bv != (size_t)-1 ? V3TrPutOf(v, bv, 0) : -1;
+        if (pi >= 0) { o += (size_t)swprintf(txt + o, cap - o, L"The surface there: "); o += V3TrPutDesc(v, pi, txt + o, cap - o); o += (size_t)swprintf(txt + o, cap - o, L"\r\n\r\n"); }
+        else o += (size_t)swprintf(txt + o, cap - o, L"The surface there: nothing shown within 3 m\r\n\r\n");
+    }
+    for (int k = 0; k < n && k < 3000; k++) { o += (size_t)swprintf(txt + o, cap - o, L"%6.1f m   ", h[k].d); o += V3TrPutDesc(v, h[k].i, txt + o, cap - o); o += (size_t)swprintf(txt + o, cap - o, L"\r\n"); }
+    if (!n) swprintf(txt + o, cap - o, L"(none)");
+    wchar_t tt[120]; swprintf(tt, 120, L"Objects near x %.0f, y %.0f, z %.0f", P[0], P[1], P[2]);
+    V3ShowText(v, tt, txt);
+    free(txt); free(h);
+}
+static int V3PickDepth(V3 *v, int mx, int my, float *P);
+static void V3ScnMenu(V3 *v, int mx, int my) {               // (.435) right-click in a Trinity scene
+    float P[3]; int hit = V3PickDepth(v, mx, my, P);
+    HMENU m = CreatePopupMenu(); wchar_t ct[160] = L"";
+    if (hit) {
+        swprintf(ct, 160, L"x %.2f, y %.2f, z %.2f", P[0], P[1], P[2]);
+        wchar_t mt[200]; swprintf(mt, 200, L"Copy coordinates (%ls)", ct); AppendMenuW(m, MF_STRING, 2, mt);
+        AppendMenuW(m, MF_STRING, 3, L"List placed objects near here (30 m)...");
+        AppendMenuW(m, MF_STRING, 4, L"List placed objects near here (100 m)...");
+    } else AppendMenuW(m, MF_STRING | MF_GRAYED, 1, L"Right-click something in the scene to copy its coordinates or list what's near it");
+    POINT pt = { mx, my }; ClientToScreen(v->gl, &pt);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, v->wnd, NULL);
+    DestroyMenu(m);
+    if (cmd == 2 && OpenClipboard(v->wnd)) {
+        EmptyClipboard(); size_t nb = (wcslen(ct) + 1) * sizeof(wchar_t);
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, nb); if (g) { memcpy(GlobalLock(g), ct, nb); GlobalUnlock(g); SetClipboardData(CF_UNICODETEXT, g); }
+        CloseClipboard(); return;
+    }
+    if ((cmd == 3 || cmd == 4) && v->loading) { MessageBoxW(v->wnd, L"The view is still loading - try again when it has finished.", L"Objects near here", MB_OK | MB_ICONINFORMATION); return; }
+    if (cmd == 3 || cmd == 4) V3ScnListNear(v, P, cmd == 3 ? 30.f : 100.f);
+}
+
 /* the Controls window (not modal: it can stay open beside the view) */
 static LRESULT CALLBACK V3CtlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -11113,11 +11976,12 @@ static void V3ShowControls(V3 *v) {
         L"   Double-click\treset the view\r\n"
         L"   Right-click the ground\t(terrain maps) open that area in full\r\n\tdetail, copy the coordinates, or list the\r\n\tplaced objects near there\r\n"
         L"   Right-click the map\t(DKB layer maps) copy the coordinates, or\r\n\tlist the placed objects near there\r\n"
+        L"   Right-click the scene\t(Pokémon Legends Z-A scenes) copy the coordinates,\r\n\tor list the placed models near there (30 / 100 m)\r\n"
         L"   Click an edge arrow\t(full-detail areas) move to the next area\r\n"
         L"\r\nKeys (click the view first)\r\n"
         L"   R or Home\treset the view\r\n"
         L"   T\tlook straight down (top view)\r\n"
-        L"\r\nWalk the world (Mario Kart World's whole map: tick it in the panel)\r\n"
+        L"\r\nWalk the world / the layer / the city (tick it in the panel)\r\n"
         L"   Click the view\tcapture the mouse (Esc lets it go)\r\n"
         L"   Mouse\tlook around\r\n"
         L"   W A S D\tmove forward, left, back, right\r\n"
@@ -11127,6 +11991,8 @@ static void V3ShowControls(V3 *v) {
         L"   Flying\tSpace / Shift up / down, Ctrl twice as fast\r\n"
         L"   Wheel\tslower / faster: 1 x a notch (1 to 100 times, 10 at first)\r\n"
         L"   Save\ta save point: where you are, the options and ticks (walking starts there next time)\r\n"
+        L"   I\t(walking a DKB layer or the city) what's in the middle of the view: the\r\n\tmodel, its texture and the spot's x, y, z (copied too)\r\n"
+        L"   N\t(walking the city) list the placed models within 30 m of that spot\r\n"
         L"\r\nBelow the Controls button: the place under the cursor. On terrain maps: the\r\n"
         L"game's world coordinates in metres (0 = the middle of the map), the height,\r\n"
         L"and the 125 m square (the X / Z in the light probe file names).";
@@ -11492,6 +12358,7 @@ static LRESULT CALLBACK V3GLProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ReleaseCapture();
         if (v && msg == WM_RBUTTONUP && !v->rmoved && v->partOk && v->haveMesh && v->part.gridW > 1) V3TerrainMenu(v, (short)LOWORD(lp), (short)HIWORD(lp));
         else if (v && msg == WM_RBUTTONUP && !v->rmoved && v->partOk && v->haveMesh && V3IsDkbLayer(v)) V3LayerMenu(v, (short)LOWORD(lp), (short)HIWORD(lp));
+        else if (v && msg == WM_RBUTTONUP && !v->rmoved && v->partOk && v->haveMesh && V3IsTrScn(v) && !v->walk) V3ScnMenu(v, (short)LOWORD(lp), (short)HIWORD(lp));   // (.435)
         if (v && msg == WM_LBUTTONUP && !v->rmoved && v->haveMesh) { int k = V3ArrowAt(v, (short)LOWORD(lp), (short)HIWORD(lp)); if (k >= 0) V3GoArea(v, k); }
         return 0;
     case WM_SETCURSOR:
@@ -11559,6 +12426,8 @@ static LRESULT CALLBACK V3GLProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (v && v->walk) {
             if (wp == VK_ESCAPE) { V3WalkRelease(v); V3WalkInfo(v); }
             else if (wp == 'B') { v->wDbgBack = !v->wDbgBack; InvalidateRect(v->gl, NULL, FALSE); }   // (finding faults: tint the low-detail world red)
+            else if (wp == 'I' && !(lp & 0x40000000) && V3IsWalkWhole(v)) V3WalkIdentify(v);      // (.434) what's in the middle of the view
+            else if (wp == 'N' && !(lp & 0x40000000) && V3IsTrScn(v)) V3WalkRay(v, 1);             // (.435) the placed models around it
             else if (wp == 'C' && !(lp & 0x40000000)) V3WalkSetColl(v, !v->wColl);
             else if (wp == VK_SPACE && !(lp & 0x40000000) && v->wColl) {         // Space twice quickly: fly / stop flying
                 DWORD now = GetTickCount();
@@ -12653,6 +13522,7 @@ static void V3Layout(V3 *v) {
     if ((v->part.isModel || v->trAnim) && v->hasSkeleton) {   // models: animation file and list, Play and the frame slider instead of the cut
         if (v->nAtt) { MoveWindow(v->attachCb, m, y, pw, rh, TRUE); y += rh + gap; }
         MoveWindow(v->keepCb, m, y, pw, rh, TRUE); y += rh + gap;
+        if (v->trAnim) { MoveWindow(v->trSndCb, m, y, pw, rh, TRUE); y += rh + gap; }   // (.421)
 
         MoveWindow(v->animFileCb, m, y, pw, V3S(v, 300), TRUE); y += rh + gap;
         MoveWindow(v->animCb, m, y, pw, V3S(v, 400), TRUE); y += rh + gap;
@@ -12949,6 +13819,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ShowWindow(v->attachCb, SW_HIDE);
         v->keepCb = V3Ctl(v, L"BUTTON", L"Keep in place (ignore the Root bone's travel)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, V3_KEEP);
         ShowWindow(v->keepCb, SW_HIDE); SendMessageW(v->keepCb, BM_SETCHECK, BST_CHECKED, 0);
+        v->trSndCb = V3Ctl(v, L"BUTTON", L"Play the animation's sounds", BS_AUTOCHECKBOX | WS_TABSTOP, 0, V3_TRSND);   // (.421)
+        ShowWindow(v->trSndCb, SW_HIDE); SendMessageW(v->trSndCb, BM_SETCHECK, BST_CHECKED, 0);
         v->clothCb = V3Ctl(v, L"BUTTON", L"Cloth physics (particles, links, collision)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, V3_CLOTH);
         ShowWindow(v->clothCb, SW_HIDE);
         v->hbCb = V3Ctl(v, L"BUTTON", L"Helper bones (shoulders, elbows, knees keep their shape)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, V3_HELPER);
@@ -13166,6 +14038,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             float f = v->animF0 + (GetTickCount() - v->animT0) * v->fps / 1000.0f;   // 1x = 60 frames a second (the game's rate)
             int len = v->anim.frames > 1 ? v->anim.frames - 1 : 1;
             if (f >= len) { if (v->anim.loop) f = fmodf(f, (float)len); else { f = (float)len; v->playing = 0; } }
+            if (v->trAnim) V3SndAdvance(v, f, (float)len);          // (.421) the clip's sounds
             v->animFrame = f; V3ApplyPose(v); V3UpdateFrameLabel(v); InvalidateRect(v->gl, NULL, FALSE);
         }
         return 0;
@@ -13212,8 +14085,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             V3Layout(v);
         }
-        ShowWindow(v->walkCb, !wcscmp(v->geom, L"terrainworld") || V3IsDkbLayer(v) || v->walk ? SW_SHOW : SW_HIDE);       // walking: from the whole world / a DKB layer
-        SetWindowTextW(v->walkCb, V3IsDkbLayer(v) ? L"Walk the layer (first person: click the view, WASD, Esc)" : L"Walk the world (first person: click the view, WASD, Esc)");
+        ShowWindow(v->walkCb, !wcscmp(v->geom, L"terrainworld") || V3IsWalkWhole(v) || v->walk ? SW_SHOW : SW_HIDE);       // walking: from the whole world / a DKB layer
+        SetWindowTextW(v->walkCb, V3IsDkbLayer(v) ? L"Walk the layer (first person: click the view, WASD, Esc)" : V3IsTrScn(v) ? L"Walk the city (first person: click the view, WASD, Esc)" : L"Walk the world (first person: click the view, WASD, Esc)");
         v->prbHot = -1; v->sndHot = -1; if (v->prbTip) { TOOLINFOW ti0; ZeroMemory(&ti0, sizeof ti0); ti0.cbSize = sizeof ti0; ti0.hwnd = v->gl; ti0.uId = 1; SendMessageW(v->prbTip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti0); }
         free(v->snd); v->snd = v->sndLoad; v->nsnd = v->nsndLoad; v->sndOrient = v->sndOrientLoad; v->sndLoad = NULL; v->nsndLoad = 0;
         ShowWindow(v->sndCb, V3IsTerrainGrid(v) && v->nsnd ? SW_SHOW : SW_HIDE); SendMessageW(v->sndCb, CB_SETCURSEL, v->sndSel, 0); V3SoundRange(v);
@@ -13253,6 +14126,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         v->ovlFresh = 0;
+        if (!v->part.isModel && !wcsncmp(v->geom, L"trscene:", 8)) memcpy(v->hidden, v->part.startHidden, sizeof v->hidden);   // (.426) a scene's starting ticks (the sky and far landscape off)
         if (v->part.isModel) { memcpy(v->hidden, v->part.startHidden, sizeof v->hidden); V3UploadTextures(v); v->showTex = 1; v->tieSel = -1; memset(v->tieWasShown, 0, sizeof v->tieWasShown); if (v->nAtt) V3UpdateTieNeck(v); }
         // the voxel material 0 ("Invalid") and the editor-only "Collision..." materials start hidden? keep all visible
         SendMessageW(v->lod, BM_SETCHECK, v->lodSel == 2 ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -13290,7 +14164,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         } else if (v->trAnim && v->hasSkeleton) {             // (.415) Pokémon Z-A model with a skeleton: its animations
             ShowWindow(v->cut, SW_HIDE); ShowWindow(v->cutlbl, SW_HIDE);
-            ShowWindow(v->animFileCb, SW_SHOW); ShowWindow(v->animCb, SW_SHOW); ShowWindow(v->play, SW_SHOW); ShowWindow(v->frame, SW_SHOW); ShowWindow(v->speedCb, SW_SHOW); ShowWindow(v->keepCb, SW_SHOW);
+            ShowWindow(v->animFileCb, SW_SHOW); ShowWindow(v->animCb, SW_SHOW); ShowWindow(v->play, SW_SHOW); ShowWindow(v->frame, SW_SHOW); ShowWindow(v->speedCb, SW_SHOW); ShowWindow(v->keepCb, SW_SHOW); ShowWindow(v->trSndCb, SW_SHOW);
             V3FillAnimFiles(v); V3FillAnims(v);
             V3Layout(v);
         }
@@ -13319,7 +14193,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             V3Upload(v, m);
             VoxFreeMesh(m); free(m);
             if (v->walk && v->wTileLoading) { V3WalkTileArrived(v); V3WalkPump(v); V3WalkInfo(v); }
-            if (v->walk && V3IsDkbLayer(v)) {              // walking a DKB layer: its solid triangles again (ticks changed)
+            if (v->walk && V3IsWalkWhole(v)) {             // walking a DKB layer / a scene: its solid triangles again (ticks changed)
                 struct V3Tile *T = &v->wTile[0]; V3ColFree(T);
                 T->cb[0] = v->dkbFieldLo[0] - 100; T->cb[1] = v->dkbFieldLo[2] - 100; T->cb[2] = v->dkbFieldHi[0] + 100; T->cb[3] = v->dkbFieldHi[2] + 100;
                 V3ColBuild(v, T); T->colOnly = T->cIdx != NULL; v->wOnGround = 0; V3WalkInfo(v);
@@ -13503,6 +14377,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case V3_SORT: if (HIWORD(wp) == CBN_SELCHANGE) { v->sortMode = (int)SendMessageW(v->sortCb, CB_GETCURSEL, 0, 0); v->sortDesc = 0; V3FillList(v); } break;
         case V3_FIND: if (HIWORD(wp) == EN_CHANGE) V3FillList(v); break;
         case V3_KEEP: V3ApplyPose(v); InvalidateRect(v->gl, NULL, FALSE); break;
+        case V3_TRSND: if (SendMessageW(v->trSndCb, BM_GETCHECK, 0, 0) != BST_CHECKED) V3SndStopVoices(v); v->sndLast = v->animFrame; SetFocus(v->gl); break;   // (.421)
         case V3_SPEED: if (HIWORD(wp) == CBN_SELCHANGE) {
             static const float fp[] = { 15, 30, 60, 120 };
             int k = (int)SendMessageW(v->speedCb, CB_GETCURSEL, 0, 0);
@@ -13551,7 +14426,8 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (v->playing) {
                     if (!v->anim.loop && v->animFrame >= v->anim.frames - 1) v->animFrame = 0;
                     v->animT0 = GetTickCount(); v->animF0 = v->animFrame; SetTimer(hwnd, V3_TIMER_ANIM, 16, NULL);
-                }
+                    v->sndLast = v->animFrame > 0 ? v->animFrame : -1;     // (.421) sounds from here on
+                } else V3SndStopVoices(v);
                 V3UpdateFrameLabel(v);
             }
             break;
@@ -13648,6 +14524,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         V3WalkTilesFree(v); V3SnapFree(v, &v->wBack); free(v->wGrid); v->wGrid = NULL;
         if (v->thread) { v->cancel = 1; WaitForSingleObject(v->thread, INFINITE); CloseHandle(v->thread); v->thread = NULL; }   // (it stops soon: cancel checks; never free under it)
         if (v->exportThread) { v->cancel = 1; WaitForSingleObject(v->exportThread, 60000); CloseHandle(v->exportThread); v->exportThread = NULL; }
+        V3SndFree(v);                                                // (.421) the clip's sounds: stopped and freed
         // GL: the drawing area still exists at this point (children are destroyed after this message)
         if (v->rc) {
             wglMakeCurrent(v->dc, v->rc);
@@ -13672,6 +14549,7 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (int a = 0; a < v->nAtt; a++) BfSkelAnimFree(&v->att[a].anim);
         for (int i = 0; i < v->nAttFile; i++) BfAnimFileFree(&v->attFile[i]);
         // (the GL child's DC and the list's image list go away with those windows)
+        free(v->trPut); free(v->trMdl); free(v->trScnF);   // (.435)
         free(v->mtexName); free(v->mtexTex); free(v->mtexBig); free(v->dkbSrc); free(v->dkbPreArc); free(v->dkbNatArc); free(v->dkbMv); free(v->matLab);   // (.339: these were left behind at close)
         VoxFreePart(&v->part);
         free(v);
@@ -13685,7 +14563,9 @@ static LRESULT CALLBACK V3Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // geomJson: NULL for a terrain part; for a voxel object partDir is its .alsarc.zs in the dump and geomJson the
 // extracted <name>.al__gen__VoxelGeometry.bgyml.json (grid size)
 static wchar_t g_trOutNext[1024];
-void Vox3DSetTrOut(const wchar_t *dir) { swprintf(g_trOutNext, 1024, L"%ls", dir ? dir : L""); }   // (.415) the next Trinity model's scan folder (its .tranm list)
+void Vox3DSetTrOut(const wchar_t *dir) { swprintf(g_trOutNext, 1024, L"%ls", dir ? dir : L""); }
+static wchar_t g_trSndTsvNext[1100], g_trSndSrcNext[1100];
+void Vox3DSetTrSnd(const wchar_t *tsv, const wchar_t *src) { swprintf(g_trSndTsvNext, 1100, L"%ls", tsv ? tsv : L""); swprintf(g_trSndSrcNext, 1100, L"%ls", src ? src : L""); }   // (.421) the scan's Wwise list and the game dump, for the clips' sounds   // (.415) the next Trinity model's scan folder (its .tranm list)
 void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, const wchar_t *title, HFONT font, int dpi) {
     static int registered = 0;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -13709,6 +14589,7 @@ void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, cons
     swprintf(v->dir, 2048, L"%ls", partDir);
     swprintf(v->geom, 2048, L"%ls", geomJson ? geomJson : L"");
     swprintf(v->trOut, 1024, L"%ls", g_trOutNext); g_trOutNext[0] = 0;     // (.415)
+    swprintf(v->sndTsv, 1100, L"%ls", g_trSndTsvNext); swprintf(v->sndSrcRoot, 1100, L"%ls", g_trSndSrcNext); g_trSndTsvNext[0] = g_trSndSrcNext[0] = 0;   // (.421)
     v->lodSel = 2;                                  // "Low resolution" starts ticked: quicker to open
     v->restoreTxt = V3ReadSavedView(v);             // a saved view: put back once loaded (resolution and ground layer now)
     if (v->restoreTxt) {

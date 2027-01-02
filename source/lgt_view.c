@@ -23,7 +23,7 @@ void TexViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const w
 #define LG_PREV_CLASS L"AlsarcLightPreview"
 enum { LG_FILES = 100, LG_PARAMS, LG_CMP, LG_CMPLBL, LG_DIFF, LG_UNNAMED, LG_PREVIEW, LG_INFO, LG_TEX, LG_FILESLBL, LG_TEX2 };
 
-typedef struct { char name[96]; AmFile f; } LgFile;
+typedef struct { char name[96]; AmFile f; int src; char elem[96]; } LgFile;   // (.429) src / elem: a Trinity .trlgt's file and element
 typedef struct {
     HWND wnd, files, params, cmp, cmpLbl, diff, unnamed, preview, info, tex, tex2, filesLbl;
     HFONT font, bold; int dpi;
@@ -34,6 +34,8 @@ typedef struct {
     int *rowA, *rowB, nrows;         // list row -> setting in sel / in cmp (-1 = not there)
     char texInner[128];              // collect.genvres, if the archive has one
     char flareInner[128];            // default/default.bofx (lens flare textures + settings), if there is one
+    int tr;                          // (.429) Pokémon Legends Z-A .trlgt files (not an AAMP archive)
+    char trNames[64][96]; int ntr;   // (.429) their names (file name without .trlgt)
 } LG;
 
 static int LgS(LG *v, int x) { return MulDiv(x, v->dpi, 96); }
@@ -46,7 +48,17 @@ static const struct { const char *ptype, *what; } LgKinds[] = {
     { "aglenvset", "Light presets" }, { "aglcube", "Reflection cubemaps (capture points)" }, { "aglfila", "Anti-aliasing (FXAA)" }, { "aglofx", "Lens flare (sun)" }, { "gsdw", "Shadow light, projected shadow, SSAO" }, { "aglvolm", "Light shafts (volumetric light)" }, { "aglatex", "Auto exposure (eye adaptation)" }, { "agllmap", "Light maps (shading ramps)" }, { "genv", "List of files" },
 };
 static int LgKindIdx(const char *pt) { for (int i = 0; i < (int)(sizeof LgKinds / sizeof LgKinds[0]); i++) if (!strcmp(LgKinds[i].ptype, pt)) return i; return 99; }
-static const char *LgWhat(const char *pt) { int k = LgKindIdx(pt); return k < 99 ? LgKinds[k].what : pt; }
+/* (.429) Pokémon Legends Z-A lighting (.trlgt): element types - OUR reading of their names */
+static const struct { const char *t, *what; } LgTrKinds[] = {
+    { "Global", "Colour grading, AO, exposure" }, { "Sky", "Sky, sun and moon" }, { "Fog", "Fog" }, { "Probe", "Reflection probe" },
+    { "GILightCommon", "Global illumination" }, { "Directional", "Sun / main light" }, { "Shadow", "Shadow direction" },
+    { "Ambient", "Ambient light" }, { "Selectable", "Light preset (per category)" }, { "Rim", "Rim light (per category)" },
+    { "Point", "Point light" }, { "Spot", "Spot light" }, { "OverviewHeightMapData", "Map camera (overview height map)" },
+    { "Water", "Water light" }, { "Area", "Area light" }, { "Rect", "Rectangle light" },
+};
+static const char *LgWhat(const char *pt) {
+    if (!strncmp(pt, "tr:", 3)) { for (size_t i = 0; i < sizeof LgTrKinds / sizeof LgTrKinds[0]; i++) if (!strcmp(LgTrKinds[i].t, pt + 3)) return LgTrKinds[i].what; return pt + 3; }
+    int k = LgKindIdx(pt); return k < 99 ? LgKinds[k].what : pt; }
 static void LgBase(const char *name, char *out, size_t n) { snprintf(out, n, "%s", name); char *d = strchr(out, '.'); if (d) *d = 0; }
 
 static int LgFileCmp(const void *a, const void *b) {
@@ -94,6 +106,84 @@ static int LgLoad(LG *v, const wchar_t *dump, char *err, size_t en) {
     if (!k) { snprintf(err, en, "This isn't an environment archive (SARC)."); return 0; }
     if (!v->nf) { snprintf(err, en, "No lighting settings were found inside."); return 0; }
     qsort(v->fl, v->nf, sizeof(LgFile), LgFileCmp);
+    return 1;
+}
+/* (.429) a Pokémon Legends Z-A .trlgt (FlatBuffer; OUR reading): root f1 = elements [f0 name, f1 type ("Sky", "Point"...),
+   f2 place {f0 scale, f1 rotation (radians), f2 position: 3 floats each}, f3 numbers [f0 name, f1 value], f4 colours
+   [f0 name, f1 4 floats (the 4th: intensity / alpha), f2 animation curves when it changes over time]]. Each element is
+   listed as a "file" of its own, so elements of the same type in the other .trlgt files of the folder can be compared. */
+#include "vzip_core.h"
+static uint32_t LgT32(const unsigned char *b, size_t n, size_t o) { return o + 4 <= n ? (uint32_t)b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | ((uint32_t)b[o + 3] << 24) : 0; }
+static size_t LgTFld(const unsigned char *b, size_t n, size_t t, int i) {
+    if (t + 4 > n) return 0; int32_t so; memcpy(&so, b + t, 4); size_t vt = t - so; if (vt + 4 > n || vt > n) return 0;
+    uint16_t vl = (uint16_t)(b[vt] | (b[vt + 1] << 8)); if ((size_t)(4 + 2 * i + 2) > vl || vt + 4 + 2 * i + 2 > n) return 0;
+    uint16_t o = (uint16_t)(b[vt + 4 + 2 * i] | (b[vt + 5 + 2 * i] << 8)); return o ? t + o : 0;
+}
+static size_t LgTRef(const unsigned char *b, size_t n, size_t o) { if (!o) return 0; size_t r = o + LgT32(b, n, o); return r < n ? r : 0; }
+static size_t LgTVec(const unsigned char *b, size_t n, size_t o, uint32_t *cnt) { size_t p = LgTRef(b, n, o); *cnt = p ? LgT32(b, n, p) : 0; if (p && p + 4 + (size_t)*cnt * 4 > n) *cnt = 0; return p ? p + 4 : 0; }
+static void LgTStr(const unsigned char *b, size_t n, size_t o, char *out, size_t on) {
+    out[0] = 0; size_t p = LgTRef(b, n, o); if (!p) return; uint32_t l = LgT32(b, n, p); if (p + 4 + l > n) return;
+    snprintf(out, on, "%.*s", (int)l, (const char *)b + p + 4);
+}
+static void LgTAdd(AmFile *f, const char *obj, const char *name, int type, const float *x, int nx, const char *text) {
+    AmParam p; memset(&p, 0, sizeof p); snprintf(p.obj, sizeof p.obj, "%s", obj); snprintf(p.name, sizeof p.name, "%s", name);
+    p.named = 1; p.type = type; p.nf = nx; for (int i = 0; i < nx && i < 4; i++) p.f[i] = x[i]; if (text) snprintf(p.text, sizeof p.text, "%s", text);
+    AmAdd(f, &p);
+}
+static int LgLoadTrOne(LG *v, const wchar_t *arch, const char *inner, int src) {
+    size_t n = 0; char e[200]; unsigned char *b = VzReadMember(arch, inner, &n, e, sizeof e); if (!b) return 0;
+    size_t r = LgT32(b, n, 0); uint32_t ne = 0; size_t ev = LgTVec(b, n, LgTFld(b, n, r, 1), &ne); int got = 0;
+    for (uint32_t k = 0; k < ne && k < 512; k++) {
+        size_t el = LgTRef(b, n, ev + 4 * k); if (!el) continue;
+        LgFile *q = (LgFile *)realloc(v->fl, (size_t)(v->nf + 1) * sizeof(LgFile)); if (!q) break;
+        v->fl = q; LgFile *f = &v->fl[v->nf]; memset(f, 0, sizeof *f); f->src = src;
+        char nm[96], ty[32]; LgTStr(b, n, LgTFld(b, n, el, 0), nm, sizeof nm); LgTStr(b, n, LgTFld(b, n, el, 1), ty, sizeof ty);
+        snprintf(f->elem, sizeof f->elem, "%s", nm);
+        if (v->ntr > 1) snprintf(f->name, sizeof f->name, "%s  (%s)", nm, v->trNames[src]); else snprintf(f->name, sizeof f->name, "%s", nm);
+        snprintf(f->f.ptype, sizeof f->f.ptype, "tr:%s", ty);
+        size_t pl = LgTRef(b, n, LgTFld(b, n, el, 2));
+        if (pl) { static const char *pn[3] = { "Scale", "Rotation (radians)", "Position" };
+            for (int i = 0; i < 3; i++) { size_t o = LgTFld(b, n, pl, i); if (!o || o + 12 > n) continue; float x[3]; memcpy(x, b + o, 12); LgTAdd(&f->f, "Place", pn[i], AM_VEC3, x, 3, NULL); } }
+        uint32_t nn = 0; size_t nv = LgTVec(b, n, LgTFld(b, n, el, 3), &nn);
+        for (uint32_t i = 0; i < nn && i < 1024; i++) {
+            size_t t = LgTRef(b, n, nv + 4 * i); if (!t) continue; char pn[64]; LgTStr(b, n, LgTFld(b, n, t, 0), pn, sizeof pn);
+            size_t o = LgTFld(b, n, t, 1); float x = 0; if (o && o + 4 <= n) memcpy(&x, b + o, 4);
+            char an[80]; snprintf(an, sizeof an, LgTFld(b, n, t, 2) ? "%s (animated)" : "%s", pn);
+            LgTAdd(&f->f, "", an, AM_F32, &x, 1, NULL);
+        }
+        uint32_t nc = 0; size_t cv = LgTVec(b, n, LgTFld(b, n, el, 4), &nc);
+        for (uint32_t i = 0; i < nc && i < 1024; i++) {
+            size_t t = LgTRef(b, n, cv + 4 * i); if (!t) continue; char pn[64]; LgTStr(b, n, LgTFld(b, n, t, 0), pn, sizeof pn);
+            size_t o = LgTFld(b, n, t, 1); float x[4] = { 0, 0, 0, 0 }; if (o && o + 16 <= n) memcpy(x, b + o, 16);
+            char an[80]; snprintf(an, sizeof an, LgTFld(b, n, t, 2) ? "%s (animated)" : "%s", pn);
+            int isCol = strstr(pn, "Color") || strstr(pn, "color");
+            LgTAdd(&f->f, "", an, isCol ? AM_COLOR : AM_VEC4, x, 4, NULL);
+        }
+        v->nf++; got++;
+    }
+    free(b); return got;
+}
+// list: the .trlgt files' inner paths, '\n' between; first: the one to show first
+static int LgLoadTr(LG *v, const wchar_t *arch, const char *list, const char *first, char *err, size_t en) {
+    v->tr = 1; const char *q = list; char one[600];
+    while (*q && v->ntr < 64) {
+        size_t l = strcspn(q, "\n"); snprintf(one, sizeof one, "%.*s", (int)l, q); q += l; if (*q) q++;
+        if (!one[0]) continue;
+        const char *sl = strrchr(one, '/'); snprintf(v->trNames[v->ntr], 96, "%s", sl ? sl + 1 : one);
+        char *dot = strstr(v->trNames[v->ntr], ".trlgt"); if (dot) *dot = 0;
+        v->ntr++;
+    }
+    q = list; int src = 0, firstSrc = 0;
+    while (*q && src < v->ntr) {
+        size_t l = strcspn(q, "\n"); snprintf(one, sizeof one, "%.*s", (int)l, q); q += l; if (*q) q++;
+        if (!one[0]) continue;
+        if (first && !strcmp(one, first)) firstSrc = src;
+        int at = v->nf; LgLoadTrOne(v, arch, one, src);
+        if (src == firstSrc && first && !strcmp(one, first) && v->nf > at) v->sel = at;
+        src++;
+    }
+    if (!v->nf) { snprintf(err, en, "No lighting settings were found in this .trlgt file."); return 0; }
+    if (v->sel < 0) v->sel = 0;
     return 1;
 }
 static int LgFindFile(LG *v, const char *name) { for (int i = 0; i < v->nf; i++) if (!_stricmp(v->fl[i].name, name)) return i; return -1; }
@@ -246,10 +336,62 @@ static void LgSwatch(HDC dc, int x, int y, int s, COLORREF c, const wchar_t *lab
     FrameRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
     SetTextColor(dc, tc); TextOutW(dc, x + s + 4, y + (s - 14) / 2, label, (int)wcslen(label));
 }
+// (.429) a .trlgt element of the same file as the one shown, by type (and name), and a setting in it
+static const AmFile *LgTrEl(LG *v, const char *type, const char *elem) {
+    int src = v->fl[v->sel].src; char pt[40]; snprintf(pt, sizeof pt, "tr:%s", type);
+    for (int i = 0; i < v->nf; i++) if (v->fl[i].src == src && !strcmp(v->fl[i].f.ptype, pt) && (!elem || !strcmp(v->fl[i].elem, elem))) return &v->fl[i].f;
+    return NULL;
+}
+static void LgPaintPreviewTr(LG *v, HDC dc, RECT rc) {
+    int W = rc.right, H = rc.bottom;
+    const AmFile *sky = LgTrEl(v, "Sky", NULL), *fog = LgTrEl(v, "Fog", NULL), *dir = LgTrEl(v, "Directional", NULL), *d0 = LgTrEl(v, "Selectable", "dir_0");
+    const AmParam *zen = AmFind(sky, "", "SkyZenithColor"), *hor = AmFind(sky, "", "SkyHorizonColor"), *cld = AmFind(sky, "", "SkyCloudColor");
+    const AmParam *fogC = AmFind(fog, "", "DistanceFogColorFar"), *fogN = AmFind(fog, "", "DistanceFogNear"), *fogF = AmFind(fog, "", "DistanceFogFar");
+    const AmParam *rot = AmFind(dir, "Place", "Rotation (radians)"), *sunC = AmFind(d0, "", "Color"), *sunI = AmFind(d0, "", "Intensity");
+    int nl = 0; for (int i = 0; i < v->nf; i++) if (v->fl[i].src == v->fl[v->sel].src && (!strcmp(v->fl[i].f.ptype, "tr:Point") || !strcmp(v->fl[i].f.ptype, "tr:Spot"))) nl++;
+    COLORREF cTop = zen ? LgRgb(zen->f, 1) : RGB(70, 90, 130), cHor = hor ? LgRgb(hor->f, 1) : LgMix(cTop, RGB(255, 255, 255), 0.4f);
+    COLORREF cFog = fogC ? LgRgb(fogC->f, 1) : cHor, cSun = sunC ? LgRgb(sunC->f, 1) : RGB(255, 245, 220);
+    int horizon = H * 62 / 100;
+    if (sky) { LgGrad(dc, 0, 0, W, horizon, cTop, cHor); }
+    else { HBRUSH bb = CreateSolidBrush(RGB(40, 40, 48)); RECT r0 = { 0, 0, W, horizon }; FillRect(dc, &r0, bb); DeleteObject(bb); }
+    LgGrad(dc, 0, horizon, W, H, LgMix(RGB(90, 90, 90), cFog, fogC ? 0.6f : 0.2f), RGB(40, 40, 40));
+    if (cld) { HBRUSH cb = CreateSolidBrush(LgMix(cHor, LgRgb(cld->f, 1), 0.6f)); HGDIOBJ o = SelectObject(dc, cb); SelectObject(dc, GetStockObject(NULL_PEN));
+        for (int k = 0; k < 4; k++) { int cx = W * (2 * k + 1) / 9, cy = horizon / 3 + (k & 1) * LgS(v, 18); Ellipse(dc, cx - LgS(v, 50), cy - LgS(v, 10), cx + LgS(v, 50), cy + LgS(v, 10)); }
+        SelectObject(dc, o); DeleteObject(cb); }
+    double elev = 45, az = 0;
+    if (rot && rot->nf >= 3) { elev = -rot->f[0] * 180 / 3.14159265; az = rot->f[1] * 180 / 3.14159265; while (az > 180) az -= 360; while (az < -180) az += 360; }
+    if (dir && elev > -5) {
+        int sx = W / 2 + (int)(az / 180.0 * (W / 2 - LgS(v, 40))), sy = horizon - (int)(elev / 90.0 * (horizon - LgS(v, 26))), sr = LgS(v, 12);
+        HBRUSH br = CreateSolidBrush(cSun); HGDIOBJ o = SelectObject(dc, br); SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, sx - sr, sy - sr, sx + sr, sy + sr); SelectObject(dc, o); DeleteObject(br);
+    }
+    SetBkMode(dc, TRANSPARENT); HGDIOBJ of = SelectObject(dc, v->font);
+    wchar_t t[600];
+    swprintf(t, 600, L"Rough preview of %hs.trlgt (its Sky, Fog, sun and first light preset) - OUR reading; the game mixes in much more", v->trNames[v->fl[v->sel].src]);
+    RECT tr = { LgS(v, 8), LgS(v, 6), W - LgS(v, 8), LgS(v, 26) };
+    SetTextColor(dc, RGB(0, 0, 0)); OffsetRect(&tr, 1, 1); DrawTextW(dc, t, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SetTextColor(dc, RGB(255, 255, 255)); OffsetRect(&tr, -1, -1); DrawTextW(dc, t, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    int s = LgS(v, 16), y = H - s - LgS(v, 8), x = LgS(v, 8);
+    RECT band = { 0, y - LgS(v, 5), W, H }; HBRUSH dk = CreateSolidBrush(RGB(30, 30, 36)); FillRect(dc, &band, dk); DeleteObject(dk);
+    struct { const AmParam *p; const wchar_t *n; } sw[] = { { zen, L"Sky (top)" }, { hor, L"Sky (horizon)" }, { cld, L"Clouds" }, { fogC, L"Fog" }, { sunC, L"Main light" } };
+    for (int i = 0; i < (int)(sizeof sw / sizeof sw[0]); i++) {
+        if (!sw[i].p || sw[i].p->nf < 3) continue;
+        LgSwatch(dc, x, y, s, LgRgb(sw[i].p->f, 1), sw[i].n, RGB(230, 230, 230));
+        SIZE sz; GetTextExtentPoint32W(dc, sw[i].n, (int)wcslen(sw[i].n), &sz); x += s + sz.cx + LgS(v, 18);
+    }
+    int at = 0; t[0] = 0;
+    if (dir) at += swprintf(t + at, 600 - at, L"Sun %.0f\x00B0 above the horizon", elev);
+    if (sunI) at += swprintf(t + at, 600 - at, L"%lslight \x00D7%g", at ? L"   \x00B7   " : L"", sunI->f[0]);
+    if (fogN && fogF) at += swprintf(t + at, 600 - at, L"%lsfog %g \x2192 %g", at ? L"   \x00B7   " : L"", fogN->f[0], fogF->f[0]);
+    if (nl) at += swprintf(t + at, 600 - at, L"%ls%d point / spot lights", at ? L"   \x00B7   " : L"", nl);
+    if (t[0]) { SetTextColor(dc, RGB(230, 230, 230)); RECT r2 = { x + LgS(v, 10), y - 1, W - LgS(v, 8), y + s + 2 }; DrawTextW(dc, t, -1, &r2, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS); }
+    SelectObject(dc, of);
+}
 static void LgPaintPreview(LG *v, HDC dc, RECT rc) {
     int W = rc.right, H = rc.bottom;
     HBRUSH bg = CreateSolidBrush(RGB(40, 40, 48)); FillRect(dc, &rc, bg); DeleteObject(bg);
     if (v->sel < 0) return;
+    if (v->tr) { LgPaintPreviewTr(v, dc, rc); return; }
     char base[96]; LgBase(v->fl[v->sel].name, base, sizeof base);
     const AmFile *env = LgPick(v, base, "aglenv"), *sky = LgPick(v, base, "aglsky"), *proj = LgPick(v, base, "projgfxbase");
     const AmParam *skyC = AmFind(env, "HemisphereLight", "SkyColor"), *grdC = AmFind(env, "HemisphereLight", "GroundColor");
@@ -414,7 +556,7 @@ static LRESULT CALLBACK LgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         v = (LG *)((CREATESTRUCTW *)lp)->lpCreateParams; SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)v); v->wnd = hwnd;
-        v->filesLbl = LgCtl(v, L"STATIC", L"Files in this environment archive:", SS_LEFT, 0, LG_FILESLBL);
+        v->filesLbl = LgCtl(v, L"STATIC", v->tr ? (v->ntr > 1 ? L"Lights and settings (this folder's .trlgt files):" : L"Lights and settings in this .trlgt file:") : L"Files in this environment archive:", SS_LEFT, 0, LG_FILESLBL);
         v->files = LgCtl(v, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, LG_FILES);
         ListView_SetExtendedListViewStyle(v->files, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         v->tex = LgCtl(v, L"BUTTON", L"Environment textures (collect.genvres)", BS_PUSHBUTTON | WS_TABSTOP, 0, LG_TEX);
@@ -433,7 +575,7 @@ static LRESULT CALLBACK LgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ListView_SetExtendedListViewStyle(v->params, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
         {
             LVCOLUMNW c; ZeroMemory(&c, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH;
-            c.pszText = (LPWSTR)L"File"; c.cx = LgS(v, 150); ListView_InsertColumn(v->files, 0, &c);
+            c.pszText = (LPWSTR)(v->tr ? L"Element" : L"File"); c.cx = LgS(v, 150); ListView_InsertColumn(v->files, 0, &c);
             c.pszText = (LPWSTR)L"Settings for"; c.cx = LgS(v, 116); ListView_InsertColumn(v->files, 1, &c);
             c.pszText = (LPWSTR)L"Group"; c.cx = LgS(v, 170); ListView_InsertColumn(v->params, 0, &c);
             c.pszText = (LPWSTR)L"Setting"; c.cx = LgS(v, 190); ListView_InsertColumn(v->params, 1, &c);
@@ -519,9 +661,9 @@ void LgtViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const w
         WNDCLASSEXW wc = { 0 }; wc.cbSize = sizeof wc; wc.lpfnWndProc = LgProc; wc.hInstance = in; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
         wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.lpszClassName = LG_CLASS;
         wc.hIcon = (HICON)SendMessageW(owner, WM_GETICON, ICON_BIG, 0); wc.hIconSm = (HICON)SendMessageW(owner, WM_GETICON, ICON_SMALL, 0);
-        RegisterClassExW(&wc);
+        if (!GetClassInfoExW(in, LG_CLASS, &wc)) RegisterClassExW(&wc);
         WNDCLASSEXW pc = { 0 }; pc.cbSize = sizeof pc; pc.lpfnWndProc = LgPrevProc; pc.hInstance = in; pc.hCursor = LoadCursor(NULL, IDC_ARROW);
-        pc.lpszClassName = LG_PREV_CLASS; RegisterClassExW(&pc);
+        pc.lpszClassName = LG_PREV_CLASS; if (!GetClassInfoExW(in, LG_PREV_CLASS, &pc)) RegisterClassExW(&pc);
         reg = 1;
     }
     LG *v = (LG *)calloc(1, sizeof(LG)); if (!v) return;
@@ -540,6 +682,36 @@ void LgtViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const w
     HWND wnd = CreateWindowExW(0, LG_CLASS, v->title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, w, h, NULL, NULL, in, v);
     if (!wnd) { for (int i = 0; i < v->nf; i++) AmFree(&v->fl[i].f); free(v->fl); free(v); return; }
     if (wnd) UiSkinWindow(wnd);                 // the main window's dark look
+    ShowWindow(wnd, SW_SHOW);
+}
+
+// (.429) Pokémon Legends Z-A: the .trlgt files (list: inner paths in the archive, '\n' between) of arch (data.trpfs)
+void LgtViewOpenTr(HWND owner, const wchar_t *arch, const char *list, const char *first, const wchar_t *title, HFONT font, int dpi) {
+    static int reg = 0;
+    HINSTANCE in = GetModuleHandleW(NULL);
+    if (!reg) {
+        WNDCLASSEXW wc = { 0 }; wc.cbSize = sizeof wc; wc.lpfnWndProc = LgProc; wc.hInstance = in; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.lpszClassName = LG_CLASS;
+        wc.hIcon = (HICON)SendMessageW(owner, WM_GETICON, ICON_BIG, 0); wc.hIconSm = (HICON)SendMessageW(owner, WM_GETICON, ICON_SMALL, 0);
+        if (!GetClassInfoExW(in, LG_CLASS, &wc)) RegisterClassExW(&wc);
+        WNDCLASSEXW pc = { 0 }; pc.cbSize = sizeof pc; pc.lpfnWndProc = LgPrevProc; pc.hInstance = in; pc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        pc.lpszClassName = LG_PREV_CLASS; if (!GetClassInfoExW(in, LG_PREV_CLASS, &pc)) RegisterClassExW(&pc);
+        reg = 1;
+    }
+    LG *v = (LG *)calloc(1, sizeof(LG)); if (!v) return;
+    v->font = font; v->dpi = dpi ? dpi : 96; v->sel = -1; v->cmpSel = -1;
+    swprintf(v->title, 600, L"Lighting - %ls", title); swprintf(v->dump, 2048, L"%ls", arch);
+    char err[300] = "";
+    if (!LgLoadTr(v, arch, list, first, err, sizeof err)) {
+        wchar_t m[2600]; swprintf(m, 2600, L"The lighting settings couldn't be read.\n\n%hs", err);
+        MessageBoxW(owner, m, L"Lighting viewer", MB_ICONINFORMATION);
+        for (int i = 0; i < v->nf; i++) AmFree(&v->fl[i].f);
+        free(v->fl); free(v); return;
+    }
+    int w = MulDiv(1200, v->dpi, 96), h = MulDiv(820, v->dpi, 96);
+    HWND wnd = CreateWindowExW(0, LG_CLASS, v->title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, w, h, NULL, NULL, in, v);
+    if (!wnd) { for (int i = 0; i < v->nf; i++) AmFree(&v->fl[i].f); free(v->fl); free(v); return; }
+    UiSkinWindow(wnd);
     ShowWindow(wnd, SW_SHOW);
 }
 

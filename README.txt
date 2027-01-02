@@ -40,6 +40,62 @@ BOOKMARKS
   bookmarks that opened the base\romfs copy now open the update's copy (when the update has that file), once. And a
   bookmark you add with the star now opens exactly the copy you starred (before, a file the update and base both have
   was saved in a way that opened base's).
+  (.429) Pokémon Legends Z-A is known by its Lumiose City field scene, with built-in bookmarks from the update
+  (updates\393216\romfs): 3D - Lumiose City (the whole city: world\ik_scene\field\area\t1\sub_scene\field_\
+  field_0.trscn), Pikachu (pm0025_00_00); Audio - Music (BGM.bnk), Pokémon cries (PM_VOICE.bnk); Textures -
+  Pikachu's body, Lumiose roof tiles; Layouts - Title menu, Pokédex; Fonts - Menu font (Rodin), Numbers font (DIN
+  bold); Other - Every Pokémon's model files (poke_resource_table.trpmcatalog), Pikachu's settings (.trpokecfg).
+  Lighting - Mega Evolution area (env_mega_area: sky, sun, fog), Inside Quasar (env_t1_b_quasar: its point and spot
+  lights); Events - Pikachu's attack (attack01: cry, whoosh, effect), The player running (run01: footsteps).
+  None for Video: the scan found no video files in this game (.trbik is a skeleton's IK settings - the legs and
+  feet of each character - not a Bink video).
+  (.429) Lighting viewer: Pokémon Legends Z-A .trlgt files (light\env\..., light\spl\... for cutscenes). Each
+  element - Global (colour grading), Sky, Fog, Probe, Directional (sun), Ambient, light presets dir_0-7, rim lights,
+  point and spot lights - is listed with its place (scale, rotation, position), numbers and colours (swatches; the
+  4th number of a colour is its intensity - OUR reading; "(animated)" where it changes over time). The other .trlgt
+  files of the same folder are listed too, so e.g. a cutscene's cuts (spl_ev_d004, _c01, _c04) can be compared
+  element by element. The preview draws its sky, fog, sun and main light colour.
+  Events viewer: .traef animation events - the events an animation starts at its frames (sounds, Pokémon cries,
+  particles, settings for the character or AI), by frame, with the joint and settings, and a timeline strip
+  coloured by kind; the other animations of the same folder are on the left. OUR reading.
+  (.430) Pokémon Legends Z-A fonts and layouts open: the Font viewer and Layout viewer read just the one file they
+  need from inside data.trpfs (before, they tried to read the whole many-GB archive and failed - "error 0" for fonts,
+  "Loading..." for ever for layouts). The main window's previews of those files work again for the same reason.
+  Bookmarks changed: Audio - "Music - a 60-second piece" and "Pikachu's cry" (both streamed from Stream.pck: BGM.bnk
+  and PM_VOICE.bnk only hold the first 0.1-0.3 seconds of each sound); Textures - "A story scene picture" and "A
+  Pokémon icon (ob0009)" (the model textures are near-white because the game's shaders colour them). The old four
+  are taken out once. The Events window's title now follows the animation picked on the left.
+  (.431) The "Pikachu's cry" bookmark now opens the Pokédex cry (Stream.pck\sfx\814768340.wem: the INDEX voice type of
+  PLAY_PV_0025, the one the game picks by default). Like Legends: Arceus, the game uses Pikachu's original Game Boy-style
+  digitized cry, not the anime voice - so it buzzes; that is the sound, not a decoding fault (the PTADPCM decoder matches
+  vgmstream's). The .430 one (236433966) was another of Pikachu's voice sounds and is taken out once.
+  (.431) Walk the city: Pokémon Legends Z-A's city scene (e.g. the Lumiose City bookmark) can be walked in first person
+  - tick "Walk the city" in the 3D view's panel, click the view, WASD and the mouse, Space to jump (twice to fly), Shift
+  to run, C for collisions, Esc to stop. The same controls, sliders, warp boxes and save point as Walk the world / Walk the
+  layer. Everything shown is solid (the sky and far landscape aren't); your height starts at 1.6 m (the game's sizes are
+  metres - OUR reading); falling out of the city puts you back at the start.
+  (.432) Walk the city starts in the street 80 m south of Prism Tower, facing it (not on the tower's top), unless you
+  have a save point there.
+  (.433) Walk the city: falling out of the city puts you back in that street (not on the tower, even with a save
+  point); stopping the walk no longer shows the (world / layer) Resolution slider; "-0 above the ground" shows as 0.
+  (.434) Walking a DKB layer or the city: press I to see what's in the middle of the view - the model (its list entry),
+  its texture (or "none") and the exact x, y, z of that spot, also copied to the clipboard. For naming faults.
+  (.435) Pokémon Legends Z-A scenes (the city): right-click the 3D view - Copy coordinates, or List placed objects near
+  here (30 m or 100 m): every placed model near that point, nearest first (measured to its box), with its model file, where
+  it's placed, its box and the scene file that placed it; the surface clicked first. While walking: N lists them around
+  the spot in the middle of the view. I now also says which placed model file it is and the texture spot (u, v).
+  (.436) Shop holograms are no longer white: the IkHologram materials (the boutiques' bag and T-shirt signs, the
+  restaurants', the Pokémon Centre's signs, the tournament boards - ~50 models in Lumiose) take their picture from
+  AlbedoColorMap, which is now read. Drawn solid - the game's hologram look (scan lines, dither, outline, glow) is left
+  out (OUR reading). Plain white awnings stay white: checked with I - they use a white part of their building's texture.
+  (.437) Scenes: a placed model with an animation beside it (<model>_anim.tranm) is placed in that animation's first
+  frame, as the game starts it - the Pokémon Centre's hologram showed its four items (Revive, spray, Potion, Poké Ball)
+  piled on one spot in the bind pose; the game shows one at a time. OUR choice of frame. The info box counts them.
+  (.438) ...including models whose parts hang whole on skeleton nodes (no per-vertex weights - the hologram's items hang
+  on scaling_grp_* nodes, shape "X_shape" on node "X"): the skeleton is read and each part moved by its node at that
+  frame (only for models with an _anim.tranm beside them). The hologram's outline shells (…holo_outline: a thin cyan
+  rim in the game, a solid cyan skin here that hid the red and white Poké Ball) are left out and counted.
+
 
 EXTRACT
   Choose a RomFS folder, the top folder of a dump, or a NUP file (.nup) - Browse asks which (base, updates and
@@ -480,7 +536,75 @@ OTHER FORMATS
            shine slides while the eyelids shut (eye01) - and the eye is re-baked as it moves; its shown /
            hidden tracks are all "shown" in our samples and aren't used. Its .traef events (e.g. a voice
            sound at frames 17-18) are listed in the info box, not played. .trcrv: a few keyed values with
-           no names - not used. The .trmsh JSON's "mesh" lists each
+           no names - not used. (2027-01-01.418) Each .tracm's show / hide tracks are read into its
+           JSON, and the scan writes _tracm_show_hide.txt: every .tracm whose tracks aren't all "always
+           shown", with the mesh shapes that differ (all 17 of Pikachu's we've seen show every shape). (2027-01-01.419) The 3D view plays them:
+           each mesh shape is shown or hidden as the animation's .tracm says (OUR reading: type 1 one value;
+           2 a bit per frame; 3 / 4 frame numbers, u16 / u8, with a bit each - checked on all 80938 .tracm
+           of the scan's list, and on Slowbro's sleep and blink). With no animation picked, parts show as the
+           model's wait animation starts, so spare eyes and eyelids stay hidden. A material used by two mesh
+           shapes gets a list entry for each ("body_a [body]"). (.420) The scan reads every .traef's events into
+           its JSON and writes _traef_events.txt (each kind of event, how often, and its settings' values), and
+           _wwise_event_sounds.txt (each Wwise event and the sounds its banks lead to) - the ground work for
+           playing animation sounds and effects. (.421) The 3D view plays a clip's sounds at their frames
+           (Audio/PostEvent, PokeVoiceEvent, PostLoopEvent; "Play the animation's sounds" turns them off), and
+           the info box says which sound each event plays. _wwise_event_sounds.txt is now built from every bank's
+           events, play actions, containers and sounds (OUR reading of the banks: a switch container's switch
+           groups - e.g. the voice's VoiceType ATK / EX1 / SAD - are matched to the event's own settings, else
+           its default; where several sounds fit, as with a random container, one is picked at random). Not
+           copied from the game: Probability and Priority aren't applied, a loop sound plays once, the sound
+           isn't placed at its bone, and effects (Particle/...) are only listed - ns2dig can't draw the game's
+           particles. (.420's list was empty: the banks beside Stream.pck weren't found inside a NUP archive.)
+           (.422) Scenes: a .trscn opens in the 3D view with every model it places, where it places it -
+           objects (position, rotation, scale; children relative to their parent), object templates, models, and
+           instance lists (.trins: a model's places as 4 x 4 matrices) - and its sub-scenes. Each model is read
+           once; textures are small (256). The scan names scenes that had no name from their own name
+           (<folder>/<name>_/<name>_0.trscn, kept only when the hash matches - all 431 of Lumiose City's pack in
+           OUR test), and the scene JSON lists what it places ("scene"). Not yet: the game's list of which scenes
+           make up a whole area (a city block, a district's small objects and its trees are separate scenes).
+           (.423) Materials with the "Shadow" shader (shapes only for casting shadows: three crossed cards in
+           each tree, a box over each building) aren't drawn - in a single model they start unticked. Where a
+           material says EnableVertexBaseColor, its colour texture is multiplied by the vertex colours (Lumiose's
+           roofs and walls: green, blue, red, orange - they were white). OUR reading; vertex colours used as
+           they are stored (not converted from linear), VertexColorIntensity not applied.
+           (.424) A whole area at once: opening Lumiose City's own root scene
+           (world/ik_scene/field/area/t1/sub_scene/field_/field_0.trscn) shows the whole city - every block
+           (t1_bk01 - t1_bk25), their buildings, and the small / medium / large object and light scenes of every
+           district. Versions the game swaps in for a story step or quest (scene files named "_replace...") are
+           left out, as they'd stand on top of the normal ones - OUR choice; the info box lists them and each still
+           opens on its own. Models are placed biggest first, so if the vertex limit (24 million) is reached it's
+           small, many-times-placed objects that are left out (the info box counts them). With over 1,500
+           material textures, each is 128 pixels.
+           (.425) Where a place has only "_replace" versions (no plain scene beside them) the first version by name
+           is drawn, so it isn't an empty hole: the dungeon entrance west of the centre (t1_g02_1_dungeon_entrance
+           _replace01) and the Prism Tower's place (t1_replace_000_sub1: the tower's far model in its first
+           scaffolding - sub1 to sub7 are the tower through the story). Versions beside a plain scene are still left
+           out; versions without a number (..._replace_allchrcol, ..._replace_yukarizone) too. The info box lists
+           both, and sub-scenes the field lists that aren't in the game's files. OUR choice, from the names - the
+           game picks by story progress, which ns2dig doesn't read. The sky dome and the far landscape
+           (field/model/env/sky, enkei: ~9 km across) start unticked and the view fits the city.
+           (.426) The "_replace" story versions turned out to add pieces rather than stand instead of the plain
+           scene: Lumiose's t1_bk14 has no ground under the Jaune square (its t1_bk14_replace01 adds it - the market
+           square), t1_bk03 none under Wild Zone 1's park (t1_bk03_replace01). So of each numbered set the first
+           (replace01, the state from early in the game) is now drawn, beside the plain scene, and the later ones
+           left out; the same model at the same place listed again is drawn once (the info box counts them). OUR
+           reading - the game picks by story progress. The sky and far landscape now really start unticked (in
+           .425 they were only out of sight).
+           (.427) Lumiose's special buildings - the tenant building, the gate building, Quasar, the TV building, the
+           Pokémon Centre's inside, the south station's platform and canopy, parts of the Prism Tower - use a building
+           shader (BuildingTilingColorAdjust) with no BaseColorMap, so they were plain white: their colour is now
+           BaseColorMap1 (a grey image) taken between the material's LowColor and HiColor. OUR reading; the shader's
+           tiling detail (a second texture on the second UV set) is left out. (.428) Where there's no BaseColorMap1
+           either (the south station's platform, its edge and its glass canopy) the grey is the PackedMap's red
+           (…_grm: grey, roughness, metal - OUR reading of the name). Ground decals (Decal shader - the
+           stain at every street lamp's foot, some benches) are see-through in the game; ns2dig would draw them as
+           solid white boxes, so they're left out (counted in the info box; a single model view has them unticked).
+           Vertex colours stored as 4 x float32 (vertex format 54 - half of Lumiose's blocks: t1_b02, b03, b07, b08,
+           b11, b12, b13, b16, b17, b21) are read too: their roofs were left uncoloured (the red roofs of the
+           west and north). The .trmsh JSON names the format.
+           The scan names scenes whose folder is only known from a scene read later (Lumiose's t1_streaming_xl):
+           they're tried again after the last pack.
+           The .trmsh JSON's "mesh" lists each
            shape's parts (material, triangles) and vertex layout. OUR reading: positions 3 x float32 (or 4 x float16),
            indices 8/16/32-bit by the shape's polygon type.
   Naming   (.409) The pack-name step tries 4x more splits per pack: with many folder names known, the old
@@ -1511,7 +1635,8 @@ SOUND PLAYER
 
 MSBT control tags appear as [group:type PARAMS] ... [/group:type].
 The RomFS folder, last scan, recent searches, last ZIP folder and window layout are remembered
-in ns2dig.ini.
+in ns2dig.ini. (.424) So is the main window's place: its position, size, monitor and whether it
+was maximised (it opens centred on the main monitor if that monitor isn't connected any more).
 If Windows Defender or SmartScreen flags ns2dig.exe (a false positive - small unsigned
 programs often trip its machine-learning check), build it on your own PC instead: double-click
 source\build.bat. It installs the Zig compiler with pip and writes a fresh ns2dig.exe here.

@@ -162,7 +162,7 @@ def read_locmeta(b):
 # of files), data.trfmd (file dates), *.trowc (memory config). OUR reading, checked against the game's own files: every
 # pack name in data.trpfd hashes (FNV-1a 64 with Trinity's starting value 0xCBF29CE484222645) to a pack in data.trpfs,
 # and file paths hash the same way. Pack contents are FlatBuffers; files are Oodle-compressed (type 3) or stored (255).
-NS2DIG_PY_BUILD = "2026-11-25.417"   # (.410) printed at the start of every scan: check it matches ns2dig.exe
+NS2DIG_PY_BUILD = "2027-01-02.438"   # (.410) printed at the start of every scan: check it matches ns2dig.exe
 TRINITY_FNV_BASIS = 0xCBF29CE484222645
 
 
@@ -193,6 +193,93 @@ def _fb_vec(b, t, f, i):
 def _fb_str(b, o):
     s = _fb_ref(b, o); n = struct.unpack_from("<I", b, s)[0]
     return b[s + 4:s + 4 + n].decode("utf-8", "replace")
+
+
+TRINITY_SCENE_DIRS = ("world/ik_scene/field/unity_output", "world/ik_scene/parts", "world/ik_scene/field/area",
+                      "world/ik_obj_template/field", "world/ik_obj_template/parts")
+def trinity_scene_self_name(d, hsh, dirs):
+    """(.422) an unnamed Trinity scene (.trscn) or object template (.trsot): its own name N (root field 0) gives its file,
+    <folder>/N_/N_0.<ext> - tried in the folders of named scenes and in the folders its own paths show (e.g. its instance
+    lists' world/ik_scene/field/unity_output/N_/...). Returned only when the path's hash is the file's. OUR finding."""
+    if len(d) < 16: return None
+    try:
+        r = struct.unpack_from("<I", d, 0)[0]; f = _fb_table(d, r)
+        if not f or not f[0]: return None
+        nm = _fb_str(d, r + f[0])
+    except Exception:
+        return None
+    if not nm or len(nm) > 120 or not re.fullmatch(r"[A-Za-z0-9_.\-]+", nm): return None
+    if b"trinity_" not in d and b"SubScene" not in d: return None
+    cand = set(dirs)
+    for m in re.finditer(rb"[a-z0-9_/.]{3,200}/" + re.escape(nm.encode()) + rb"_/", d):
+        cand.add(m.group()[:-len(nm) - 2].decode("latin1").rstrip("/"))
+    for dd in cand:
+        for ext in ("trscn", "trsot"):
+            p = "%s/%s_/%s_0.%s" % (dd, nm, nm, ext)
+            if trinity_hash(p) == hsh: return p
+    return None
+
+
+def trinity_scene_ref_dirs(d, path):
+    """(.425) the folders a named scene's sub-scene list (root f5, "../X_/X.trscn") points into - more folders to try names in"""
+    out = set()
+    try:
+        r = struct.unpack_from("<I", d, 0)[0]; f = _fb_table(d, r)
+        sv, sn = _fb_vec(d, r, f, 5)
+        base = path.rsplit("/", 1)[0]
+        for k in range(min(sn, 2000)):
+            rel = _fb_str(d, sv + 4 * k)
+            parts = (base + "/" + rel).split("/"); st = []
+            for q in parts:
+                if q == "..":
+                    if st: st.pop()
+                elif q and q != ".": st.append(q)
+            if len(st) >= 3: out.add("/".join(st[:-2]))
+    except Exception:
+        pass
+    return out
+
+
+def trinity_scene_like(d):
+    """(.425) an unnamed FlatBuffer that could be a scene / object template (what trinity_scene_self_name can name)"""
+    if len(d) < 16 or (b"trinity_" not in d and b"SubScene" not in d): return False
+    try:
+        r = struct.unpack_from("<I", d, 0)[0]; f = _fb_table(d, r)
+        return bool(f and f[0] and re.fullmatch(r"[A-Za-z0-9_.\-]{1,120}", _fb_str(d, r + f[0])))
+    except Exception:
+        return False
+
+
+def read_trscn_summary(b):
+    """(.422) a Trinity scene's summary: its name, sub-scenes, object count and the models it places (how many times;
+    instance lists count their places in the 3D view, here once). OUR reading, see the 3D view's notes."""
+    r = struct.unpack_from("<I", b, 0)[0]; f = _fb_table(b, r)
+    out = {"name": _fb_str(b, r + f[0]) if len(f) > 0 and f[0] else "", "sub_scenes": [], "objects": 0, "models": {},
+           "instance_lists": 0}
+    sv, sn = _fb_vec(b, r, f, 5)
+    out["sub_scenes"] = [_fb_str(b, sv + 4 * k) for k in range(min(sn, 500))]
+    seen = [0]
+    def comp(e):
+        t = _fb_table(b, e); typ = _fb_str(b, e + t[0]) if t and t[0] else ""
+        dv, dn = _fb_vec(b, e, t, 1)
+        return typ, b[dv:dv + dn], t
+    def walk(e, depth):
+        seen[0] += 1
+        if depth > 64 or seen[0] > 400000: return
+        typ, d, t = comp(e)
+        if typ in ("trinity_SceneObject", "trinity_ObjectTemplate"): out["objects"] += 1
+        if typ in ("trinity_ModelComponent", "trinity_ModelInstancerComponent") and len(d) >= 8:
+            rr = struct.unpack_from("<I", d, 0)[0]; ff = _fb_table(d, rr)
+            if ff and ff[0]:
+                sv_ = _fb_str(d, rr + ff[0])
+                if typ == "trinity_ModelComponent": out["models"][sv_] = out["models"].get(sv_, 0) + 1
+                else: out["instance_lists"] += 1
+        kv, kn = _fb_vec(b, e, t, 2)
+        for k in range(kn): walk(_fb_ref(b, kv + 4 * k), depth + 1)
+    ev, en = _fb_vec(b, r, f, 4)
+    for k in range(en): walk(_fb_ref(b, ev + 4 * k), 0)
+    out["models"] = dict(sorted(out["models"].items()))
+    return out
 
 
 def read_trpfd(b):
@@ -411,7 +498,7 @@ TRINITY_TYPES = {
     "trmdl": "model - lists the files of its meshes, skeleton and materials", "trmsh": "mesh - its parts and levels of detail",
     "trmbf": "mesh buffers - the vertex and index data", "trmtr": "materials - shaders, textures and settings",
     "trmmt": "material variations", "trskl": "skeleton - the bones", "tranm": "animation",
-    "trcol": "collision", "trlgt": "lighting", "trnm": "navigation mesh", "trscn": "scene - what is placed in an area",
+    "trcol": "collision", "trlgt": "lighting", "trnm": "navigation mesh", "trscn": "scene - what is placed in an area (objects, models, instance lists, sub-scenes; the 3D view places its models)",
     "trsot": "scene object template", "trtml": "timeline (an event or effect sequence)", "trpokecfg": "Pokémon settings",
     "traef": "animation events: sounds / effects started at frames of the animation of the same name (Pikachu's: a voice event, PLAY_PV_0025, on root_jaw; OUR reading)",
     "tracm": "material tracks played with the animation of the same name (per mesh shape: material values over time, e.g. the eye shine's UVScaleOffset1, and shown / hidden; OUR reading)",
@@ -422,7 +509,7 @@ TRINITY_TYPES = {
     "tralk": "animation settings (OUR guess from the name)", "trssp": "OUR guess from the name: settings",
     "trmmt2": "material variations", "trcam": "camera", "trefm": "effect model", "trinfo": "information",
     "imap": "AI influence map (from its folder, ai_influence)", "bfbs": "FlatBuffers binary schema or data",
-    "trins": "OUR guess from its folder (unity_output): objects placed in an area (instances)",
+    "trins": "instance list: the places (4 x 4 matrices) of one model, named by a scene's model instancer (OUR reading)",
     "tracn": "animation settings (OUR guess from the name)", "trcma": "camera animation (OUR guess from its folder, ik_demo)",
     "truiv": "UI view (OUR guess from its folder, ui/data)", "trbik": "OUR guess from the name: IK (inverse kinematics) settings for a skeleton",
     "trvat": "OUR guess from the name: vertex animation", "trhcl": "collision layers (from its folder, CollisionLayer)",
@@ -541,7 +628,7 @@ def fbx_dump(b):
 
 TR_VTX_ATTR = {1: "position", 2: "normal", 3: "tangent", 4: "binormal", 5: "colour", 6: "texture coordinates",
                7: "bone indices", 8: "bone weights"}                    # (.411) OUR reading of the numbers
-TR_VTX_FMT = {51: "3 x float32", 48: "2 x float32", 43: "4 x float16", 39: "4 x unorm16?", 22: "4 x uint8", 20: "4 x unorm8"}
+TR_VTX_FMT = {51: "3 x float32", 48: "2 x float32", 43: "4 x float16", 39: "4 x unorm16?", 22: "4 x uint8", 20: "4 x unorm8", 54: "4 x float32"}   # (.425) 54: checked - stride 52 with it at 36, values 0-1
 
 
 def read_trmsh_summary(b):
@@ -568,6 +655,107 @@ def read_trmsh_summary(b):
             parts.append({"material": st(m, mf, 3), "triangles": n3})
         shapes.append({"name": st(sh, sf, 0), "index_bits": ib * 8, "vertex_stride": stride, "vertex_layout": layout, "parts": parts})
     return {"buffer_file": st(r, f, 2), "triangles": tris, "mesh_shapes": shapes}
+
+
+TRAEF_SEEN = [0]; TRAEF_KINDS = {}   # (.420) .traef events: kind -> {"n", "files", "example", "params": {name: set of values}}
+WW_EVENT_SOUNDS = {}                 # (.420) Wwise event name -> set of sound labels (<package>/<language>/<id>.wem)
+TRACM_SEEN = [0]    # (.418) .tracm files read
+TRACM_VIS = []      # (.418) .tracm files whose show / hide tracks aren't all "always shown": (path, [shape: what])
+
+
+def read_tracm(b):
+    """(.418) .tracm (material tracks played with the animation of the same name) - OUR reading from 17 of Pikachu's:
+    root f0 {loop, frames, fps}; f1 mesh shapes [f0 name, f4 {f2 materials [f0 name, f1 / f2 params [f0 name, f1 {f0..f3
+    one per value: f0 keys [f0 frame, f1 value]}]]}, f5 show / hide {f2 {f0 track type, f1 {...}}}]. In every one of
+    those, each shape's show / hide is type 1 with f1 {f0 1}: one value, shown. Anything else is listed as found."""
+    def u32(o): return struct.unpack_from("<I", b, o)[0]
+    def tab(t):
+        vt = t - struct.unpack_from("<i", b, t)[0]; vl = struct.unpack_from("<H", b, vt)[0]
+        return [struct.unpack_from("<H", b, vt + 4 + 2 * i)[0] for i in range((vl - 4) // 2)]
+    def fld(t, f, i): return t + f[i] if i < len(f) and f[i] else 0
+    def ref(o): return o + u32(o)
+    def vec(o): p = ref(o); return p + 4, u32(p)
+    def st(o): p = ref(o); return b[p + 4:p + 4 + u32(p)].decode("utf-8", "replace")
+    r = u32(0); f = tab(r)
+    it = ref(fld(r, f, 0)) if fld(r, f, 0) else 0; itf = tab(it) if it else []
+    info = [u32(fld(it, itf, i)) if it and fld(it, itf, i) else 0 for i in range(3)]
+    shapes = []; odd = []
+    if fld(r, f, 1):
+        v, c = vec(fld(r, f, 1))
+        for k in range(min(c, 4096)):
+            sh = ref(v + 4 * k); sf = tab(sh); name = st(fld(sh, sf, 0)) if fld(sh, sf, 0) else "?"
+            params = []
+            if fld(sh, sf, 4):
+                mt = ref(fld(sh, sf, 4)); mf = tab(mt)
+                if fld(mt, mf, 2):
+                    mv, mc = vec(fld(mt, mf, 2))
+                    for j in range(min(mc, 256)):
+                        ma = ref(mv + 4 * j); maf = tab(ma); mn = st(fld(ma, maf, 0)) if fld(ma, maf, 0) else "?"
+                        for gi in (1, 2):
+                            if not fld(ma, maf, gi): continue
+                            pv, pc = vec(fld(ma, maf, gi))
+                            for q in range(min(pc, 256)):
+                                pa = ref(pv + 4 * q); pf = tab(pa)
+                                if fld(pa, pf, 0): params.append("%s.%s" % (mn, st(fld(pa, pf, 0))))
+            vis = "no track"
+            if fld(sh, sf, 5):
+                x = ref(fld(sh, sf, 5)); xf = tab(x)
+                if fld(x, xf, 2):
+                    y = ref(fld(x, xf, 2)); yf = tab(y)
+                    typ = b[fld(y, yf, 0)] if fld(y, yf, 0) else 0
+                    val = None
+                    if typ == 1 and fld(y, yf, 1):
+                        z = ref(fld(y, yf, 1)); zf = tab(z); val = b[fld(z, zf, 0)] if fld(z, zf, 0) else 0
+                    if typ == 1 and val == 1: vis = "always shown"
+                    elif typ == 1 and val is not None: vis = "always hidden (value %d)" % val
+                    else:
+                        o = fld(y, yf, 1); vis = "track type %d (not seen before), first bytes %s" % (typ, b[ref(o):ref(o) + 48].hex(" ") if o else "-")
+                else:
+                    vis = "track fields %s" % [i for i in range(len(xf)) if xf[i]]
+            if vis != "always shown": odd.append("%s: %s" % (name, vis))
+            shapes.append({"mesh_shape": name, "shown": vis, "material_tracks": params})
+    return {"loop": bool(info[0]), "frames": info[1], "frames_per_second": info[2], "mesh_shapes": shapes,
+            "tracm_note": "OUR reading: per mesh shape, the material values this animation moves and whether the shape is "
+                          "shown."}, odd
+
+
+def read_traef(b):
+    """(.420) .traef (events started by the animation of the same name) - OUR reading from Pikachu's defaultidle01:
+    root f0 = events [f1 kind (text), f2 first frame, f3 last frame, f4 settings [f0 name, f1 type (1 number, 3 yes / no,
+    4 text), f2 {f0 value}]]."""
+    def u32(o): return struct.unpack_from("<I", b, o)[0]
+    def tab(t):
+        vt = t - struct.unpack_from("<i", b, t)[0]; vl = struct.unpack_from("<H", b, vt)[0]
+        return [struct.unpack_from("<H", b, vt + 4 + 2 * i)[0] for i in range((vl - 4) // 2)]
+    def fld(t, f, i): return t + f[i] if i < len(f) and f[i] else 0
+    def ref(o): return o + u32(o)
+    def vec(o): p = ref(o); return p + 4, u32(p)
+    def st(o): p = ref(o); return b[p + 4:p + 4 + u32(p)].decode("utf-8", "replace")
+    r = u32(0); f = tab(r); evs = []
+    if fld(r, f, 0):
+        v, c = vec(fld(r, f, 0))
+        for k in range(min(c, 4096)):
+            e = ref(v + 4 * k); ef = tab(e)
+            kind = st(fld(e, ef, 1)) if fld(e, ef, 1) else ""
+            f0 = u32(fld(e, ef, 2)) if fld(e, ef, 2) else 0; f1 = u32(fld(e, ef, 3)) if fld(e, ef, 3) else f0
+            params = {}
+            if fld(e, ef, 4):
+                pv, pc = vec(fld(e, ef, 4))
+                for q in range(min(pc, 256)):
+                    pa = ref(pv + 4 * q); pf = tab(pa); pn = st(fld(pa, pf, 0)) if fld(pa, pf, 0) else "?"
+                    ty = b[fld(pa, pf, 1)] if fld(pa, pf, 1) else 0; val = None
+                    if fld(pa, pf, 2):
+                        x = ref(fld(pa, pf, 2)); xf = tab(x); o = fld(x, xf, 0)
+                        if o:
+                            if ty == 4: val = st(o)
+                            elif ty == 3: val = bool(b[o])
+                            elif ty == 1: val = struct.unpack_from("<i", b, o)[0]
+                            elif ty == 2: val = round(struct.unpack_from("<f", b, o)[0], 4)
+                            else: val = "type %d: %s" % (ty, b[o:o + 8].hex(" "))
+                        else: val = 0 if ty in (1, 2) else (False if ty == 3 else "")
+                    params[pn] = val
+            evs.append({"kind": kind, "first_frame": f0, "last_frame": f1, "settings": params})
+    return evs
 
 
 def read_trinity_flatbuffer(b, ext):
@@ -1313,6 +1501,90 @@ def wwise_bank_events(d):
             if objs.get(i, (0,))[0] == 2: out.setdefault(i, []).append(e)
             todo.extend(kids.get(i, ()))
     return out
+
+
+# (.421) every bank's sound structure, for playing an animation's sound events: filled as banks are read, walked at the
+# end of the scan (an event in one bank may play objects of another). OUR reading of the layout (community notes):
+WW_G = {"ev": {}, "kids": {}, "src": {}, "media": {}, "wem": {}, "banks": 0}
+# ev: event id -> [play-action targets]; kids: object id -> [(child id, switch value or None, 1 if that value is the
+# switch container's default)]; src: sound object id -> [(source id, stream type)]; media: source id -> bank label
+# (sound kept inside the bank); wem: source id -> label of the .wem in a file package
+
+
+def wwise_graph_add(label, d):
+    """(.421) add one bank's events, play actions, containers and sounds to WW_G"""
+    o, c = 0, {}
+    while o + 8 <= len(d):
+        n = struct.unpack_from("<I", d, o + 4)[0]; c[d[o:o + 4]] = (o + 8, n); o += 8 + n
+    if b"DIDX" in c:
+        q, n = c[b"DIDX"]
+        for k in range(n // 12): WW_G["media"].setdefault(struct.unpack_from("<I", d, q + 12 * k)[0], label)
+    if b"HIRC" not in c: return
+    WW_G["banks"] += 1
+    o, n = c[b"HIRC"]; end = min(len(d), o + n)
+    cnt = struct.unpack_from("<I", d, o)[0]; p = o + 4; objs = {}
+    for _ in range(cnt):
+        if p + 9 > end: break
+        t = d[p]; sz = struct.unpack_from("<I", d, p + 1)[0]
+        objs[struct.unpack_from("<I", d, p + 5)[0]] = (t, p + 5, sz); p += 5 + sz
+    ids = set(objs)
+    for link, sid, st, oid in wwise_bank_sources(d):
+        WW_G["src"].setdefault(oid, []).append((sid, st))
+    acts = {}
+    for oid, (t, q, sz) in objs.items():
+        if t == 3:
+            try:
+                at, tgt = struct.unpack_from("<HI", d, q + 4)
+                if at >> 8 == 4: acts[oid] = tgt                       # 0x04xx: Play
+            except struct.error: pass
+    for oid, (t, q, sz) in objs.items():
+        try:
+            if t == 4:
+                v, r = 0, q + 4
+                while True:
+                    b = d[r]; r += 1; v = (v << 7) | (b & 0x7F)
+                    if not b & 0x80: break
+                if v <= 4096:
+                    al = struct.unpack_from("<%dI" % v, d, r)
+                    WW_G["ev"].setdefault(oid, []).extend(acts[a] for a in al if a in acts)
+            elif t in (5, 6, 7, 9, 10, 12, 13):
+                best, bk = (), -1
+                for k in range(q + 4, q + sz - 4):
+                    m = struct.unpack_from("<I", d, k)[0]
+                    if len(best) < m <= 1000 and k + 4 + 4 * m <= q + sz:
+                        l = struct.unpack_from("<%dI" % m, d, k + 4)
+                        if all(x in ids for x in l): best, bk = l, k
+                if not best: continue
+                out = None
+                if t == 6 and bk >= q + 10:
+                    # switch container: group type u8, group id, default switch, continuous u8, children; then
+                    # switch groups (switch value, item count, items)
+                    dflt = struct.unpack_from("<I", d, bk - 5)[0]; r = bk + 4 + 4 * len(best)
+                    ng = struct.unpack_from("<I", d, r)[0]; r += 4
+                    if ng <= 4096:
+                        out = []
+                        for _ in range(ng):
+                            sw, ni = struct.unpack_from("<II", d, r); r += 8
+                            if ni > 1000: out = None; break
+                            for x in struct.unpack_from("<%dI" % ni, d, r): out.append((x, sw, 1 if sw == dflt else 0))
+                            r += 4 * ni
+                        if out is not None and not all(x in ids for x, _, _ in out): out = None
+                WW_G["kids"][oid] = out if out is not None else [(x, None, 0) for x in best]
+        except (struct.error, IndexError):
+            pass
+
+
+def wwise_graph_paths(ev):
+    """(.421) the sounds an event can play: [(switch steps ((value, default), ...), source id)]"""
+    res, todo, seen = [], [(t, ()) for t in WW_G["ev"].get(ev, ())], set()
+    while todo and len(res) < 5000:
+        i, steps = todo.pop()
+        if (i, steps) in seen or len(seen) > 50000 or len(steps) > 8: continue
+        seen.add((i, steps))
+        for sid, st in WW_G["src"].get(i, ()): res.append((steps, sid))
+        for x, sw, df in WW_G["kids"].get(i, ()):
+            todo.append((x, steps + ((sw, df),) if sw is not None else steps))
+    return res
 
 
 def wem_link(d):
@@ -7277,6 +7549,27 @@ def identify_special(label, blob, head):
         except Exception: pass
     if blob is not None and ext in TRINITY_TYPES and ext not in ("trowc",) and len(blob) >= 8:
         info = read_trinity_flatbuffer(blob, ext)
+        if ext == "traef":                                           # (.420) events: kinds and settings, gathered for the list
+            try:
+                TRAEF_SEEN[0] += 1; evs = read_traef(blob); info["events"] = evs
+                info["traef_note"] = "OUR reading: events started at frames of the animation of the same name (kind, frames, settings)."
+                for ev in evs:
+                    K = TRAEF_KINDS.setdefault(ev["kind"], {"n": 0, "files": 0, "example": label, "params": {}}); K["n"] += 1
+                    for pn, pv in ev["settings"].items():
+                        S = K["params"].setdefault(pn, set())
+                        if len(S) < 12: S.add(repr(pv))
+                for kd in set(ev["kind"] for ev in evs): TRAEF_KINDS[kd]["files"] += 1
+            except (struct.error, IndexError, ValueError) as e_:
+                info["traef_error"] = "couldn't be read: %s" % e_
+        if ext == "trscn":                                           # (.422) what the scene places (the 3D view opens it)
+            try: info["scene"] = read_trscn_summary(blob); info["scene_note"] = "OUR reading. Open in the 3D view to see it placed."
+            except (struct.error, IndexError, ValueError) as e_: info["scene_error"] = "couldn't be read: %s" % e_
+        if ext == "tracm":                                           # (.418) show / hide tracks, listed if not always shown
+            try:
+                TRACM_SEEN[0] += 1; d_, odd = read_tracm(blob); info.update(d_)
+                if odd: TRACM_VIS.append((label, odd))
+            except (struct.error, IndexError, ValueError) as e_:
+                info["tracm_error"] = "couldn't be read: %s" % e_; TRACM_VIS.append((label, ["couldn't be read: %s" % e_]))
         if not (4 <= struct.unpack_from("<I", blob, 0)[0] < len(blob)):       # (.402) not every one is a FlatBuffer
             info["_binary_format"] = "Trinity .%s" % ext
             info["_note"] = info["_note"].replace("Stored as a FlatBuffer (Google's table format, with no header tag), so it",
@@ -7300,7 +7593,10 @@ def identify_special(label, blob, head):
         except Exception as e: return {"_binary_format": "Trinity engine config (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
     if blob is not None and blob[:4] == b"BKHD":
         try:
-            r = read_wwise_bank(blob); r.pop("_embedded", None); return r
+            r = read_wwise_bank(blob); r.pop("_embedded", None)
+            try: wwise_graph_add(label.replace("\\", "/"), blob)      # (.421) for playing animation sound events
+            except Exception: pass
+            return r
         except Exception as e:
             return {"_binary_format": "Wwise sound bank (couldn't be read: %s)" % e, "_first_bytes": head[:16].hex(" ")}
     if blob is not None and blob[:4] == b"RIFF" and blob[8:12] == b"WAVE" and len(blob) > 24 and struct.unpack_from("<H", blob, 20)[0] in WWISE_CODECS:
@@ -8526,7 +8822,10 @@ class Dumper:
             self.labels.append(label)
             if not oodle: return
             # --- second pass: every file
-            t1 = time.time(); n_files = 0
+            t1 = time.time(); n_files = 0; n_scn_named = 0; n_late = 0; deferred = []; defer_bytes = 0
+            scn_dirs = set(TRINITY_SCENE_DIRS)                   # (.422) folders that hold scene folders (X_/X_0.trscn)
+            for pth in names.values():
+                if pth.endswith((".trscn", ".trsot")) and pth.count("/") >= 2: scn_dirs.add(pth.rsplit("/", 2)[0])
             for i, (k, pk) in enumerate(packs()):
                 pn = pname.get(phash[k], "%016x" % phash[k])
                 pn = pn[4:] if pn.startswith("arc/") else pn
@@ -8540,12 +8839,40 @@ class Dumper:
                     try: d = unpack(comp, n, data)
                     except Exception as ex:
                         self.problem(lab, "unpacking: %s" % ex); continue
+                    if nm and nm.endswith(".trscn"): scn_dirs |= trinity_scene_ref_dirs(d, nm)
+                    if not nm:                                   # (.422) a scene / object template named by its own name
+                        nm2 = trinity_scene_self_name(d, hsh, scn_dirs)
+                        if nm2:
+                            lab = label + "/" + nm2; self._unnamed_cur = False; n_scn_named += 1
+                            scn_dirs.add(nm2.rsplit("/", 2)[0]); scn_dirs |= trinity_scene_ref_dirs(d, nm2)
+                        elif defer_bytes < 800 << 20 and trinity_scene_like(d):
+                            # (.425) its folder may only be known from a scene read later (Lumiose's t1_streaming_xl is
+                            # in a pack read before the field scene that lists it): tried again after the last pack
+                            deferred.append((lab, hsh, d)); defer_bytes += len(d); continue
                     n_files += 1
                     try: self.handle_blob(lab, d)
                     except Exception as ex: self.problem(lab, str(ex))
                 if i and i % 1000 == 0: print("    %d of %d packs read (%.0f s)" % (i, len(order), time.time() - t1), flush=True)
+            while deferred:                                      # (.425) the scenes that weren't named yet: again, till no more are
+                left = []
+                for lab, hsh, d in deferred:
+                    nm2 = trinity_scene_self_name(d, hsh, scn_dirs)
+                    if not nm2: left.append((lab, hsh, d)); continue
+                    n_scn_named += 1; n_late += 1
+                    scn_dirs.add(nm2.rsplit("/", 2)[0]); scn_dirs |= trinity_scene_ref_dirs(d, nm2)
+                    self._unnamed_cur = False; n_files += 1
+                    try: self.handle_blob(label + "/" + nm2, d)
+                    except Exception as ex: self.problem(label + "/" + nm2, str(ex))
+                if len(left) == len(deferred):
+                    for lab, hsh, d in left:
+                        self._unnamed_cur = True; n_files += 1
+                        try: self.handle_blob(lab, d)
+                        except Exception as ex: self.problem(lab, str(ex))
+                    left = []
+                deferred = left
             self._unnamed_cur = False
-            print("  %s: %d files read (%.0f s)" % (label, n_files, time.time() - t1), flush=True)
+            print("  %s: %d files read (%.0f s)%s" % (label, n_files, time.time() - t1,
+                  "; %d scenes / object templates named by their own names (%d after the last pack)" % (n_scn_named, n_late) if n_scn_named else ""), flush=True)
 
     def wwise_word_ids(self):
         """(.401) {Wwise id: name} for the words found in the game's files and program (event and bank names)"""
@@ -8604,12 +8931,16 @@ class Dumper:
                 for sid, ev in src.items():
                     e = srcmap.setdefault(sid, [set(), set()]); e[0].add(bn); e[1].update(ev)
             folder = os.path.dirname(path)
-            try:
-                for fn in sorted(os.listdir(folder)):
-                    if fn.lower().endswith(".bnk") and os.path.getsize(os.path.join(folder, fn)) < 400 * 1024 * 1024:
-                        with open(os.path.join(folder, fn), "rb") as bf: add_bank(bf.read(), fn[:-4])
-            except OSError:
-                pass
+            # (.421) the banks beside it from the scan's own file list: os.listdir can't see inside a NUP archive (why
+            # .420 linked no sounds to events)
+            nf = os.path.normcase(os.path.normpath(folder))
+            for bp in sorted(getattr(self, "all_paths", [])):
+                if bp.lower().endswith(".bnk") and os.path.normcase(os.path.normpath(os.path.dirname(bp))) == nf:
+                    try:
+                        if os.path.getsize(bp) < 400 * 1024 * 1024:
+                            with open(bp, "rb") as bf: add_bank(bf.read(), os.path.basename(bp)[:-4])
+                    except OSError:
+                        pass
             for kind, i, lid, off, n in ents:
                 if kind == "bnk" and off + n <= size and n < 400 * 1024 * 1024:
                     f.seek(off); add_bank(f.read(n), None)
@@ -8621,8 +8952,11 @@ class Dumper:
                 nm = (bankname.get(i) if kind == "bnk" and i <= 0xFFFFFFFF else None)
                 nm = nm if nm and not nm.startswith("#") and "/" not in nm else "%d" % i
                 lab = "%s/%s/%s.%s" % (label, langs.get(lid, "%d" % lid), nm, kind)
+                if kind == "wem": WW_G["wem"][i] = lab.replace("\\", "/")     # (.421) source id -> this sound
                 if kind == "wem" and i in srcmap:
                     bks, ev = srcmap[i]; evn = sorted(names.get(x, "#%d" % x) for x in ev)
+                    for x in ev:                                     # (.420) for the event -> sound list
+                        WW_EVENT_SOUNDS.setdefault(names.get(x, "#%d" % x), set()).add(lab)
                     self.wem_info[lab] = {"wwise_source_id": i, "in_banks": sorted(bks),
                                           "played_by_events": evn[:60] + (["... %d more" % (len(evn) - 60)] if len(evn) > 60 else []),
                                           "_link_note": "From the banks: a sound's id in the package is its Wwise source id, "
@@ -9128,6 +9462,54 @@ def main():
                 print("  The full list of these %d files is in %s" % (len(d.unknown_files), lp))
             except OSError as ex:
                 print("  (the full list couldn't be written: %s)" % ex)
+    if TRAEF_SEEN[0]:                                                # (.420) every kind of animation event, with its settings
+        lp = os.path.join(d.out_root, "_traef_events.txt")
+        try:
+            with open(long_path(lp), "w", encoding="utf-8") as f:
+                f.write("Animation events (.traef): %d files read. Each kind: how many events, in how many files, an example file,\n"
+                        "then each setting with up to 12 of its values. OUR reading.\n\n" % TRAEF_SEEN[0])
+                for kd, K in sorted(TRAEF_KINDS.items(), key=lambda x: -x[1]["n"]):
+                    f.write("%s   (%d events in %d files; e.g. %s)\n" % (kd or "(no kind)", K["n"], K["files"], K["example"]))
+                    for pn, S in sorted(K["params"].items()):
+                        f.write("    %s: %s\n" % (pn, ", ".join(sorted(S))))
+            print("\n.traef events: %d kinds in %d files - listed in %s" % (len(TRAEF_KINDS), TRAEF_SEEN[0], lp))
+        except OSError as ex:
+            print("  (the .traef list couldn't be written: %s)" % ex)
+    if WW_G["ev"]:                                                   # (.421) Wwise event -> sounds (for playing events)
+        lp = os.path.join(d.out_root, "_wwise_event_sounds.txt")
+        try:
+            names = d.wwise_word_ids(); nev = nlin = nmiss = 0
+            with open(long_path(lp), "w", encoding="utf-8") as f:
+                f.write("# Wwise events (from %d banks) and the sounds they can play. OUR reading of the banks.\n"
+                        "# event id<TAB>event name<TAB>switches on the way (value id, * = the container's default; - = none)"
+                        "<TAB>the sound: <package>/<language>/<id>.wem, or <bank>#<id> for a sound kept in a bank\n" % WW_G["banks"])
+                for ev in sorted(WW_G["ev"]):
+                    rows = set()
+                    for steps, sid in wwise_graph_paths(ev):
+                        lab = WW_G["wem"].get(sid) or (WW_G["media"][sid] + "#%d" % sid if sid in WW_G["media"] else None)
+                        if lab is None: nmiss += 1; continue
+                        rows.add((",".join("%08x%s" % (sw, "*" if df else "") for sw, df in steps) or "-", lab))
+                    if not rows: continue
+                    nev += 1
+                    for stp, lab in sorted(rows):
+                        f.write("%08x\t%s\t%s\t%s\n" % (ev, names.get(ev, ""), stp, lab)); nlin += 1
+            print("Wwise events -> sounds: %d events, %d sounds (%d sounds not found in a package or bank) - listed in %s"
+                  % (nev, nlin, nmiss, lp))
+        except OSError as ex:
+            print("  (the Wwise event list couldn't be written: %s)" % ex)
+    if TRACM_SEEN[0] or TRACM_VIS:                                   # (.418)
+        lp = os.path.join(d.out_root, "_tracm_show_hide.txt")
+        try:
+            with open(long_path(lp), "w", encoding="utf-8") as f:
+                f.write("Animation material files (.tracm) whose show / hide tracks are NOT all \"always shown\" (%d of %d files).\n"
+                        "Each line: the file, then each mesh shape that differs and what its track says. OUR reading.\n\n" % (len(TRACM_VIS), TRACM_SEEN[0]))
+                for lab, odd in sorted(TRACM_VIS):
+                    f.write("%s\n" % lab)
+                    for o in odd: f.write("    %s\n" % o)
+                if not TRACM_VIS: f.write("(none: every .tracm shows every mesh shape all the time)\n")
+            print("\n.tracm show / hide: %d files with tracks other than \"always shown\" - listed in %s" % (len(TRACM_VIS), lp))
+        except OSError as ex:
+            print("  (the .tracm show / hide list couldn't be written: %s)" % ex)
     tagged = [k for k in d.exts if re.fullmatch(r"[A-Za-z0-9 _]{2,5}", k) and not k.islower()]
     if tagged:
         print("\nFormats known only by their header tag - not decoded yet (with one example each):")

@@ -487,3 +487,196 @@ void EvtViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFON
     if (wnd) UiSkinWindow(wnd);                 // the main window's dark look
     ShowWindow(wnd, SW_SHOW);
 }
+
+/* ================================================================================================================
+   (.429) Pokémon Legends Z-A animation events (.traef, inside data.trpfs): the events an animation starts at its
+   frames - sounds, Pokémon cries, particles, settings for the character / AI. OUR reading, from Pikachu's
+   defaultidle01 (as in ns2dig.py read_traef): root f0 = events [f1 kind ("Audio/PostEvent"), f2 first frame, f3 last
+   frame, f4 settings [f0 name, f1 type (1 whole number, 2 number, 3 yes / no, 4 text), f2 {f0 value}]].
+   Left: the .traef files of the animation's folder (the character's other animations); right: a timeline strip and
+   the events, one per row. */
+#include "vzip_core.h"
+#define TE_CLASS L"AlsarcAnimEventView"
+#define TE_STRIP_CLASS L"AlsarcAnimEventStrip"
+enum { TE_FILES = 200, TE_LIST, TE_INFO, TE_STRIP };
+typedef struct { char kind[48]; int f0, f1; char joint[64]; char sets[600]; } TeEv;
+typedef struct {
+    HWND wnd, files, list, info, strip; HFONT font; int dpi;
+    wchar_t arch[2048], title[600];
+    char (*inner)[600]; int ninner, cur;
+    TeEv *ev; int nev, maxF;
+} TE;
+static int TeS(TE *v, int x) { return MulDiv(x, v->dpi, 96); }
+static uint32_t TeU(const unsigned char *b, size_t n, size_t o) { return o + 4 <= n ? (uint32_t)b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | ((uint32_t)b[o + 3] << 24) : 0; }
+static size_t TeFld(const unsigned char *b, size_t n, size_t t, int i) {
+    if (!t || t + 4 > n) return 0; int32_t so; memcpy(&so, b + t, 4); size_t vt = t - so; if (vt + 4 > n) return 0;
+    uint16_t vl = (uint16_t)(b[vt] | (b[vt + 1] << 8)); if ((size_t)(4 + 2 * i + 2) > vl || vt + 6 + 2 * i > n) return 0;
+    uint16_t o = (uint16_t)(b[vt + 4 + 2 * i] | (b[vt + 5 + 2 * i] << 8)); return o ? t + o : 0;
+}
+static size_t TeRef(const unsigned char *b, size_t n, size_t o) { if (!o) return 0; size_t r = o + TeU(b, n, o); return r < n ? r : 0; }
+static void TeStr(const unsigned char *b, size_t n, size_t o, char *out, size_t on) {
+    out[0] = 0; size_t p = TeRef(b, n, o); if (!p) return; uint32_t l = TeU(b, n, p); if (p + 4 + l > n) return;
+    snprintf(out, on, "%.*s", (int)l, (const char *)b + p + 4);
+}
+static int TeLoad(TE *v, int k) {
+    free(v->ev); v->ev = NULL; v->nev = 0; v->maxF = 0;
+    size_t n = 0; char e[200]; unsigned char *b = VzReadMember(v->arch, v->inner[k], &n, e, sizeof e); if (!b) return 0;
+    size_t r = TeU(b, n, 0), vo = TeRef(b, n, TeFld(b, n, r, 0)); uint32_t c = vo ? TeU(b, n, vo) : 0; if (vo + 4 + (size_t)c * 4 > n) c = 0;
+    v->ev = (TeEv *)calloc(c + 1, sizeof(TeEv));
+    for (uint32_t i = 0; i < c && v->ev && i < 4096; i++) {
+        size_t t = TeRef(b, n, vo + 4 + 4 * i); if (!t) continue; TeEv *E = &v->ev[v->nev++];
+        TeStr(b, n, TeFld(b, n, t, 1), E->kind, sizeof E->kind);
+        size_t o2 = TeFld(b, n, t, 2), o3 = TeFld(b, n, t, 3); E->f0 = o2 ? (int)TeU(b, n, o2) : 0; E->f1 = o3 ? (int)TeU(b, n, o3) : E->f0;
+        if (E->f1 > v->maxF) v->maxF = E->f1; if (E->f0 > v->maxF) v->maxF = E->f0;
+        size_t po = TeRef(b, n, TeFld(b, n, t, 4)); uint32_t pc = po ? TeU(b, n, po) : 0; if (po + 4 + (size_t)pc * 4 > n) pc = 0;
+        size_t at = 0;
+        for (uint32_t q = 0; q < pc && q < 256; q++) {
+            size_t pa = TeRef(b, n, po + 4 + 4 * q); if (!pa) continue;
+            char pn[64]; TeStr(b, n, TeFld(b, n, pa, 0), pn, sizeof pn);
+            size_t ot = TeFld(b, n, pa, 1); int ty = ot && ot < n ? b[ot] : 0;
+            size_t vv = TeRef(b, n, TeFld(b, n, pa, 2)), o = vv ? TeFld(b, n, vv, 0) : 0; char val[200] = "";
+            if (ty == 4) { if (o) TeStr(b, n, o, val, sizeof val); snprintf(val + strlen(val), sizeof val - strlen(val), "%s", ""); }
+            else if (ty == 3) snprintf(val, sizeof val, "%s", o && o < n && b[o] ? "yes" : "no");
+            else if (ty == 1) snprintf(val, sizeof val, "%d", o ? (int)TeU(b, n, o) : 0);
+            else if (ty == 2) { float f = 0; if (o && o + 4 <= n) memcpy(&f, b + o, 4); snprintf(val, sizeof val, "%g", f); }
+            else snprintf(val, sizeof val, "(type %d)", ty);
+            if (!strcmp(pn, "JointName")) { snprintf(E->joint, sizeof E->joint, "%s", val); continue; }
+            if (ty == 4 && !val[0]) continue;
+            at += snprintf(E->sets + at, at < sizeof E->sets ? sizeof E->sets - at : 0, "%s%s: %s%s%s", at ? "   " : "", pn, ty == 4 ? "'" : "", val, ty == 4 ? "'" : "");
+        }
+    }
+    free(b);
+    for (int i = 1; i < v->nev; i++) { TeEv x = v->ev[i]; int j = i; while (j > 0 && v->ev[j - 1].f0 > x.f0) { v->ev[j] = v->ev[j - 1]; j--; } v->ev[j] = x; }   // by frame
+    return 1;
+}
+static COLORREF TeKindColour(const char *k) {
+    if (!strncmp(k, "Audio/PokeVoice", 15)) return RGB(0xF2, 0xC1, 0x4E);
+    if (!strncmp(k, "Audio", 5)) return RGB(0x5D, 0xA9, 0xE9);
+    if (!strncmp(k, "Particle", 8)) return RGB(0xE8, 0x6A, 0x5C);
+    if (!strncmp(k, "Character", 9)) return RGB(0x7B, 0xC6, 0x7E);
+    if (!strncmp(k, "AI", 2)) return RGB(0xC0, 0x8A, 0xE8);
+    return RGB(0xA0, 0xA0, 0xA0);
+}
+static void TeFill(TE *v) {
+    SendMessageW(v->list, WM_SETREDRAW, FALSE, 0); ListView_DeleteAllItems(v->list);
+    for (int i = 0; i < v->nev; i++) {
+        TeEv *E = &v->ev[i]; wchar_t t[800];
+        if (E->f1 > E->f0 + 1) swprintf(t, 800, L"%d - %d", E->f0, E->f1);   /* (a one-frame event: first + 1) */ else swprintf(t, 800, L"%d", E->f0);
+        LVITEMW it; ZeroMemory(&it, sizeof it); it.mask = LVIF_TEXT | LVIF_PARAM; it.iItem = i; it.lParam = i; it.pszText = t;
+        int row = (int)SendMessageW(v->list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        LVITEMW s; ZeroMemory(&s, sizeof s);
+        MultiByteToWideChar(CP_UTF8, 0, E->kind, -1, t, 800); s.iSubItem = 1; s.pszText = t; SendMessageW(v->list, LVM_SETITEMTEXTW, row, (LPARAM)&s);
+        MultiByteToWideChar(CP_UTF8, 0, E->joint, -1, t, 800); s.iSubItem = 2; s.pszText = t; SendMessageW(v->list, LVM_SETITEMTEXTW, row, (LPARAM)&s);
+        MultiByteToWideChar(CP_UTF8, 0, E->sets, -1, t, 800); s.iSubItem = 3; s.pszText = t; SendMessageW(v->list, LVM_SETITEMTEXTW, row, (LPARAM)&s);
+    }
+    SendMessageW(v->list, WM_SETREDRAW, TRUE, 0); InvalidateRect(v->list, NULL, TRUE);
+    wchar_t inf[800]; const char *sl = v->cur >= 0 ? strrchr(v->inner[v->cur], '/') : NULL;
+    swprintf(inf, 800, L"%hs  -  %d event%ls, up to frame %d.   OUR reading: events the animation of the same name starts at these frames (sounds and cries play in the 3D view with it).",
+             sl ? sl + 1 : "", v->nev, v->nev == 1 ? L"" : L"s", v->maxF);
+    SetWindowTextW(v->info, inf); InvalidateRect(v->strip, NULL, FALSE);
+    if (sl) {                                                    /* (.430) the window's title follows the chosen animation */
+        wchar_t ti[400]; int n = swprintf(ti, 400, L"Animation events - ");
+        MultiByteToWideChar(CP_UTF8, 0, sl + 1, -1, ti + n, 400 - n);
+        wchar_t *dot = wcsstr(ti, L".traef"); if (dot) *dot = 0;
+        SetWindowTextW(GetParent(v->info), ti);
+    }
+}
+static LRESULT CALLBACK TeStripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    TE *v = (TE *)GetWindowLongPtrW(GetParent(hwnd), GWLP_USERDATA);
+    if (msg == WM_PAINT && v) {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(hwnd, &ps); RECT rc; GetClientRect(hwnd, &rc);
+        HDC m = CreateCompatibleDC(dc); HBITMAP bm = CreateCompatibleBitmap(dc, rc.right, rc.bottom); HGDIOBJ ob = SelectObject(m, bm);
+        HBRUSH bg = CreateSolidBrush(RGB(0x1D, 0x19, 0x1B)); FillRect(m, &rc, bg); DeleteObject(bg);
+        int L = TeS(v, 12), R = rc.right - TeS(v, 12), y0 = TeS(v, 8), y1 = rc.bottom - TeS(v, 22), mf = v->maxF > 0 ? v->maxF : 1;
+        HPEN ax = CreatePen(PS_SOLID, 1, RGB(0x60, 0x58, 0x55)); HGDIOBJ op = SelectObject(m, ax);
+        MoveToEx(m, L, y1, NULL); LineTo(m, R, y1);
+        SetBkMode(m, TRANSPARENT); SetTextColor(m, RGB(0xB0, 0xA8, 0xA2)); HGDIOBJ of = SelectObject(m, v->font);
+        int step = mf <= 20 ? 1 : mf <= 60 ? 5 : mf <= 200 ? 10 : mf <= 600 ? 30 : 60;
+        for (int f = 0; f <= mf; f += step) { int x = L + (int)((double)f / mf * (R - L)); MoveToEx(m, x, y1, NULL); LineTo(m, x, y1 + TeS(v, 4));
+            if (f % (step * 2) == 0) { wchar_t t[16]; swprintf(t, 16, L"%d", f); TextOutW(m, x - TeS(v, 6), y1 + TeS(v, 5), t, (int)wcslen(t)); } }
+        int rows = 6, rh = (y1 - y0) / rows; if (rh < 4) rh = 4;
+        for (int i = 0; i < v->nev; i++) {
+            TeEv *E = &v->ev[i]; int x0 = L + (int)((double)E->f0 / mf * (R - L)), x1 = L + (int)((double)E->f1 / mf * (R - L));
+            int rr = i % rows; RECT r = { x0 - 2, y0 + rr * rh + 1, (x1 > x0 ? x1 : x0) + 3, y0 + (rr + 1) * rh - 1 };
+            HBRUSH br = CreateSolidBrush(TeKindColour(E->kind)); FillRect(m, &r, br); DeleteObject(br);
+        }
+        SelectObject(m, of); SelectObject(m, op); DeleteObject(ax);
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, m, 0, 0, SRCCOPY); SelectObject(m, ob); DeleteObject(bm); DeleteDC(m);
+        EndPaint(hwnd, &ps); return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+static void TeLayout(TE *v) {
+    RECT rc; GetClientRect(v->wnd, &rc); int m = TeS(v, 8), lw = TeS(v, 330), x = m + lw + m, w = rc.right - x - m, rh = TeS(v, 22), sh = TeS(v, 90);
+    MoveWindow(v->files, m, m, lw, rc.bottom - 2 * m, TRUE);
+    MoveWindow(v->info, x, m, w, rh * 2, TRUE);
+    MoveWindow(v->strip, x, m + rh * 2 + TeS(v, 4), w, sh, TRUE);
+    int y = m + rh * 2 + TeS(v, 8) + sh; MoveWindow(v->list, x, y, w, rc.bottom - y - m, TRUE);
+}
+static LRESULT CALLBACK TeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    TE *v = (TE *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!v && msg != WM_CREATE) return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_CREATE: {
+        v = (TE *)((CREATESTRUCTW *)lp)->lpCreateParams; SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)v); v->wnd = hwnd;
+        HINSTANCE in = GetModuleHandleW(NULL);
+        v->files = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)TE_FILES, in, NULL);
+        v->info = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)TE_INFO, in, NULL);
+        v->strip = CreateWindowExW(WS_EX_CLIENTEDGE, TE_STRIP_CLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)TE_STRIP, in, NULL);
+        v->list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)TE_LIST, in, NULL);
+        ListView_SetExtendedListViewStyle(v->list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
+        SendMessageW(v->files, WM_SETFONT, (WPARAM)v->font, TRUE); SendMessageW(v->info, WM_SETFONT, (WPARAM)v->font, TRUE); SendMessageW(v->list, WM_SETFONT, (WPARAM)v->font, TRUE);
+        LVCOLUMNW c; ZeroMemory(&c, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH;
+        c.pszText = (LPWSTR)L"Frames"; c.cx = TeS(v, 80); ListView_InsertColumn(v->list, 0, &c);
+        c.pszText = (LPWSTR)L"Event"; c.cx = TeS(v, 190); ListView_InsertColumn(v->list, 1, &c);
+        c.pszText = (LPWSTR)L"Joint"; c.cx = TeS(v, 120); ListView_InsertColumn(v->list, 2, &c);
+        c.pszText = (LPWSTR)L"Settings"; c.cx = TeS(v, 620); ListView_InsertColumn(v->list, 3, &c);
+        for (int i = 0; i < v->ninner; i++) { const char *sl = strrchr(v->inner[i], '/'); wchar_t t[600]; MultiByteToWideChar(CP_UTF8, 0, sl ? sl + 1 : v->inner[i], -1, t, 600);
+            wchar_t *d = wcsstr(t, L".traef"); if (d) *d = 0; SendMessageW(v->files, LB_ADDSTRING, 0, (LPARAM)t); }
+        SendMessageW(v->files, LB_SETCURSEL, v->cur, 0);
+        TeLayout(v); TeFill(v); return 0;
+    }
+    case WM_SIZE: TeLayout(v); InvalidateRect(v->strip, NULL, FALSE); return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize.x = TeS(v, 700); ((MINMAXINFO *)lp)->ptMinTrackSize.y = TeS(v, 400); return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) == TE_FILES && HIWORD(wp) == LBN_SELCHANGE) {
+            int k = (int)SendMessageW(v->files, LB_GETCURSEL, 0, 0);
+            if (k >= 0 && k < v->ninner) { v->cur = k; TeLoad(v, k); TeFill(v); }
+        }
+        return 0;
+    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_NCDESTROY: SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); free(v->ev); free(v->inner); free(v); return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+// arch: data.trpfs; list: .traef inner paths ('\n' between, the one to show first first)
+void TrEvtViewOpen(HWND owner, const wchar_t *arch, const char *list, const wchar_t *title, HFONT font, int dpi) {
+    static int reg = 0; HINSTANCE in = GetModuleHandleW(NULL);
+    if (!reg) {
+        WNDCLASSEXW wc = { 0 }; wc.cbSize = sizeof wc; wc.lpfnWndProc = TeProc; wc.hInstance = in; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.lpszClassName = TE_CLASS;
+        wc.hIcon = (HICON)SendMessageW(owner, WM_GETICON, ICON_BIG, 0); wc.hIconSm = (HICON)SendMessageW(owner, WM_GETICON, ICON_SMALL, 0);
+        RegisterClassExW(&wc);
+        WNDCLASSEXW sc = { 0 }; sc.cbSize = sizeof sc; sc.lpfnWndProc = TeStripProc; sc.hInstance = in; sc.hCursor = LoadCursor(NULL, IDC_ARROW); sc.lpszClassName = TE_STRIP_CLASS;
+        RegisterClassExW(&sc); reg = 1;
+    }
+    TE *v = (TE *)calloc(1, sizeof(TE)); if (!v) return;
+    v->font = font; v->dpi = dpi ? dpi : 96; swprintf(v->arch, 2048, L"%ls", arch); swprintf(v->title, 600, L"Animation events - %ls", title);
+    int cap = 1; for (const char *q = list; *q; q++) if (*q == '\n') cap++;
+    v->inner = (char (*)[600])calloc(cap, 600); if (!v->inner) { free(v); return; }
+    const char *q = list;
+    while (*q && v->ninner < cap) { size_t l = strcspn(q, "\n"); if (l) snprintf(v->inner[v->ninner++], 600, "%.*s", (int)l, q); q += l; if (*q) q++; }
+    // sorted by name (the first one stays selected)
+    char first[600]; snprintf(first, sizeof first, "%s", v->ninner ? v->inner[0] : "");
+    qsort(v->inner, v->ninner, 600, (int (*)(const void *, const void *))strcmp);
+    for (int i = 0; i < v->ninner; i++) if (!strcmp(v->inner[i], first)) v->cur = i;
+    if (!v->ninner || !TeLoad(v, v->cur)) {
+        MessageBoxW(owner, L"These animation events couldn't be read from the game files.", L"Animation events", MB_ICONINFORMATION);
+        free(v->inner); free(v->ev); free(v); return;
+    }
+    int w = MulDiv(1250, v->dpi, 96), h = MulDiv(780, v->dpi, 96);
+    HWND wnd = CreateWindowExW(0, TE_CLASS, v->title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, w, h, NULL, NULL, in, v);
+    if (!wnd) { free(v->inner); free(v->ev); free(v); return; }
+    UiSkinWindow(wnd); ShowWindow(wnd, SW_SHOW);
+}

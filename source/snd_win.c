@@ -608,6 +608,28 @@ int SndExportWavs(const wchar_t *dumpFile, const wchar_t *dir, int *total, wchar
     return saved;
 }
 
+/* (.421) one sound decoded for the 3D view (an animation's sound events): a .wem, or the sound of this id kept in a Wwise
+   bank (entry = its id as text; NULL for a file of its own). 16-bit samples, at most 2 channels (more are mixed down). */
+int16_t *SndDecodeFor3D(const wchar_t *path, const char *entry, int *ch, int *rate, size_t *frames) {
+    size_t n = 0; char err[200];
+    unsigned char *d = SPRead(path, &n, err, sizeof err);
+    if (!d) return NULL;
+    SndFile f; if (!SndOpenData(&f, d, n)) { SndClose(&f); return NULL; }
+    int sel = -1;
+    for (int i = 0; i < f.n; i++) if (f.e[i].ok && (!entry || !strcmp(f.e[i].name, entry))) { sel = i; break; }
+    if (sel < 0 || f.e[sel].prefetch) { SndClose(&f); return NULL; }
+    SndEntry e = f.e[sel]; int c = 1;
+    int16_t *pcm = SndDecode(&f, &e, &c);
+    SndClose(&f);
+    if (!pcm || !e.samples || c < 1) { free(pcm); return NULL; }
+    if (c > 2) {                                   // mix down to mono
+        for (size_t i = 0; i < e.samples; i++) { int a = 0; for (int k = 0; k < c; k++) a += pcm[i * c + k]; pcm[i] = (int16_t)(a / c); }
+        c = 1;
+    }
+    *ch = c; *rate = e.rate > 0 ? e.rate : 48000; *frames = e.samples;
+    return pcm;
+}
+
 /* ------------------------------------------------------------------ preview for the main window */
 // a waveform picture of the first sound in a BWAV / BARS (the full sound from its stream file when the BARS only
 // has the start), as premultiplied BGRA sized boxW x boxH; note gets e.g. "0:01.0 - 4 sounds"

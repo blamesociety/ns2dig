@@ -85,7 +85,8 @@ static void StartSearch(BOOL force);
 static void ShowDirTree(HTREEITEM it);
 static void RootLabel(wchar_t *out, size_t n);
 void Vox3DOpen(HWND owner, const wchar_t *partDir, const wchar_t *geomJson, const wchar_t *title, HFONT font, int dpi);
-void Vox3DSetTrOut(const wchar_t *dir);   // (.415) a Pokémon Z-A model's scan folder: its .tranm animations
+void Vox3DSetTrOut(const wchar_t *dir);
+void Vox3DSetTrSnd(const wchar_t *tsv, const wchar_t *src);   // (.421)   // (.415) a Pokémon Z-A model's scan folder: its .tranm animations
 static BOOL VoxObjOutDir(const wchar_t *path, BOOL isDir, wchar_t *outDir, wchar_t *geomJson);
 static void OpenVoxObj(const wchar_t *outDir, const wchar_t *geomJson);
 static BOOL Open3DFor(const wchar_t *path, BOOL isDir, BOOL doOpen);
@@ -100,7 +101,9 @@ void SndSetStreamIndex(const wchar_t *tsv, const wchar_t *src);   // (.393)
 void TexViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
 void FontViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
 void LgtViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
+void LgtViewOpenTr(HWND owner, const wchar_t *arch, const char *list, const char *first, const wchar_t *title, HFONT font, int dpi);   // (.429)
 void EvtViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFONT font, int dpi);
+void TrEvtViewOpen(HWND owner, const wchar_t *arch, const char *list, const wchar_t *title, HFONT font, int dpi);   // (.429)
 void VidViewOpen(HWND owner, const wchar_t *dumpFile, const wchar_t *title, HFONT font, int dpi);
 void LytViewOpen(HWND owner, const wchar_t *dumpFile, const char *inner, const wchar_t *title, HFONT font, int dpi);
 static BOOL IsLytOut(const wchar_t *path, BOOL isDir);
@@ -1920,12 +1923,34 @@ static const BmDefault kBmDefaults[] = {
     { "DKB", 5, BK_EVT,   L"Chip exchange shop",              L"=updates\\458752\\romfs\\Event\\EventFlow\\BananamondChipExchangeShopNpc.bfevfl.zs.json" },
     { "DKB", 5, BK_EVT,   L"Squawks",                         L"=updates\\458752\\romfs\\Event\\EventFlow\\Squawks.200.bfevfl.zs.json" },
     { "DKB", 5, BK_EVT,   L"Cranky Kong boss rush",           L"=updates\\458752\\romfs\\Event\\EventFlow\\CrankyKongRushBoss.bfevfl.zs.json" },
+    // (.429) Pok\u00e9mon Legends Z-A (user 2 Jan): from the update's copy ("="); no videos in this game's files (.trbik is IK settings, not Bink); lighting (.trlgt) and animation events (.traef): their own views in the Lighting / Events viewers
+    { "PLZA", 1, BK_3D,    L"Lumiose City (the whole city)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\world\\ik_scene\\field\\area\\t1\\sub_scene\\field_\\field_0.trscn.json" },
+    { "PLZA", 1, BK_3D,    L"Pikachu", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_pokemon\\data\\pm0025\\pm0025_00_00\\pm0025_00_00.trmdl.json" },
+    { "PLZA", 2, BK_AUDIO, L"Music - a 60-second piece (streamed)", L"=updates\\393216\\romfs\\audio\\wwise\\bin\\Switch\\Stream.pck\\sfx\\295071434.wem.json" },   // (.430) BGM.bnk only has the first 0.1-0.3 s of each piece; the rest streams from here
+    { "PLZA", 3, BK_AUDIO, L"Pikachu's cry (Pok\u00e9dex cry, the original Game Boy-style sound)", L"=updates\\393216\\romfs\\audio\\wwise\\bin\\Switch\\Stream.pck\\sfx\\814768340.wem.json" },   // (.431) PLAY_PV_0025, VoiceType INDEX (the switch's default); user: "sounds like the Game Boy"
+    { "PLZA", 2, BK_TEX,   L"A story scene picture", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\tex\\onepicture\\onepicture_ev_m04_0090_01\\onepicture_ev_m04_0090_01.bntx.json" },   // (.430) the model textures are near-white: the shader colours them
+    { "PLZA", 2, BK_TEX,   L"A Pok\u00e9mon icon (ob0009)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\tex\\icon_pokemon_last\\icon_ob0009_00\\icon_ob0009_00.bntx.json" },
+    { "PLZA", 1, BK_LYT,   L"Title menu (layout)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\data\\title_menu\\title_menu_00_eng.arc\\blyt\\title_menu_00.bflyt.json" },
+    { "PLZA", 1, BK_LYT,   L"Pok\u00e9dex (layout)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\data\\pokedex\\pokedex_top.arc\\blyt\\pokedex_top.bflyt.json" },
+    { "PLZA", 1, BK_FONT,  L"Menu font (Rodin)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\font\\bin\\FOT-RodinNTLGPro-B.bfotf.json" },
+    { "PLZA", 1, BK_FONT,  L"Numbers font (DIN bold)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ui\\font\\bin\\font_din_38_42_bold.bffnt.json" },
+    { "PLZA", 1, BK_OTHER, L"Every Pok\u00e9mon's model files (catalog)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_pokemon\\catalog\\catalog\\poke_resource_table.trpmcatalog.json" },
+    { "PLZA", 1, BK_OTHER, L"Pikachu's settings", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_pokemon\\data\\pm0025\\pm0025_00_00\\pm0025_00_00.trpokecfg.json" },
+    { "PLZA", 1, BK_LGT,   L"Mega Evolution area (sky, sun, fog)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\light\\env\\env_mega_area\\env_mega_area.trlgt.json" },
+    { "PLZA", 1, BK_LGT,   L"Inside Quasar (point and spot lights)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\light\\env\\env_t1_b_quasar\\env_t1_b_quasar.trlgt.json" },
+    { "PLZA", 1, BK_EVT,   L"Pikachu's attack (cry, whoosh, effect)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_pokemon\\data\\pm0025\\pm0025_00_00\\pm0025_00_00_00400_attack01.traef.json" },
+    { "PLZA", 1, BK_EVT,   L"The player running (footsteps)", L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_chara\\motion_pc\\base\\p0_00_00071_run01_000_loop.traef.json" },
     // v6 (user 17 Dec): only in the DLC (dlc\040074a01bf13001\0\romfs), so from there
     { "DKB", 6, BK_3D,    L"Elder Kong statue",               L"=dlc\\040074a01bf13001\\0\\romfs\\Model\\FigureElderKong.FigureElderKong.bfres.zs.json" },
 };
 // built-in ones replaced by a later version: taken out once (only if the user still has them)
 typedef struct { const char *game; int ver; const wchar_t *path; } BmRetired;
 static const BmRetired kBmRetired[] = {
+    { "PLZA", 3, L"=updates\\393216\\romfs\\audio\\wwise\\bin\\Switch\\Stream.pck\\sfx\\236433966.wem.json" },   // (.431) an unnamed voice type of PLAY_PV_0025, not the cry: replaced by the INDEX one
+    { "PLZA", 2, L"=updates\\393216\\romfs\\audio\\wwise\\bin\\Switch\\BGM.bnk.json" },          // (.430) only short starts of the music: replaced by a streamed piece
+    { "PLZA", 2, L"=updates\\393216\\romfs\\audio\\wwise\\bin\\Switch\\PM_VOICE.bnk.json" },     // (.430) 14 short sounds only: replaced by Pikachu's cry
+    { "PLZA", 2, L"=updates\\393216\\romfs\\arc\\data.trpfs\\ik_pokemon\\data\\pm0025\\pm0025_00_00\\pm0025_00_00_body_a_alb.bntx.json" },   // (.430) near-white: replaced
+    { "PLZA", 2, L"=updates\\393216\\romfs\\arc\\data.trpfs\\field\\share_tex\\t1\\t1_mobl\\t1_mobl_roof01_alb\\t1_mobl_roof01_alb.bntx.json" },   // (.430) near-white: replaced
     { "DKB", 3, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hill layer map", ver 2: now "Hilltop Layer map", first)
     { "DKB", 4, L"=updates\\458752\\romfs\\StageData\\HillLevelStage.alsarc.zs" },   // ("Hilltop Layer map": now the DK Island map, user 6 Dec)
     { "DKB", 5, L"Model\\DonkeyKongNaked.DonkeyKongNaked.bfres.zs.json" },               // (Donkey Kong (no clothes): removed, user 17 Dec)
@@ -1948,6 +1973,7 @@ static const BmGame kBmGames[] = {
     { "DEMO", L"ns2dig demo",         { L"Terrain\\DemoIsland.tscb.json", NULL, NULL } },   // (the made-up demo romfs: first, so it wins)
     { "MKW", L"Mario Kart World",     { L"TerrainArc\\Game03_Proc.tscb.json", L"StaffGhost", NULL } },
     { "DKB", L"Donkey Kong Bananza",  { L"Model\\DonkeyKong.DonkeyKong.bfres.zs.json", L"Voxel", NULL } },
+    { "PLZA", L"Pok\u00e9mon Legends Z-A", { L"arc\\data.trpfs\\world\\ik_scene\\field\\area\\t1\\sub_scene\\field_\\field_0.trscn.json", NULL, NULL } },   // (.429)
 };
 static wchar_t g_bmRootFor[PATHBUF], g_bmGameKey[96], g_bmGameName[128];
 static wchar_t g_bmRoots[16][PATHBUF]; static int g_bmNRoots;
@@ -3179,6 +3205,7 @@ static BOOL IsFontOut(const wchar_t *path, BOOL isDir) {
 }
 // lighting: the AAMP files of an Env\X.genvb.zs archive (or the archive's folder in the tree)
 static BOOL IsLgtOut(const wchar_t *path, BOOL isDir) {
+    if (path && !isDir && EndsWithI(path, L".trlgt.json")) return TRUE;   // (.429) Pokémon Legends Z-A lighting
     if (!path || !path[0] || !wcsstr(path, L".genvb")) return FALSE;
     if (isDir) return EndsWithI(path, L".genvb.zs") || EndsWithI(path, L".genvb");
     static const wchar_t *ext[] = { L".bprojgfxbase.json", L".bssprojgfxbase.json", L".baglblm.json", L".bagldof.json", L".baglccr.json",
@@ -3188,6 +3215,26 @@ static BOOL IsLgtOut(const wchar_t *path, BOOL isDir) {
 }
 static void OpenLgt(const wchar_t *path, BOOL isDir) {
     wchar_t dump[PATHBUF]; char inner[PATHBUF] = "";
+    if (!isDir && EndsWithI(path, L".trlgt.json")) {          // (.429) a .trlgt: it and the other .trlgt files of its folder
+        if (!DumpFileAndInner(path, dump, inner, PATHBUF) || !inner[0]) return;
+        size_t cap = 64 * 600, at = 0; char *list = (char *)calloc(1, cap); if (!list) return;
+        char dir[PATHBUF]; snprintf(dir, sizeof dir, "%s", inner); char *sl = strrchr(dir, '/'); if (sl) sl[1] = 0; else dir[0] = 0;
+        at += snprintf(list + at, cap - at, "%s\n", inner);
+        wchar_t pat[PATHBUF]; swprintf(pat, PATHBUF, L"%ls", path); wchar_t *bs = wcsrchr(pat, L'\\');
+        if (bs) { wcscpy(bs + 1, L"*.trlgt.json"); WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int nn = 1;
+            if (h != INVALID_HANDLE_VALUE) { do {
+                char nm[600]; WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, sizeof nm, NULL, NULL);
+                size_t l = strlen(nm); if (l > 5) nm[l - 5] = 0;                         // (without .json)
+                char full[PATHBUF]; snprintf(full, sizeof full, "%s%s", dir, nm);
+                if (strcmp(full, inner) && nn < 64 && at + strlen(full) + 2 < cap) { at += snprintf(list + at, cap - at, "%s\n", full); nn++; }
+            } while (FindNextFileW(h, &fd)); FindClose(h); } }
+        const wchar_t *fn = wcsrchr(path, L'\\'); wchar_t title[PATHBUF]; swprintf(title, PATHBUF, L"%ls", fn ? fn + 1 : path);
+        wchar_t *d = wcsstr(title, L".trlgt"); if (d) *d = 0;
+        SetStatus(L"Opening the lighting settings...");
+        LgtViewOpenTr(g_wnd, dump, list, inner, title, g_font, g_dpi);
+        free(list); SetStatus(L"");
+        return;
+    }
     if (isDir) {
         BOOL known; int k = DumpOrigNoAsk(path, TRUE, dump, &known);
         if (!k && !known) { AskDumpFolder(); k = DumpOrigNoAsk(path, TRUE, dump, &known); }
@@ -3199,10 +3246,33 @@ static void OpenLgt(const wchar_t *path, BOOL isDir) {
     LgtViewOpen(g_wnd, dump, inner, title, g_font, g_dpi);
     SetStatus(L"");
 }
-static BOOL IsEvtOut(const wchar_t *path) { return path && (EndsWithI(path, L".bfevfl.json") || EndsWithI(path, L".bfevfl.zs.json")); }
+static BOOL IsEvtOut(const wchar_t *path) { return path && (EndsWithI(path, L".bfevfl.json") || EndsWithI(path, L".bfevfl.zs.json") || EndsWithI(path, L".traef.json")); }   // (.429) + Pokémon Z-A animation events
+// (.429) inner paths of path (in its archive) and the other files of its folder ending in ext ("*.traef.json"), '\n' between, path's first
+static char *SiblingInners(const wchar_t *path, const char *inner, const wchar_t *ext, int max) {
+    size_t cap = (size_t)max * 600 + 16, at = 0; char *list = (char *)calloc(1, cap); if (!list) return NULL;
+    char dir[PATHBUF]; snprintf(dir, sizeof dir, "%s", inner); char *sl = strrchr(dir, '/'); if (sl) sl[1] = 0; else dir[0] = 0;
+    at += snprintf(list + at, cap - at, "%s\n", inner);
+    wchar_t pat[PATHBUF]; swprintf(pat, PATHBUF, L"%ls", path); wchar_t *bs = wcsrchr(pat, L'\\');
+    if (bs) { swprintf(bs + 1, PATHBUF - (bs + 1 - pat), L"%ls", ext); WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int nn = 1;
+        if (h != INVALID_HANDLE_VALUE) { do {
+            char nm[600]; WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, sizeof nm, NULL, NULL);
+            size_t l = strlen(nm); if (l > 5) nm[l - 5] = 0;
+            char full[PATHBUF]; snprintf(full, sizeof full, "%s%s", dir, nm);
+            if (strcmp(full, inner) && nn < max && at + strlen(full) + 2 < cap) { at += snprintf(list + at, cap - at, "%s\n", full); nn++; }
+        } while (FindNextFileW(h, &fd)); FindClose(h); } }
+    return list;
+}
 static void OpenEvt(const wchar_t *path) {
     wchar_t dump[PATHBUF]; char inner[PATHBUF];
     if (!DumpFileAndInner(path, dump, inner, PATHBUF)) return;
+    if (EndsWithI(path, L".traef.json") && inner[0]) {              // (.429) an animation's events: it and its folder's others
+        char *list = SiblingInners(path, inner, L"*.traef.json", 2000); if (!list) return;
+        const wchar_t *fn = wcsrchr(path, L'\\'); wchar_t title[PATHBUF]; swprintf(title, PATHBUF, L"%ls", fn ? fn + 1 : path);
+        wchar_t *d = wcsstr(title, L".traef"); if (d) *d = 0;
+        SetStatus(L"Opening the animation events...");
+        TrEvtViewOpen(g_wnd, dump, list, title, g_font, g_dpi); free(list); SetStatus(L"");
+        return;
+    }
     if (inner[0]) { MessageBoxW(g_wnd, L"This event script is inside an archive; the event viewer reads loose Event\\EventFlow files.", L"ns2dig", MB_ICONINFORMATION); return; }
     const wchar_t *bs = wcsrchr(dump, L'\\'); wchar_t title[PATHBUF]; swprintf(title, PATHBUF, L"%ls", bs ? bs + 1 : dump);
     wchar_t *dot = wcsstr(title, L".bfevfl"); if (dot) *dot = 0;
@@ -3242,9 +3312,21 @@ static BOOL ArchInnerOf(const wchar_t *outFile, const wchar_t *dump, wchar_t *in
     return TRUE;
 }
 // (.391) Star Fox's headerless mesh buffers: the scan's JSON says "Mesh buffer (no header)" near its start
+/* (.422) a Pokémon Z-A scene in the output: a .trscn's JSON, or an unnamed file of data.trpfs whose JSON shows a scene's
+   entries (trinity_SceneObject / trinity_ObjectTemplate / SubScene) */
+static BOOL IsTrSceneOut(const wchar_t *path, BOOL isDir) {
+    if (isDir || !path || !StrStrIW(path, L".trpfs\\") || !EndsWithI(path, L".json")) return FALSE;
+    if (EndsWithI(path, L".trscn.json")) return TRUE;
+    if (!StrStrIW(path, L"\\_unnamed\\")) return FALSE;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    char b[4097]; DWORD got = 0; ReadFile(h, b, sizeof b - 1, &got, NULL); CloseHandle(h); b[got] = 0;
+    return strstr(b, "FlatBuffers") && (strstr(b, "\"trinity_SceneObject\"") || strstr(b, "\"trinity_ObjectTemplate\"") || strstr(b, "\"SubScene\""));
+}
 static BOOL IsRawMeshOut(const wchar_t *path, BOOL isDir) {
     if (!isDir && path && StrStrIW(path, L".trpfs\\") && (EndsWithI(path, L".trmsh.json") || EndsWithI(path, L".trmdl.json") ||
                                                            EndsWithI(path, L".trmbf.json"))) return TRUE;   // (.411) Pokémon Z-A models
+    if (IsTrSceneOut(path, isDir)) return TRUE;                                                             // (.422) and scenes
     if (isDir || !path || !EndsWithI(path, L".json") || !wcsstr(path, L".zip\\")) return FALSE;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return FALSE;
@@ -3259,10 +3341,16 @@ static void OpenRawMesh(const wchar_t *outFile) {
     wchar_t in[PATHBUF], geom[PATHBUF];
     if (!ArchInnerOf(outFile, dump, in)) { MessageBoxW(g_wnd, L"Couldn't work out where this file is inside its archive.", L"ns2dig", MB_ICONINFORMATION); return; }
     swprintf(geom, PATHBUF, StrStrIW(dump, L".trpfs") ? L"trmesh:%ls" : L"vzmesh:%ls", in);   // (.411) Trinity models
+    if (IsTrSceneOut(outFile, FALSE)) swprintf(geom, PATHBUF, L"trscene:%ls", in);                  // (.422) a Z-A scene
     wchar_t title[PATHBUF]; ScanRelPath(outFile, FALSE, title, PATHBUF);
     size_t l = wcslen(title); if (l > 5 && !_wcsicmp(title + l - 5, L".json")) title[l - 5] = 0;
     SetStatus(L"Opening the 3D view...");
     if (StrStrIW(dump, L".trpfs")) { wchar_t od[PATHBUF]; swprintf(od, PATHBUF, L"%ls", outFile); wchar_t *bs = wcsrchr(od, L'\\'); if (bs) *bs = 0; Vox3DSetTrOut(od); }   // (.415)
+    if (StrStrIW(dump, L".trpfs")) {                  // (.421) the scan's Wwise list and the game dump: the clips' sounds play
+        wchar_t tsv[PATHBUF], scan[PATHBUF], src[PATHBUF]; swprintf(tsv, PATHBUF, L"%ls\\_wwise_event_sounds.txt", g_root);
+        ScanNameOf(g_root, scan, PATHBUF); ScanSource(scan, src);
+        size_t sl = wcslen(src); while (sl > 3 && src[sl - 1] == L'\\') src[--sl] = 0;
+        Vox3DSetTrSnd(tsv, src); }
     Vox3DOpen(g_wnd, dump, geom, title, g_font, g_dpi);
 }
 static void OpenTex(const wchar_t *outFile) {
@@ -6059,6 +6147,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         g_idxCancel = 1; g_delStop = 1;
         SaveSettings();
+        {   // (.424) the window's place for next time (its normal place, and whether it's maximised)
+            WINDOWPLACEMENT wp; memset(&wp, 0, sizeof wp); wp.length = sizeof wp;
+            if (GetWindowPlacement(hwnd, &wp)) { wchar_t pl[128];
+                swprintf(pl, 128, L"%d %d %d %d %d", (int)wp.rcNormalPosition.left, (int)wp.rcNormalPosition.top, (int)wp.rcNormalPosition.right, (int)wp.rcNormalPosition.bottom, wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0);   // (closed while minimised: how it was before)
+                WritePrivateProfileStringW(L"ui", L"window", pl, g_ini); }
+        }
         DestroyWindow(hwnd); return 0;
     case WM_DESTROY: ClearResults(); NupCleanOpenTemp(); PostQuitMessage(0); return 0;
     }
@@ -6098,10 +6192,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         SetWindowPos(w, NULL, wa.left + (wa.right - wa.left - ww) / 2, wa.top + (wa.bottom - wa.top - wh) / 2,
                      ww, wh, SWP_NOZORDER);
     }
+    int wantMax = 0;
+    {   // (.424) where the window was last time: its place and size (on whichever monitor), and whether it was maximised
+        wchar_t pl[128]; GetPrivateProfileStringW(L"ui", L"window", L"", pl, 128, g_ini);
+        int L0, T0, R0, B0, mx;
+        if (swscanf(pl, L"%d %d %d %d %d", &L0, &T0, &R0, &B0, &mx) == 5 && R0 - L0 >= 300 && B0 - T0 >= 200) {
+            RECT r = { L0, T0, R0, B0 };
+            if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {          // (a monitor that's gone: the centred default)
+                WINDOWPLACEMENT wp; memset(&wp, 0, sizeof wp); wp.length = sizeof wp;
+                GetWindowPlacement(w, &wp); wp.rcNormalPosition = r; wp.showCmd = SW_HIDE; wp.flags = 0;
+                SetWindowPlacement(w, &wp); wantMax = mx == 1;
+            }
+        }
+    }
     UiDarkTitle(w);
     UiAllowDarkWindow(w);
     g_stage = "startup: showing the window";
-    ShowWindow(w, show); UpdateWindow(w);
+    ShowWindow(w, wantMax && show != SW_SHOWMINIMIZED && show != SW_MINIMIZE && show != SW_SHOWMINNOACTIVE ? SW_SHOWMAXIMIZED : show); UpdateWindow(w);
     g_stage = "running";
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

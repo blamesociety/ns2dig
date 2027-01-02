@@ -99,11 +99,27 @@ static int LvScanCb(const char *name, const unsigned char *d, size_t n, void *u)
 }
 static int CmpName64(const void *a, const void *b) { return _stricmp((const char *)a, (const char *)b); }
 static int CmpName96(const void *a, const void *b) { return _stricmp((const char *)a, (const char *)b); }
+/* (.430) the layout archive: a file of the dump, or - Pokémon Legends Z-A - a file inside a Trinity .trpfs / VZIP archive.
+   There the inner path is "ui/data/X/X_eng.arc/blyt/Y.bflyt": the SARC is the archive member "ui/data/X/X_eng.arc" and the
+   rest ("blyt/Y.bflyt") is inside it. Only that one member is read, not the whole (many-GB) archive. */
+static unsigned char *LvReadArc(LV *v, size_t *n) {
+    size_t dl = wcslen(v->path);
+    int vz = TrIsOnepack(v->path) || (dl > 4 && !_wcsicmp(v->path + dl - 4, L".zip") && VzOpen(v->path));
+    if (!vz) return ArcReadAll(v->path, n);
+    static const char *k[] = { "/blyt/", "/anim/", "/timg/", "/lyt/" };
+    char *cut = NULL; for (int i = 0; i < 4; i++) { char *p = strstr(v->inner, k[i]); if (p && (!cut || p < cut)) cut = p; }
+    char mem[1024], e[200];
+    if (cut) { snprintf(mem, sizeof mem, "%.*s", (int)(cut - v->inner), v->inner); memmove(v->inner, cut + 1, strlen(cut + 1) + 1); }
+    else { snprintf(mem, sizeof mem, "%s", v->inner); v->inner[0] = 0; }     // a lone .bflyt in the archive
+    unsigned char *b = VzReadMember(v->path, mem, n, e, sizeof e);
+    if (!b) snprintf(v->err, sizeof v->err, "%s", e);
+    return b;
+}
 static DWORD WINAPI LvLoadThread(LPVOID p) {
     LV *v = (LV *)p; size_t n;
-    unsigned char *b = ArcReadAll(v->path, &n);
+    unsigned char *b = LvReadArc(v, &n);
     if (b) b = ArcUnzstd(b, n, &n);
-    if (!b) { snprintf(v->err, sizeof v->err, "The file couldn't be read from the game dump."); PostMessageW(v->wnd, WM_LV_LOADED, 0, 0); return 0; }
+    if (!b) { if (!v->err[0]) snprintf(v->err, sizeof v->err, "The file couldn't be read from the game dump."); PostMessageW(v->wnd, WM_LV_LOADED, 0, 0); return 0; }
     v->arc = b; v->arcN = n;
     if (v->inner[0]) {
         LvScan s = { v }; ArcSarcEach(b, n, LvScanCb, &s);
@@ -872,7 +888,7 @@ unsigned char *LytThumbnail(const wchar_t *dumpFile, const char *inner, int boxW
     swprintf(v->path, 2048, L"%ls", dumpFile);
     if (inner) snprintf(v->inner, sizeof v->inner, "%s", inner);
     unsigned char *out = NULL;
-    size_t n; unsigned char *b = ArcReadAll(v->path, &n);
+    size_t n; unsigned char *b = LvReadArc(v, &n);
     if (b) b = ArcUnzstd(b, n, &n);
     if (b) {
         v->arc = b; v->arcN = n;

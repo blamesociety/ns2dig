@@ -8,12 +8,14 @@
 #include "arc_util.h"
 #include "tex_core.h"
 #include "font_core.h"
+#include "vzip_core.h"   // (.430) fonts inside a Trinity .trpfs / VZIP archive (Pokémon Legends Z-A: ui/font/bin/X.bfotf)
 
 typedef struct { char file[64]; HANDLE mem; wchar_t family[64]; unsigned char *cov; int upm, asc, desc; wchar_t tmp[MAX_PATH]; char err[200]; } GfFace;
 typedef struct { char name[64]; Fcpx c; int src[16]; } GfFont;      // src: face index, 1000+bitmap index, -1 missing
 typedef struct {
     int ok; wchar_t path[1024]; char err[300];
     int loose;                     // path is a folder of loose font files (Mario Kart World: romfs\Font\X.bfotf.zs, X.bfcpx)
+    int vz; char vzDir[512];       // (.430) path is a .trpfs / VZIP archive; the fonts are the files in its folder vzDir
     GfFace face[24]; int nface;
     Bffnt bmp[4]; char bmpName[4][64]; int nbmp;
     GfFont font[24]; int nfont;
@@ -33,8 +35,13 @@ static void GfFree(GameFonts *g) {
 // a member of the font archive ("scft/X.bfotf", "font/X.bffnt", "fcpx/X.bfcpx"), or, for a loose folder, the file
 // <folder>\X(.zs) (fcpx: <folder>\X.bfcpx or X.<anything>.bfcpx). malloc'd, decompressed.
 static unsigned char *GfMember(const GameFonts *g, const unsigned char *arc, size_t an, const char *member, size_t *n) {
-    if (!g->loose) return ArcSarcMember(arc, an, member, n);
     const char *base = strchr(member, '/'); base = base ? base + 1 : member;
+    if (g->vz) {                                  // (.430) <vzDir>/<name> inside the archive (decompressed by the reader)
+        char in[800], e[200]; snprintf(in, sizeof in, "%s%s%s", g->vzDir, g->vzDir[0] ? "/" : "", base);
+        size_t k = 0; unsigned char *b = VzReadMember(g->path, in, &k, e, sizeof e); if (!b) return NULL;
+        *n = k; return b;
+    }
+    if (!g->loose) return ArcSarcMember(arc, an, member, n);
     wchar_t p[1200]; unsigned char *b = NULL;
     if (!strncmp(member, "fcpx/", 5)) {
         char nm[96]; snprintf(nm, sizeof nm, "%s", base); char *d = strstr(nm, ".bfcpx"); if (d) *d = 0;
@@ -58,7 +65,7 @@ static int GfFace_(GameFonts *g, const unsigned char *arc, size_t an, const char
     GfFace *f = &g->face[g->nface++]; memset(f, 0, sizeof *f); snprintf(f->file, sizeof f->file, "%s", file);
     char in[96]; snprintf(in, sizeof in, "scft/%s", file);
     size_t n, m; unsigned char *b = GfMember(g, arc, an, in, &n);
-    if (!b) { snprintf(f->err, sizeof f->err, g->loose ? "%s isn't in the Font folder." : "%s isn't in the font archive.", in); snprintf(g->err, sizeof g->err, "%s", f->err); return -1; }
+    if (!b) { snprintf(f->err, sizeof f->err, g->vz ? "%s couldn't be read from the archive." : g->loose ? "%s isn't in the Font folder." : "%s isn't in the font archive.", in); snprintf(g->err, sizeof g->err, "%s", f->err); return -1; }
     char hx[3 * 16 + 1] = ""; for (size_t i = 0; i < 16 && i < n; i++) snprintf(hx + i * 3, 4, "%02X ", b[i]);
     unsigned char *o = FontUnscramble(b, n, &m); free(b);
     if (!o) { snprintf(f->err, sizeof f->err, "%s couldn't be unscrambled (%u bytes, starts %s).", in, (unsigned)n, hx); snprintf(g->err, sizeof g->err, "%s", f->err); return -1; }
